@@ -6,6 +6,31 @@ import CoreAudio
 import Network
 import SystemConfiguration
 import IOBluetooth
+import DiskArbitration
+
+/// @convention(c) DiskArbitration appeared handler (captures nothing).
+private func batDiskAppeared(_ disk: DADisk?, _ context: UnsafeMutableRawPointer?) {
+    guard let disk, let context else { return }
+    let engine = Unmanaged<Engine>.fromOpaque(context).takeUnretainedValue()
+    guard let desc = DADiskCopyDescription(disk) as? NSDictionary else { return }
+    var info: [String: String] = [:]
+    if let v = desc[kDADiskDescriptionMediaBSDNameKey] as? String { info["bsd"] = v }
+    if let v = desc[kDADiskDescriptionVolumeNameKey] as? String { info["volume"] = v }
+    if let v = desc["DADevicePath" as CFString] as? String { info["path"] = v }
+    DispatchQueue.main.async { [weak engine] in engine?.handleDiskAppeared(info: info) }
+}
+
+/// @convention(c) DiskArbitration disappeared handler (captures nothing).
+private func batDiskDisappeared(_ disk: DADisk?, _ context: UnsafeMutableRawPointer?) {
+    guard let context else { return }
+    let engine = Unmanaged<Engine>.fromOpaque(context).takeUnretainedValue()
+    var info: [String: String] = [:]
+    if let disk, let desc = DADiskCopyDescription(disk) as? NSDictionary {
+        if let v = desc[kDADiskDescriptionMediaBSDNameKey] as? String { info["bsd"] = v }
+        if let v = desc[kDADiskDescriptionVolumeNameKey] as? String { info["volume"] = v }
+    }
+    DispatchQueue.main.async { [weak engine] in engine?.handleDiskDisappeared(info: info) }
+}
 
 enum EngineState: String {
     case idle = "IDLE"
@@ -92,6 +117,14 @@ final class Engine {
     /// Injectable port/adapter seams for selftests.
     var portSnapshotProvider: (() -> [String: PortState])?
     var adapterFingerprintProvider: (() -> String?)?
+    private var daSession: DASession?
+    private(set) var remoteSessionsBaseline: Set<String>?
+    private var lastWakeInfo: WakeInfo?
+    private var lastRemoteCheckAt = Date.distantPast
+    private var lastDiskCheckAt = Date.distantPast
+    private var lastUtmpxSweepAt = Date.distantPast
+    /// Injectable utmpx sweep seam for selftests.
+    var utmpxProvider: (() -> [UtmpxEntry])?
     /// Injectable paired-BT seam for selftests.
     var pairedBTProvider: (() -> (paired: Set<String>, connected: Set<String>))?
     private var idleTimer: Timer?
@@ -332,6 +365,8 @@ final class Engine {
         lidAngleTimer = angleTick
         installAudioListeners()
         startNetworkMonitor()
+        startDiskArbitration()
+        sweepUtmpx() // baseline (5 s poll sweep below owns change detection)
         if let monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown, .scrollWheel], handler: { [weak self] _ in
             Task { @MainActor in self?.lastInputAt = Date() }
         }) { inputMonitors.append(monitor) }
@@ -440,6 +475,7 @@ final class Engine {
         reapplyTimer?.invalidate(); reapplyTimer = nil
         batteryTimer?.invalidate(); batteryTimer = nil
         lidAngleTimer?.invalidate(); lidAngleTimer = nil
+        stopDiskArbitration()
         for token in observerTokens {
             DistributedNotificationCenter.default().removeObserver(token)
             NSWorkspace.shared.notificationCenter.removeObserver(token)
@@ -529,6 +565,7 @@ final class Engine {
         guard !isShutdown else { return }
         lastWakeAt = Date()
         EventLog.log(event: "woke")
+        if let info = currentWakeInfo() { handleWakeReason(info) } // wake-cause forensics
         lidClosedNow = lid.lidClosed()
         switch state {
         case .alarming:
@@ -737,6 +774,10 @@ final class Engine {
             lastPortSampleAt = Date()
             handlePortSnapshot(portSnapshotProvider?() ?? currentPortSnapshot())
             handleAdapterFingerprint(adapterFingerprintProvider?() ?? currentAdapterSerial())
+        }
+        if Date().timeIntervalSince(lastUtmpxSweepAt) > 5 {
+            lastUtmpxSweepAt = Date()
+            sweepUtmpx()
         }
         // Angle only matters with the lid shut / episode live; input-poke
         // counters also matter at idle+lid-open+locked (login screen).
@@ -1077,6 +1118,141 @@ final class Engine {
               Date().timeIntervalSince(lastWakeAt) > 6 else { return }
         lastPlugCheckAt = Date()
         runCheck(trigger: "device_plug")
+    }
+
+    // MARK: - Wave B batch 2 (utmpx remote sessions, DiskArbitration, wake forensics)
+
+    struct UtmpxEntry: Equatable {
+        var user: String
+        var line: String
+        var host: String
+        var type: Int32
+    }
+
+    struct WakeInfo: Equatable {
+        var reason: String
+        var type: String
+        var lastSleep: String
+    }
+
+    /// utmpx sweep via dlsym (libSystem): USER_PROCESS entries only.
+    /// Offsets verified against utmpx.h on this machine (struct size 640:
+    /// user@0 line@260 type@296 host@320). Read-only, world-readable DB.
+    private func currentUtmpxEntries() -> [UtmpxEntry] {
+        guard let handle = dlopen("/usr/lib/libSystem.B.dylib", RTLD_NOW),
+              let setP = dlsym(handle, "setutxent"),
+              let getP = dlsym(handle, "getutxent"),
+              let endP = dlsym(handle, "endutxent") else { return [] }
+        defer { dlclose(handle) }
+        typealias VoidFn = @convention(c) () -> Void
+        typealias GetFn = @convention(c) () -> UnsafeMutablePointer<UInt8>?
+        let setutxent = unsafeBitCast(setP, to: VoidFn.self)
+        let getutxent = unsafeBitCast(getP, to: GetFn.self)
+        let endutxent = unsafeBitCast(endP, to: VoidFn.self)
+        func cString(at ptr: UnsafeMutablePointer<UInt8>, _ offset: Int, _ max: Int) -> String {
+            var bytes: [UInt8] = []
+            var i = offset
+            while i < offset + max, ptr[i] != 0 { bytes.append(ptr[i]); i += 1 }
+            return String(decoding: bytes, as: UTF8.self)
+        }
+        setutxent()
+        var out: [UtmpxEntry] = []
+        while let entry = getutxent() {
+            let type = Int16(bitPattern: UInt16(entry[296]) | UInt16(entry[297]) << 8)
+            guard type == 7 else { continue } // USER_PROCESS
+            out.append(UtmpxEntry(
+                user: cString(at: entry, 0, 256),
+                line: cString(at: entry, 260, 32),
+                host: cString(at: entry, 320, 256),
+                type: Int32(type)))
+        }
+        endutxent()
+        return out
+    }
+
+    func sweepUtmpx() { // internal: darwin-notify callback + start() baseline
+        handleUtmpxEntries(utmpxProvider?() ?? currentUtmpxEntries())
+    }
+
+    /// New remote (ttys + non-empty host) USER_PROCESS entry = an SSH/VNC
+    /// style login appeared. Locked + idle = remote access — check.
+    /// Local ttys (host empty) never trigger.
+    func handleUtmpxEntries(_ entries: [UtmpxEntry]) { // internal: selftest drives it
+        let remote = Set(entries
+            .filter { $0.type == 7 && $0.line.hasPrefix("ttys") && !$0.host.isEmpty }
+            .map { "\($0.user)@\($0.line)|\($0.host)" })
+        guard let baseline = remoteSessionsBaseline else { remoteSessionsBaseline = remote; return }
+        let newOnes = remote.subtracting(baseline)
+        remoteSessionsBaseline = remote
+        guard !newOnes.isEmpty else { return }
+        EventLog.log(event: "remote_session", fields: ["hosts": newOnes.sorted().joined(separator: ",")])
+        guard !snoozed, state == .idle, currentLockState() == true else { return }
+        guard Date().timeIntervalSince(lastRemoteCheckAt) > 60 else { return }
+        lastRemoteCheckAt = Date()
+        runCheck(trigger: "remote_session")
+    }
+
+    /// Wake-cause classification from IOPMrootDomain strings (free-form,
+    /// version-fragile — classify by substring, raw string logged alongside).
+    func classifyWakeReason(_ reason: String) -> String {
+        let r = reason.lowercased()
+        if r.contains("lid") { return "lid" }
+        if r.contains("rtc") { return "rtc" }
+        if r.contains("power button") || r.contains("powerbutton") { return "power_button" }
+        if r.contains("network") || r.contains("wakeonlan") || r.contains("wol") { return "network" }
+        if r.contains("usb") || r.contains("keyboard") || r.contains("trackpad") { return "input_device" }
+        if r.contains("useractivity") || r.contains("assertion") { return "user_activity" }
+        return "unknown"
+    }
+
+    /// Returns the classification when wake info changed since the last
+    /// observation (first observation only baselines). Log evidence.
+    @discardableResult
+    func handleWakeReason(_ info: WakeInfo) -> String? { // internal: selftest drives it
+        let prev = lastWakeInfo
+        lastWakeInfo = info
+        guard let prev, prev != info else { return nil }
+        let classification = classifyWakeReason(info.reason)
+        EventLog.log(event: "wake_reason", fields: [
+            "classification": classification, "reason": info.reason,
+            "type": info.type, "lastSleep": info.lastSleep,
+        ])
+        return classification
+    }
+
+    private func currentWakeInfo() -> WakeInfo? {
+        lid.wakeReasonSnapshot().map { WakeInfo(reason: $0.reason, type: $0.type, lastSleep: $0.lastSleep) }
+    }
+
+    /// DiskArbitration appeared callback (main-thread hop from C callback).
+    func handleDiskAppeared(info: [String: String]) { // internal: selftest drives it
+        EventLog.log(event: "disk_appeared", fields: info)
+        guard !snoozed, state == .idle, currentLockState() == true else { return }
+        guard Date().timeIntervalSince(lastDiskCheckAt) > 10,
+              Date().timeIntervalSince(lastWakeAt) > 6 else { return }
+        lastDiskCheckAt = Date()
+        runCheck(trigger: "disk_attach")
+    }
+
+    func handleDiskDisappeared(info: [String: String]) { // internal: selftest drives it
+        EventLog.log(event: "disk_disappeared", fields: info)
+    }
+
+    private func startDiskArbitration() {
+        guard let session = DASessionCreate(kCFAllocatorDefault) else { return }
+        daSession = session
+        let ref = Unmanaged.passUnretained(self).toOpaque()
+        DARegisterDiskAppearedCallback(session, nil, batDiskAppeared, ref)
+        DARegisterDiskDisappearedCallback(session, nil, batDiskDisappeared, ref)
+        DASessionScheduleWithRunLoop(session, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+    }
+
+    private func stopDiskArbitration() {
+        guard let session = daSession else { return }
+        // Unscheduling ends callback delivery; the +1 session ref from
+        // DASessionCreate is process-lifetime by design (single session).
+        DASessionUnscheduleFromRunLoop(session, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+        daSession = nil
     }
 
     func handleLidAngleSample(_ angle: Int?) { // internal: selftest drives crossings directly

@@ -19,6 +19,7 @@ let package = Package(
                 .linkedFramework("ServiceManagement"),
                 .linkedFramework("CoreWLAN"),
                 .linkedFramework("SystemConfiguration"),
+                .linkedFramework("DiskArbitration"),
             ]
         )
     ]

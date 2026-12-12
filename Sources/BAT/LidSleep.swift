@@ -76,6 +76,23 @@ final class LidController {
     /// steady-state queries; event delivery uses `lidClosedIfKnown()`.
     func lidClosed() -> Bool { lidClosedIfKnown() ?? false }
 
+    struct WakeReasonSnapshot {
+        var reason: String
+        var type: String
+        var lastSleep: String
+    }
+
+    /// Wake/sleep forensic strings from IOPMrootDomain (free-form Apple
+    /// strings, version-fragile — Engine classifies by substring).
+    func wakeReasonSnapshot() -> WakeReasonSnapshot? {
+        func prop(_ key: String) -> String {
+            (IORegistryEntryCreateCFProperty(rootDomain, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String) ?? ""
+        }
+        let reason = prop("Wake Reason")
+        guard !reason.isEmpty else { return nil }
+        return WakeReasonSnapshot(reason: reason, type: prop("Wake Type"), lastSleep: prop("Last Sleep Reason"))
+    }
+
     /// Lid angle in degrees (0 = shut, ~130 = fully open) from the hinge
     /// magnetometer HID device (VID 0x05AC, PID 0x8104, page 0x20 usage
     /// 0x8A; Feature Report 1 = little-endian degrees at bytes 1-2).

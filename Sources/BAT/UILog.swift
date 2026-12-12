@@ -290,6 +290,15 @@ enum LogEventMapper {
         case "adapter_changed":
             return .init(category: .checks, plainText: "Charger changed")
 
+        case "remote_session":
+            return .init(category: .checks, plainText: "A remote login appeared")
+        case "disk_appeared":
+            return .init(category: .checks, plainText: "A disk was connected")
+        case "disk_disappeared":
+            return .init(category: .system, plainText: "A disk was disconnected")
+        case "wake_reason":
+            return .init(category: .system, plainText: "Wake reason recorded")
+
         default:
             // Known-but-internal events get a short sentence by prefix; truly
             // unknown names fall through to the raw name (never a crash).

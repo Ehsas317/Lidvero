@@ -1056,6 +1056,64 @@ enum CLI {
             ePlug.handleUnlock()
         }
 
+        // A19. Wave B batch 2: utmpx remote session, disk attach, wake classification.
+        do {
+            let eU = makeEngine([outcome(.notFound)])
+            var sU = eU.settings; sU.warningSeconds = 30; eU.settings = sU
+            eU.lockStateProvider = { true }
+            eU.handleUtmpxEntries([
+                Engine.UtmpxEntry(user: "apple", line: "console", host: "", type: 7),
+                Engine.UtmpxEntry(user: "apple", line: "ttys000", host: "", type: 7),
+            ])
+            let baseIdleU = eU.state == .idle
+            eU.handleUtmpxEntries([
+                Engine.UtmpxEntry(user: "apple", line: "console", host: "", type: 7),
+                Engine.UtmpxEntry(user: "apple", line: "ttys000", host: "", type: 7),
+                Engine.UtmpxEntry(user: "apple", line: "ttys001", host: "203.0.113.9", type: 7),
+            ])
+            let remoteWarning = await poll(eU, until: { $0 == .warning }, timeout: 3)
+            expect("Remote utmpx session while locked checks -> WARNING",
+                   baseIdleU && remoteWarning,
+                   "state=\(eU.state.rawValue)")
+            eU.handleUnlock()
+            // Local-only ttys entry: never a check.
+            let eU2 = makeEngine([])
+            eU2.lockStateProvider = { true }
+            eU2.handleUtmpxEntries([Engine.UtmpxEntry(user: "apple", line: "ttys002", host: "", type: 7)])
+            eU2.handleUtmpxEntries([
+                Engine.UtmpxEntry(user: "apple", line: "ttys002", host: "", type: 7),
+                Engine.UtmpxEntry(user: "apple", line: "ttys003", host: "", type: 7),
+            ])
+            expect("Local ttys entry does not check",
+                   eU2.state == .idle,
+                   "state=\(eU2.state.rawValue)")
+        }
+        do {
+            let eD2 = makeEngine([outcome(.notFound)])
+            var sD2 = eD2.settings; sD2.warningSeconds = 30; eD2.settings = sD2
+            eD2.lockStateProvider = { true }
+            eD2.handleDiskAppeared(info: ["bsd": "disk4", "volume": "USB"])
+            let diskWarning = await poll(eD2, until: { $0 == .warning }, timeout: 3)
+            expect("Disk appeared while locked checks -> WARNING",
+                   diskWarning,
+                   "state=\(eD2.state.rawValue)")
+            eD2.handleDiskDisappeared(info: ["bsd": "disk4"]) // log-only, must not change state
+            expect("Disk disappeared is log-only",
+                   eD2.state == .warning,
+                   "state=\(eD2.state.rawValue)")
+            eD2.handleUnlock()
+        }
+        do {
+            let eW19 = makeEngine([])
+            let first = eW19.handleWakeReason(Engine.WakeInfo(reason: "smc.sysState.Wake(0x70070000) lid SMC.OutboxNotEmpty", type: "UserActivity Assertion", lastSleep: "Software Sleep"))
+            let again = eW19.handleWakeReason(Engine.WakeInfo(reason: "smc.sysState.Wake(0x70070000) lid SMC.OutboxNotEmpty", type: "UserActivity Assertion", lastSleep: "Software Sleep"))
+            let changed = eW19.handleWakeReason(Engine.WakeInfo(reason: "EC.RTCWake", type: "RTC", lastSleep: "Idle Sleep"))
+            let lidClass = eW19.classifyWakeReason("smc.sysState.Wake lid SMC.OutboxNotEmpty")
+            expect("Wake reason baselines, dedupes, classifies changes",
+                   first == nil && again == nil && changed == "rtc" && lidClass == "lid",
+                   "changed=\(changed ?? "nil") lid=\(lidClass)")
+        }
+
         // A5. Cleanup idempotence / stale-ID: literal cleanup(episodeID:...) is private in
         // Engine.swift (no internal/testing seam), and every internal caller guards on the
         // current episodeID before calling it, so a second/stale call cannot be issued from
