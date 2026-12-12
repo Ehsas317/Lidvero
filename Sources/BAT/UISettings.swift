@@ -140,6 +140,11 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
     private var lanKnownIPsField: NSTextField!
     private var lanIPHintLabel: NSTextField!
     private var usbSwitch: NSSwitch!
+    private var motionSwitch: NSSwitch!
+    private var imuSwitch: NSSwitch!
+    private var lightSwitch: NSSwitch!
+    private var micSensorSwitch: NSSwitch!
+    private var cameraSensorSwitch: NSSwitch!
 
     // Advanced
     private var retriesField: NSTextField!
@@ -201,6 +206,11 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
             (recordingSwitch.state == .on, settings.recordingEnabled),
             (lanSwitch.state == .on, settings.lanProbeEnabled),
             (usbSwitch.state == .on, settings.usbProbeEnabled),
+            (motionSwitch.state == .on, settings.isSignalEnabled(.motion)),
+            (imuSwitch.state == .on, settings.isSignalEnabled(.imu)),
+            (lightSwitch.state == .on, settings.isSignalEnabled(.light)),
+            (micSensorSwitch.state == .on, settings.isSignalEnabled(.microphone)),
+            (cameraSensorSwitch.state == .on, settings.isSignalEnabled(.camera)),
             (ntfyToggle.state == .on, settings.notifyMethods.contains(.ntfy)),
             (smtpToggle.state == .on, settings.notifyMethods.contains(.smtp)),
             (telegramToggle.state == .on, settings.notifyMethods.contains(.telegram)),
@@ -458,6 +468,8 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         outer.addArrangedSubview(separatorWithSpacing())
         outer.addArrangedSubview(buildExtraChecksSection())
         outer.addArrangedSubview(separatorWithSpacing())
+        outer.addArrangedSubview(buildExtraSensorsSection())
+        outer.addArrangedSubview(separatorWithSpacing())
         outer.addArrangedSubview(buildAdvancedSection())
         return outer
     }
@@ -690,6 +702,36 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         let usbRow = switchRow(title: UICopy.Settings.usbCheckToggle)
         usbSwitch = switchValuePairs.last!.control
         stack.addArrangedSubview(usbRow)
+        return stack
+    }
+
+    /// Optional Mac sensors. Off by default; when on they only add a
+    /// phone check, never a recording or an upload.
+    private func buildExtraSensorsSection() -> NSView {
+        let stack = section(UICopy.Settings.sectionExtraSensors)
+        stack.addArrangedSubview(UITheme.captionLabel(UICopy.Settings.extraSensorsCaption))
+
+        let motionRow = switchRow(title: UICopy.Settings.motionSensorToggle)
+        motionSwitch = switchValuePairs.last!.control
+        stack.addArrangedSubview(motionRow)
+
+        let imuRow = switchRow(title: UICopy.Settings.imuSensorToggle)
+        imuSwitch = switchValuePairs.last!.control
+        stack.addArrangedSubview(imuRow)
+
+        let lightRow = switchRow(title: UICopy.Settings.lightSensorToggle)
+        lightSwitch = switchValuePairs.last!.control
+        stack.addArrangedSubview(lightRow)
+
+        let micRow = switchRow(title: UICopy.Settings.micSensorToggle)
+        micSensorSwitch = switchValuePairs.last!.control
+        stack.addArrangedSubview(micRow)
+
+        let cameraRow = switchRow(title: UICopy.Settings.cameraSensorToggle)
+        cameraSensorSwitch = switchValuePairs.last!.control
+        stack.addArrangedSubview(cameraRow)
+
+        stack.addArrangedSubview(UITheme.captionLabel(UICopy.Settings.sensorsUnavailableNote))
         return stack
     }
 
@@ -927,7 +969,12 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
 
         lanSwitch.state = s.lanProbeEnabled ? .on : .off
         usbSwitch.state = s.usbProbeEnabled ? .on : .off
-        for sw in [lanSwitch!, usbSwitch!] {
+        motionSwitch.state = s.isSignalEnabled(.motion) ? .on : .off
+        imuSwitch.state = s.isSignalEnabled(.imu) ? .on : .off
+        lightSwitch.state = s.isSignalEnabled(.light) ? .on : .off
+        micSensorSwitch.state = s.isSignalEnabled(.microphone) ? .on : .off
+        cameraSensorSwitch.state = s.isSignalEnabled(.camera) ? .on : .off
+        for sw in [lanSwitch!, usbSwitch!, motionSwitch!, imuSwitch!, lightSwitch!, micSensorSwitch!, cameraSensorSwitch!] {
             if let pair = switchValuePairs.first(where: { $0.control === sw }) {
                 updateSwitchValueLabel(pair)
             }
@@ -1409,6 +1456,13 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         s.lanProbeEnabled = lanSwitch.state == .on
         s.lanKnownIPs = lanKnownIPsRaw
         s.usbProbeEnabled = usbSwitch.state == .on
+        var signals = s.enabledSignals
+        if motionSwitch.state == .on { signals.insert(.motion) } else { signals.remove(.motion) }
+        if imuSwitch.state == .on { signals.insert(.imu) } else { signals.remove(.imu) }
+        if lightSwitch.state == .on { signals.insert(.light) } else { signals.remove(.light) }
+        if micSensorSwitch.state == .on { signals.insert(.microphone) } else { signals.remove(.microphone) }
+        if cameraSensorSwitch.state == .on { signals.insert(.camera) } else { signals.remove(.camera) }
+        s.enabledSignals = signals
 
         // Attempt launch-at-login BEFORE persisting (pre-check status for
         // idempotence), then persist settings, then secrets + re-arm —

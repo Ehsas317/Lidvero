@@ -1452,6 +1452,41 @@ final class Engine {
         }
     }
 
+    /// Live sensor snapshot for the dashboard panel. A nil value means "no
+    /// data from that sensor" — the UI shows "unavailable" instead of
+    /// guessing. Nothing here is fabricated or cached from an old episode.
+    struct SensorState {
+        var lidAngle: Int?
+        var motionState: Int?
+        var motionAvailable = false
+        var imuAvailable = false
+        var accel: SIMD3<Double>?
+        var gyro: SIMD3<Double>?
+        var lightAvailable = false
+        var lux: Double?
+        var kelvin: Double?
+        var micInUse: Bool?
+        var cameraAvailable = false
+        var cameraInUse: Bool?
+    }
+
+    func sensorState() -> SensorState {
+        var state = SensorState()
+        state.lidAngle = currentLidAngle()
+        state.motionState = cmaSensor?.currentState
+        state.motionAvailable = cmaSensor?.isAvailable ?? false
+        state.imuAvailable = imuSensor?.isAvailable ?? false
+        state.accel = imuSensor?.lastAccel
+        state.gyro = imuSensor?.lastGyro
+        state.lightAvailable = alsSensor?.isAvailable ?? false
+        state.lux = alsSensor?.currentLux
+        state.kelvin = alsSensor?.currentKelvin
+        state.micInUse = cmioObserver?.micRunningSomewhere
+        state.cameraAvailable = cmioObserver?.cameraAvailable ?? false
+        state.cameraInUse = cmioObserver?.cameraRunningSomewhere
+        return state
+    }
+
     func handleUnlock() {
         guard !isShutdown else { return }
         lockCheckWork?.cancel(); lockCheckWork = nil // unlock beats the delayed lock-check

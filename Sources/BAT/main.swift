@@ -1285,6 +1285,30 @@ enum CLI {
             expect("Disabled mic signal never checks", !idle && eC2.state == .idle, "state=\(eC2.state.rawValue)")
         }
 
+        // A23. Dashboard sensor panel: the rows must state the truth.
+        do {
+            var s = BATSettings()
+            s.enabledSignals = [.motion, .light]
+            var state = Engine.SensorState()
+            state.motionAvailable = true
+            state.motionState = 1
+            state.motionState = 4
+            state.lightAvailable = false
+            state.micInUse = nil
+            state.cameraAvailable = false
+            let rows = SensorPanelView.rows(from: state, settings: s)
+            let motion = rows.first { $0.id == "motion" }
+            let light = rows.first { $0.id == "light" }
+            let mic = rows.first { $0.id == "mic" }
+            let camera = rows.first { $0.id == "camera" }
+            expect("Sensor rows: moving reads live, missing sensor says unavailable, disabled says off",
+                   motion?.value == UICopy.Dashboard.sensorMoving
+                       && light?.value == UICopy.Dashboard.sensorUnavailable
+                       && mic?.value == UICopy.Dashboard.sensorOff
+                       && camera?.value == UICopy.Dashboard.sensorOff,
+                   "motion=\(motion?.value ?? "nil") light=\(light?.value ?? "nil") mic=\(mic?.value ?? "nil") camera=\(camera?.value ?? "nil")")
+        }
+
         // A5. Cleanup idempotence / stale-ID: literal cleanup(episodeID:...) is private in
         // Engine.swift (no internal/testing seam), and every internal caller guards on the
         // current episodeID before calling it, so a second/stale call cannot be issued from

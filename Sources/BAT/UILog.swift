@@ -299,6 +299,23 @@ enum LogEventMapper {
         case "wake_reason":
             return .init(category: .system, plainText: "Wake reason recorded")
 
+        case "motion_moving":
+            return .init(category: .checks, plainText: "The Mac was moved")
+        case "motion_recent":
+            return .init(category: .system, plainText: "The Mac settled after moving")
+        case "imu_jolt":
+            return .init(category: .checks, plainText: "A jolt was detected")
+        case "ambient_dark":
+            return .init(category: .checks, plainText: "The light around the Mac went out")
+        case "mic_in_use":
+            return .init(category: .checks, plainText: "The microphone was switched on")
+        case "mic_idle":
+            return .init(category: .system, plainText: "The microphone went idle")
+        case "camera_in_use":
+            return .init(category: .checks, plainText: "The camera was switched on")
+        case "camera_idle":
+            return .init(category: .system, plainText: "The camera went idle")
+
         default:
             // Known-but-internal events get a short sentence by prefix; truly
             // unknown names fall through to the raw name (never a crash).

@@ -19,6 +19,27 @@ enum UICopy {
         static let title = "BAT"
         static let placeholderDash = "—"
 
+        // Sensor panel (dashboard popover)
+        static let sensorLidAngle = "Lid angle"
+        static let sensorMotion = "Movement"
+        static let sensorLight = "Light"
+        static let sensorJolt = "Jolt"
+        static let sensorMicrophone = "Microphone"
+        static let sensorCamera = "Camera"
+        static let sensorOff = "Off"
+        static let sensorUnavailable = "Unavailable"
+        static let sensorIdle = "Idle"
+        static let sensorInUse = "In use"
+        static let sensorStill = "Still"
+        static let sensorMoving = "Moving"
+        static let sensorMovedRecently = "Moved recently"
+        static let sensorTurnOnInSettings = "Turn it on in Settings"
+        static let sensorNotOnThisMac = "Not available on this Mac"
+        static let sensorOpen = "Open"
+        static let sensorShut = "Shut"
+        static func sensorDegrees(_ value: Int) -> String { "\(value)°" }
+        static func sensorLux(_ value: Double) -> String { "\(Int(value.rounded())) lux" }
+
         // Pill (short status badge)
         static let pillArmed = "ARMED"
         static let pillNotArmed = "NOT ARMED"
@@ -227,6 +248,16 @@ enum UICopy {
         static let phoneIPPlaceholder = "192.168.1.42"
         static let usbCheckToggle = "Also check the phone over USB (plugged in)"
         static let lanIPHintError = "Use IP addresses only, like 192.168.1.42. Separate several with commas."
+
+        // Extra Mac sensors section
+        static let sectionExtraSensors = "Extra Mac sensors (optional)"
+        static let extraSensorsCaption = "These are off by default. When switched on, BAT only uses them to double-check the phone if something moves. It never records, uploads, or sends sensor data anywhere."
+        static let motionSensorToggle = "Movement sensor (picks up when the Mac moves)"
+        static let imuSensorToggle = "Jolt sensor (picks up knocks and being carried)"
+        static let lightSensorToggle = "Light sensor (picks up the Mac being covered)"
+        static let micSensorToggle = "Microphone in use (by another app)"
+        static let cameraSensorToggle = "Camera in use (by another app)"
+        static let sensorsUnavailableNote = "Some sensors are not available on every Mac. BAT shows them as unavailable instead of guessing."
 
         // Window buttons
         static let cancelButton = "Cancel"

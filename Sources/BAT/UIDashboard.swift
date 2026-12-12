@@ -40,6 +40,7 @@ final class DashboardPanelViewController: NSViewController {
     let captionLabel = NSTextField(wrappingLabelWithString: "")
     let phoneLabel = NSTextField(wrappingLabelWithString: "")
     let alertsLabel = NSTextField(wrappingLabelWithString: "")
+    let sensorPanel = SensorPanelView()
     let armButton: NSButton
     let snoozeButton: NSButton
     let checkPhoneButton: NSButton
@@ -184,6 +185,9 @@ final class DashboardPanelViewController: NSViewController {
         alertsLabel.textColor = UITheme.secondaryLabel
         root.addSubview(alertsLabel)
 
+        sensorPanel.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(sensorPanel)
+
         for button in allButtons {
             button.font = UITheme.captionFont
             root.addSubview(button)
@@ -203,6 +207,7 @@ final class DashboardPanelViewController: NSViewController {
             _ = A11y.hitTarget(button, atLeast: 28)
         }
         A11y.order([pillContainer, protectionLabel, captionLabel, phoneLabel, alertsLabel,
+                    sensorPanel,
                     armButton, snoozeButton, checkPhoneButton, testAlertButton,
                     panicButton, settingsButton, logButton])
 
@@ -239,6 +244,12 @@ final class DashboardPanelViewController: NSViewController {
 
     // MARK: - Refresh (main thread only; safe to call any time on main)
 
+    /// Sensor-fusion rows. Every row states the truth: a sensor that is off,
+    /// missing or silent is shown as such — never as a healthy reading.
+    private func sensorRows() -> [SensorPanelView.Row] {
+        SensorPanelView.rows(from: engine.sensorState(), settings: engine.settings)
+    }
+
     func refresh() {
         guard isViewLoaded else { return }
         let r = resolvedContent()
@@ -257,6 +268,7 @@ final class DashboardPanelViewController: NSViewController {
             ? UICopy.Dashboard.sendingTestAlert : r.alertsText
         captionLabel.stringValue = r.captionTexts.joined(separator: "\n")
         captionLabel.setAccessibilityElement(!r.captionTexts.isEmpty) // no blank VO stop (audit #16-5)
+        sensorPanel.update(rows: sensorRows())
 
         // Pill: text + symbol + tint (never colour alone).
         let highContrast = A11y.isHighContrastEnabled
@@ -688,6 +700,8 @@ final class DashboardPanelViewController: NSViewController {
         let captionTop = y; y += captionHeight + (captionHeight > 0 ? UITheme.spacingXS : 0)
         let phoneTop = y; y += phoneHeight + UITheme.spacingXS
         let alertsTop = y; y += alertsHeight + UITheme.spacingM
+        let panelHeight = sensorPanel.intrinsicContentSize.height
+        let panelTop = y; y += panelHeight + (panelHeight > 0 ? UITheme.spacingM : 0)
         let separator1Top = y; y += 1 + UITheme.spacingS
         let row1Top = y; y += 28 + UITheme.spacingS
         let row2Top = y; y += 28 + UITheme.spacingS
@@ -711,6 +725,8 @@ final class DashboardPanelViewController: NSViewController {
         captionLabel.frame = rect(top: captionTop, x: pad, w: contentWidth, h: captionHeight)
         phoneLabel.frame = rect(top: phoneTop, x: pad, w: contentWidth, h: phoneHeight)
         alertsLabel.frame = rect(top: alertsTop, x: pad, w: contentWidth, h: alertsHeight)
+        sensorPanel.isHidden = panelHeight <= 0
+        sensorPanel.frame = rect(top: panelTop, x: pad, w: contentWidth, h: panelHeight)
 
         let separators = view.subviews.compactMap { $0 as? NSBox }
         if separators.count > 0 {
