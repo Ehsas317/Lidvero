@@ -24,7 +24,7 @@ final class AlarmPlayer {
 
     /// Two-tone siren generated once (880/660 Hz, 2 s loop). No bundled asset needed.
     private func sirenURL() -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("sentinel-siren.wav")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("bat-siren.wav")
         // 44-byte header + 22050*2s*2bytes = 88244; regenerate on size mismatch.
         let expectedSize = 44 + 44100 * 2
         if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),

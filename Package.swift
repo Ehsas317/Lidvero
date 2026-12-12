@@ -2,11 +2,11 @@
 import PackageDescription
 
 let package = Package(
-    name: "Sentinel",
+    name: "BAT",
     platforms: [.macOS(.v13)],
     targets: [
         .executableTarget(
-            name: "Sentinel",
+            name: "BAT",
             linkerSettings: [
                 .linkedFramework("IOBluetooth"),
                 .linkedFramework("IOKit"),

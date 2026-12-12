@@ -15,13 +15,13 @@ enum NotifyMethod: String, CaseIterable {
     case telegram = "Telegram bot"
 }
 
-struct SentinelSettings {
+struct BATSettings {
     /// Explicit app suite (was .standard). All settings + the notify queue live here.
     static var store: UserDefaults {
         _ = migrateOnce
         return UserDefaults(suiteName: "com.bat.app") ?? .standard
     }
-    // One-time copy-if-absent migration from the legacy Sentinel suite.
+    // One-time copy-if-absent migration from the legacy Sentinel suite (literal must stay).
     // Copy-not-delete: the legacy suite is left intact.
     private static let migrateOnce: Void = migrateIfNeeded()
     private static func migrateIfNeeded() {

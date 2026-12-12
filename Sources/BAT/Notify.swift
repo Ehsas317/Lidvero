@@ -13,9 +13,9 @@ enum Notifier {
 
     private static let queueKey = "pendingNotify"
     /// Serializes ALL queue access (enqueue/flush/persist/remove).
-    private static let queue = DispatchQueue(label: "com.sentinel.notify.queue")
+    private static let queue = DispatchQueue(label: "com.bat.notify.queue")
 
-    static func send(settings: SentinelSettings, payload: Payload, completion: @escaping (Bool, String) -> Void) {
+    static func send(settings: BATSettings, payload: Payload, completion: @escaping (Bool, String) -> Void) {
         switch settings.notifyMethod {
         case .none:
             completion(true, "not configured")
@@ -38,7 +38,7 @@ enum Notifier {
         }
     }
 
-    static func flush(settings: SentinelSettings, completion: ((Bool, String) -> Void)? = nil) {
+    static func flush(settings: BATSettings, completion: ((Bool, String) -> Void)? = nil) {
         let queued = queue.sync { queuedPayloadsLocked() }
         guard !queued.isEmpty else { completion?(true, "queue empty"); return }
         guard settings.notifyMethod != .none else { completion?(false, "\(queued.count) queued (no method configured)"); return }
@@ -72,7 +72,7 @@ enum Notifier {
     }
 
     private static func queuedPayloadsLocked() -> [Payload] {
-        let store = SentinelSettings.store
+        let store = BATSettings.store
         guard let data = store.data(forKey: queueKey) else { return [] }
         do {
             return try JSONDecoder().decode([Payload].self, from: data)
@@ -84,7 +84,7 @@ enum Notifier {
         }
     }
     private static func persistLocked(_ list: [Payload]) {
-        let store = SentinelSettings.store
+        let store = BATSettings.store
         if list.isEmpty { store.removeObject(forKey: queueKey) }
         else if let data = try? JSONEncoder().encode(list) { store.set(data, forKey: queueKey) }
     }
@@ -103,7 +103,7 @@ enum Notifier {
     }
     // MARK: - ntfy
 
-    private static func sendNtfy(settings: SentinelSettings, payload: Payload, completion: @escaping (Bool, String) -> Void) {
+    private static func sendNtfy(settings: BATSettings, payload: Payload, completion: @escaping (Bool, String) -> Void) {
         let topic = settings.ntfyTopic.trimmingCharacters(in: .whitespaces)
         guard !topic.isEmpty else { completion(false, "ntfy topic not set"); return }
         let base = settings.ntfyServer.trimmingCharacters(in: .whitespaces)
@@ -138,7 +138,7 @@ enum Notifier {
 
     // MARK: - Telegram Bot API
 
-    private static func sendTelegram(settings: SentinelSettings, payload: Payload, completion: @escaping (Bool, String) -> Void) {
+    private static func sendTelegram(settings: BATSettings, payload: Payload, completion: @escaping (Bool, String) -> Void) {
         // Token format: <numeric bot id>:<secret >=30 chars in [A-Za-z0-9_-]>.
         guard let token = Keychain.telegramToken(), !token.isEmpty else {
             completion(false, "Telegram bot token missing/invalid in Keychain"); return
@@ -188,7 +188,7 @@ enum Notifier {
 
     // MARK: - SMTP (implicit TLS, Gmail submission port 465)
 
-    private static func sendSMTP(settings: SentinelSettings, payload: Payload, completion: @escaping (Bool, String) -> Void) {
+    private static func sendSMTP(settings: BATSettings, payload: Payload, completion: @escaping (Bool, String) -> Void) {
         // Hard guard FIRST: never touch the Keychain for any other destination.
         guard settings.smtpHost == "smtp.gmail.com", settings.smtpPort == 465 else {
             completion(false, "SMTP refused: only smtp.gmail.com:465 is allowed (got \(settings.smtpHost):\(settings.smtpPort))")
@@ -232,14 +232,14 @@ enum Notifier {
 /// Every stage checks its reply code; any mismatch or I/O error fails.
 private final class SMTPSession {
     private let conn: NWConnection
-    private let settings: SentinelSettings
+    private let settings: BATSettings
     private let password: String
     private let payload: Notifier.Payload
     private let finish: (Bool, String) -> Void
     private var buffer = Data()
     private let lock = NSLock()
 
-    init(conn: NWConnection, settings: SentinelSettings, password: String, payload: Notifier.Payload,
+    init(conn: NWConnection, settings: BATSettings, password: String, payload: Notifier.Payload,
          finish: @escaping (Bool, String) -> Void) {
         self.conn = conn; self.settings = settings; self.password = password
         self.payload = payload; self.finish = finish
@@ -248,7 +248,7 @@ private final class SMTPSession {
     func start() { readReply(expect: 220, stage: "greeting") { self.ehlo() } }
 
     private func ehlo() {
-        send("EHLO sentinel.local\r\n", stage: "EHLO") {
+        send("EHLO bat.local\r\n", stage: "EHLO") {
             self.readReply(expect: 250, stage: "EHLO") { self.auth() }
         }
     }

@@ -37,10 +37,7 @@
 # Binary detection, in order:
 #   1. $BAT_BIN environment variable (if set)
 #   2. ./.build/release/BAT
-#   3. ./.build/release/Sentinel
-#   4. /Applications/BAT.app/Contents/MacOS/BAT
-# Stage-2 rename: the binary is being renamed Sentinel -> BAT, so pre-rename builds
-# are still picked up at ./.build/release/Sentinel (checked after BAT, before /Applications).
+#   3. /Applications/BAT.app/Contents/MacOS/BAT
 #
 # Output: probe output streamed (each line prefixed with a local timestamp) via tee to
 #   ~/gateA-<condition>-<YYYYMMDD-HHMMSS>.txt
@@ -103,15 +100,12 @@ if ! [[ $delay_sec =~ ^[0-9]+([.][0-9]+)?$ ]]; then
     exit 2
 fi
 
-# Binary detection: $BAT_BIN, else ./.build/release/BAT, else
-# ./.build/release/Sentinel (stage-2 rename fallback), else the installed app.
+# Binary detection: $BAT_BIN, else ./.build/release/BAT, else the installed app.
 bat_bin=""
 if [ -n "${BAT_BIN:-}" ]; then
     bat_bin=$BAT_BIN
 elif [ -x "./.build/release/BAT" ]; then
     bat_bin="./.build/release/BAT"
-elif [ -x "./.build/release/Sentinel" ]; then
-    bat_bin="./.build/release/Sentinel"
 elif [ -x "/Applications/BAT.app/Contents/MacOS/BAT" ]; then
     bat_bin="/Applications/BAT.app/Contents/MacOS/BAT"
 fi
@@ -132,7 +126,7 @@ log_file="$HOME/gateA-${condition}-${stamp}.txt"
 } | tee "$log_file"
 
 if [ -z "$bat_bin" ]; then
-    printf 'ERROR: BAT binary not found. Searched: $BAT_BIN (unset), ./.build/release/BAT, ./.build/release/Sentinel, /Applications/BAT.app/Contents/MacOS/BAT. Set BAT_BIN or build/install BAT, then re-run.\n' \
+    printf 'ERROR: BAT binary not found. Searched: $BAT_BIN (unset), ./.build/release/BAT, /Applications/BAT.app/Contents/MacOS/BAT. Set BAT_BIN or build/install BAT, then re-run.\n' \
         | tee -a "$log_file"
 else
     if [ "$delay_sec" != "0" ]; then

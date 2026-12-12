@@ -14,8 +14,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 20
     env:
-      # Stage-2 rename pending: Package.swift still builds target "Sentinel".
-      # Detection below prefers "BAT" once renamed; set repo variable
+      # Package.swift builds target "BAT"; set repo variable
       # APP_BINARY to force a specific binary name from .build/release/.
       APP_BINARY: ${{ vars.APP_BINARY }}
     steps:
@@ -34,11 +33,9 @@ jobs:
             echo "path=.build/release/$APP_BINARY" >> "$GITHUB_OUTPUT"
           elif [ -x .build/release/BAT ]; then
             echo "path=.build/release/BAT" >> "$GITHUB_OUTPUT"
-          elif [ -x .build/release/Sentinel ]; then
-            echo "path=.build/release/Sentinel" >> "$GITHUB_OUTPUT"
           else
             ls -la .build/release/ || true
-            echo "::error::No BAT or Sentinel binary in .build/release/"
+            echo "::error::No BAT binary in .build/release/"
             exit 1
           fi
 

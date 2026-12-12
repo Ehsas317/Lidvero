@@ -10,6 +10,13 @@ private func humanResult(_ raw: String) -> String {
     }
 }
 
+private func isValidBluetoothAddress(_ raw: String) -> Bool {
+    let separators = CharacterSet(charactersIn: ":-").union(.whitespacesAndNewlines)
+    let cleaned = raw.components(separatedBy: separators).joined()
+    let hexDigits = "0123456789abcdefABCDEF"
+    return cleaned.count == 12 && cleaned.allSatisfy { hexDigits.contains($0) }
+}
+
 private let shieldImage = NSImage(systemSymbolName: "shield", accessibilityDescription: "BAT") ?? NSImage()
 private let shieldFillImage = NSImage(systemSymbolName: "shield.fill", accessibilityDescription: "BAT") ?? NSImage()
 
@@ -18,17 +25,48 @@ private func postAnnouncement(_ message: String) {
                          userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high])
 }
 
+/// One priority chain for every status surface (pill, status line, menu-bar
+/// tint/label, shield fill, setup hint). First match wins; honest states
+/// (empty address, never checked, UNKNOWN) never fall through to ARMED.
+private enum DisplayState {
+    case alarming, warning, snoozed, notEnrolled, neverChecked, unknown, screenLock, notArmed, armedChime, armedSiren
+}
+
 @MainActor
-private func statusTintColor(for engine: Engine) -> NSColor? {
-    switch engine.state {
+private func displayState(for engine: Engine) -> DisplayState {
+    if engine.state == .alarming { return .alarming }
+    if engine.state == .warning { return .warning }
+    if engine.snoozed { return .snoozed }
+    if engine.settings.phoneAddress.isEmpty { return .notEnrolled }
+    if engine.lastCheckAt == "never" || engine.lastResult == "—" { return .neverChecked }
+    if engine.lastResult == "UNKNOWN" { return .unknown }
+    if !engine.screenLockImmediate { return .screenLock }
+    if !engine.armed { return .notArmed }
+    return engine.settings.alarmMode == .chimeOnly ? .armedChime : .armedSiren
+}
+
+@MainActor
+private func snoozedUntilText(for engine: Engine) -> String {
+    guard let until = engine.settings.snoozedUntil else { return "" }
+    let f = DateFormatter()
+    f.dateStyle = .none
+    f.timeStyle = .short
+    return f.string(from: until)
+}
+
+private func statusTintColor(for ds: DisplayState) -> NSColor? {
+    switch ds {
     case .alarming: return .systemRed
-    case .warning: return .systemOrange
-    default:
-        if (!engine.armed || engine.settings.phoneAddress.isEmpty) && !engine.lidClosedNow {
-            return .systemOrange
-        }
+    case .warning, .snoozed, .notEnrolled, .neverChecked, .unknown, .screenLock, .notArmed:
+        return .systemOrange
+    case .armedChime, .armedSiren:
         return nil
     }
+}
+
+private func shieldIsFilled(_ ds: DisplayState, armed: Bool) -> Bool {
+    ds == .armedChime || ds == .armedSiren
+        || ((ds == .screenLock || ds == .alarming || ds == .warning) && armed)
 }
 
 // AppKit menu-bar UI (spec §7). No SwiftUI: the Command Line Tools SwiftPM
@@ -45,6 +83,8 @@ final class UIController: NSObject {
     private var logWindow: LogWindowController?
     private var lastTestResult: String?
     private var lastAnnouncedState: EngineState?
+    private var lastAnnouncedArmed: Bool?
+    private var lastAnnouncedSnoozed: Bool?
     private var currentShieldName = "shield"
 
     init(engine: Engine) {
@@ -81,18 +121,39 @@ final class UIController: NSObject {
             }
             lastAnnouncedState = engine.state
         }
-        let name = engine.armed ? "shield.fill" : "shield"
+        let ds = displayState(for: engine)
+        // Arm/snooze/disarm transitions only (edge-triggered; first refresh records silently).
+        let armedNow = engine.armed
+        let snoozedNow = engine.snoozed
+        if let prevArmed = lastAnnouncedArmed, let prevSnoozed = lastAnnouncedSnoozed,
+           prevArmed != armedNow || prevSnoozed != snoozedNow {
+            if snoozedNow && !prevSnoozed {
+                postAnnouncement("BAT snoozed until \(snoozedUntilText(for: engine)) — protection off")
+            } else if prevSnoozed && !snoozedNow {
+                postAnnouncement(armedNow ? "BAT snooze ended — protection on" : "BAT snooze cleared — protection off")
+            } else if armedNow {
+                postAnnouncement("BAT armed — watching your phone")
+            } else {
+                postAnnouncement("BAT protection off")
+            }
+        }
+        lastAnnouncedArmed = armedNow
+        lastAnnouncedSnoozed = snoozedNow
+        let name = shieldIsFilled(ds, armed: armedNow) ? "shield.fill" : "shield"
         if name != currentShieldName {
             currentShieldName = name
             statusItem.button?.image = name == "shield.fill" ? shieldFillImage : shieldImage
         }
-        statusItem.button?.contentTintColor = statusTintColor(for: engine)
-        let enrolled = !engine.settings.phoneAddress.isEmpty
+        statusItem.button?.contentTintColor = statusTintColor(for: ds)
         let a11y: String
-        if engine.state == .alarming { a11y = "BAT, alarming" }
-        else if engine.state == .warning { a11y = "BAT, warning" }
-        else if !enrolled { a11y = "BAT, not enrolled" }
-        else if !engine.armed { a11y = "BAT, not armed" }
+        if ds == .alarming { a11y = "BAT, alarming" }
+        else if ds == .warning { a11y = "BAT, warning" }
+        else if ds == .snoozed { a11y = "BAT, snoozed until \(snoozedUntilText(for: engine))" }
+        else if ds == .notEnrolled { a11y = "BAT, not enrolled" }
+        else if ds == .neverChecked { a11y = "BAT, not verified yet" }
+        else if ds == .unknown { a11y = "BAT, couldn't check phone" }
+        else if ds == .screenLock { a11y = "BAT, screen lock not immediate" }
+        else if ds == .notArmed { a11y = "BAT, not armed" }
         else { a11y = "BAT, armed and watching" }
         statusItem.button?.setAccessibilityLabel(a11y)
         dashboard.externalTestResult = lastTestResult
@@ -194,8 +255,8 @@ final class DashboardViewController: NSViewController {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func loadView() {
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 440))
-        var y: CGFloat = 412
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 458))
+        var y: CGFloat = 430
         func sep(_ y: CGFloat) {
             let b = NSBox(frame: NSRect(x: 14, y: y, width: 312, height: 1))
             b.boxType = .separator
@@ -215,10 +276,10 @@ final class DashboardViewController: NSViewController {
         pill.font = .systemFont(ofSize: 11, weight: .bold); pill.alignment = .center
         pill.frame = NSRect(x: 242, y: y, width: 84, height: 20)
         view.addSubview(pill)
-        statusLabel = NSTextField(labelWithString: "")
+        statusLabel = NSTextField(wrappingLabelWithString: "")
         statusLabel.font = .systemFont(ofSize: 12, weight: .medium)
-        statusLabel.frame = NSRect(x: 14, y: y - 22, width: 312, height: 16)
-        view.addSubview(statusLabel); y -= 30
+        statusLabel.frame = NSRect(x: 14, y: y - 40, width: 312, height: 34)
+        view.addSubview(statusLabel); y -= 48
         sep(y); y -= 14
 
         func row(_ key: String, _ id: String) {
@@ -271,6 +332,11 @@ final class DashboardViewController: NSViewController {
         refresh()
     }
 
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        view.window?.makeFirstResponder(armButton)
+    }
+
     func refresh() {
         guard isViewLoaded else { return }
         let enrolled = !engine.settings.phoneAddress.isEmpty
@@ -285,7 +351,7 @@ final class DashboardViewController: NSViewController {
         setLabel("state", "State", stateText)
         setLabel("lid", "Lid", engine.lidClosedNow ? "closed" : "open")
         setLabel("phone", "Phone", enrolled ? "Enrolled" : "not enrolled")
-        labels["phone"]?.textColor = enrolled ? .labelColor : .systemRed
+        labels["phone"]?.textColor = .labelColor
         setLabel("lastCheck", "Last check", engine.lastCheckAt)
         setLabel("result", "Result", humanResult(engine.lastResult))
         let rssi = engine.lastRSSI.trimmingCharacters(in: .whitespaces)
@@ -295,39 +361,60 @@ final class DashboardViewController: NSViewController {
         setLabel("mode", "Mode", engine.settings.alarmMode.rawValue)
         if let externalTestResult { setText(resultLabel, externalTestResult) }
         else if resultLabel.stringValue.isEmpty { setText(resultLabel, engine.recentSummary) }
-        // Status line (spec §7): priority alarming > warning > not enrolled > screen-lock > not armed > armed.
-        if engine.state == .alarming {
-            setText(statusLabel, "ALARMING — unlock the Mac to stop"); statusLabel.textColor = .systemRed
-        } else if engine.state == .warning {
-            setText(statusLabel, "Warning — phone not found nearby. Unlock to cancel."); statusLabel.textColor = .systemOrange
-        } else if !enrolled {
-            setText(statusLabel, "Not protected yet — enroll your phone in Settings"); statusLabel.textColor = .systemRed
-        } else if !engine.screenLockImmediate {
-            setText(statusLabel, "Screen lock is not immediate — set Require password: Immediately in System Settings"); statusLabel.textColor = .systemOrange
-        } else if !engine.armed {
-            setText(statusLabel, "Not armed — protection is off"); statusLabel.textColor = .labelColor
-        } else if engine.settings.alarmMode == .chimeOnly {
-            setText(statusLabel, "Protected — chime only (no siren yet)"); statusLabel.textColor = .secondaryLabelColor
-        } else {
-            setText(statusLabel, "Protected — siren on"); statusLabel.textColor = .secondaryLabelColor
+        // One displayState chain drives status line, pill, shield fill/tint and hint.
+        // Words always carry the meaning, so status/phone text is labelColor in every state.
+        let ds = displayState(for: engine)
+        statusLabel.textColor = .labelColor
+        let statusText: String
+        switch ds {
+        case .alarming:
+            statusText = "ALARMING — unlock the Mac to stop"
+        case .warning:
+            statusText = engine.lastResult == "UNKNOWN"
+                ? "Warning — couldn't check phone. Unlock to cancel."
+                : "Warning — phone not found nearby. Unlock to cancel."
+        case .snoozed:
+            let until = snoozedUntilText(for: engine)
+            statusText = until.isEmpty ? "Snoozed — protection off" : "Snoozed until \(until) — protection off"
+        case .notEnrolled:
+            statusText = "Set up phone — enroll your phone in Settings"
+        case .neverChecked:
+            statusText = "Not verified yet — tap Test page with your phone nearby"
+        case .unknown:
+            statusText = "Couldn't check phone — turn Bluetooth on, pair, then tap Test page"
+        case .screenLock:
+            statusText = "Screen lock is not immediate — set Require password: Immediately in System Settings"
+        case .notArmed:
+            statusText = "Not armed — protection is off"
+        case .armedChime:
+            statusText = "Protected — chime only (no siren yet)"
+        case .armedSiren:
+            statusText = "Protected — siren on"
         }
-        if engine.state == .alarming {
-            setText(pill, "ALARMING"); pill?.backgroundColor = .systemRed
-        } else if engine.state == .warning {
-            setText(pill, "WARNING"); pill?.backgroundColor = .systemOrange
-        } else if engine.armed {
-            setText(pill, "ARMED"); pill?.backgroundColor = .systemGreen
-        } else {
-            setText(pill, "NOT ARMED"); pill?.backgroundColor = .systemGray
+        setText(statusLabel, statusText)
+        let pillText: String
+        let pillFill: NSColor
+        switch ds {
+        case .alarming: pillText = "ALARMING"; pillFill = .systemRed
+        case .warning: pillText = "WARNING"; pillFill = .systemOrange
+        case .snoozed: pillText = "SNOOZED"; pillFill = .systemGray
+        case .notEnrolled: pillText = "SET UP"; pillFill = .systemOrange
+        case .neverChecked: pillText = "UNVERIFIED"; pillFill = .systemOrange
+        case .unknown: pillText = "UNKNOWN"; pillFill = .systemOrange
+        case .screenLock: pillText = engine.armed ? "ARMED" : "NOT ARMED"; pillFill = .systemOrange
+        case .notArmed: pillText = "NOT ARMED"; pillFill = .systemGray
+        case .armedChime, .armedSiren: pillText = "ARMED"; pillFill = .systemGreen
         }
-        pill?.textColor = .black
-        let shieldName = engine.armed ? "shield.fill" : "shield"
+        setText(pill, pillText)
+        pill?.backgroundColor = pillFill
+        pill?.textColor = .labelColor
+        let shieldName = shieldIsFilled(ds, armed: engine.armed) ? "shield.fill" : "shield"
         if shieldName != currentShieldName {
             currentShieldName = shieldName
             shieldIcon.image = shieldName == "shield.fill" ? shieldFillImage : shieldImage
         }
-        shieldIcon.contentTintColor = statusTintColor(for: engine) ?? .labelColor
-        hintLabel?.isHidden = enrolled
+        shieldIcon.contentTintColor = statusTintColor(for: ds) ?? .labelColor
+        hintLabel?.isHidden = enrolled && ds != .neverChecked && ds != .unknown
         let armTitle = engine.snoozed ? "Snoozed — tap to arm" : (engine.armed ? "Turn protection off" : "Turn protection on")
         if armButton.title != armTitle { armButton.title = armTitle }
     }
@@ -384,6 +471,9 @@ final class SettingsWindowController: NSWindowController {
     private var unknownToggle: NSButton!
     private var openToggle: NSButton!
     private var loginToggle: NSButton!
+    private var confirmToggle: NSButton!
+    private var powerToggle: NSButton!
+    private var idleGuardField: NSTextField!
     private var retriesField: NSTextField!
     private var timeoutField: NSTextField!
     private var warningField: NSTextField!
@@ -404,12 +494,19 @@ final class SettingsWindowController: NSWindowController {
 
     init(engine: Engine) {
         self.engine = engine
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 470, height: 910),
-                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 470, height: 982),
+                              styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.title = "BAT Settings"
+        window.minSize = NSSize(width: 470, height: 520)
         window.center()
         super.init(window: window)
-        window.contentView = buildView()
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 470, height: 982))
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.scrollerStyle = .overlay
+        scroll.autoresizingMask = [.width, .height]
+        scroll.documentView = buildView()
+        window.contentView = scroll
         window.initialFirstResponder = addressField
         loadValues()
     }
@@ -437,8 +534,8 @@ final class SettingsWindowController: NSWindowController {
     }
 
     private func buildView() -> NSView {
-        let v = NSView(frame: NSRect(x: 0, y: 0, width: 470, height: 910))
-        var y: CGFloat = 870
+        let v = NSView(frame: NSRect(x: 0, y: 0, width: 470, height: 982))
+        var y: CGFloat = 942
         func add(_ view: NSView) { v.addSubview(view) }
         func sep(_ y: CGFloat) {
             let b = NSBox(frame: NSRect(x: 25, y: y, width: 420, height: 1))
@@ -464,6 +561,10 @@ final class SettingsWindowController: NSWindowController {
         openToggle.frame = NSRect(x: 25, y: y, width: 420, height: 20); add(openToggle); y -= 22
         loginToggle = NSButton(checkboxWithTitle: "Launch at login", target: nil, action: nil)
         loginToggle.frame = NSRect(x: 25, y: y, width: 420, height: 20); add(loginToggle); y -= 24
+        confirmToggle = NSButton(checkboxWithTitle: "Confirm phone again before siren", target: nil, action: nil)
+        confirmToggle.frame = NSRect(x: 25, y: y, width: 420, height: 20); add(confirmToggle); y -= 22
+        powerToggle = NSButton(checkboxWithTitle: "Check when power is unplugged", target: nil, action: nil)
+        powerToggle.frame = NSRect(x: 25, y: y, width: 420, height: 20); add(powerToggle); y -= 24
         func numRow(_ title: String, y: CGFloat) -> NSTextField {
             add(label(title, y: y + 2, w: 330))
             let f = field("", y: y, w: 70, x: 370); f.formatter = intFormatter(); f.setAccessibilityLabel(title); add(f)
@@ -474,6 +575,7 @@ final class SettingsWindowController: NSWindowController {
         warningField = numRow("Warning chime before siren, seconds", y: y); y -= 26
         alarmField = numRow("Max siren duration, seconds", y: y); y -= 26
         batteryField = numRow("Stop siren below battery, %", y: y); y -= 26
+        idleGuardField = numRow("Idle guard minutes (0 = off)", y: y); y -= 26
 
         sep(y + 22)
         add(label("Phone notification", y: y, bold: true)); y -= 24
@@ -504,7 +606,7 @@ final class SettingsWindowController: NSWindowController {
         telegramChatIDField = field("Chat ID (e.g. 123456789)", y: y); add(telegramChatIDField); y -= 34
 
         errorLabel = NSTextField(wrappingLabelWithString: "")
-        errorLabel.font = .systemFont(ofSize: 11); errorLabel.textColor = .systemRed
+        errorLabel.font = .systemFont(ofSize: 11); errorLabel.textColor = .labelColor
         errorLabel.frame = NSRect(x: 25, y: 48, width: 420, height: 40); add(errorLabel)
 
         let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancel))
@@ -521,9 +623,12 @@ final class SettingsWindowController: NSWindowController {
         retriesField.stringValue = "\(s.retries)"; timeoutField.stringValue = "\(s.pageTimeoutSeconds)"
         warningField.stringValue = "\(s.warningSeconds)"; alarmField.stringValue = "\(s.alarmSeconds)"
         batteryField.stringValue = "\(s.batteryFloorPercent)"
+        idleGuardField.stringValue = "\(s.idleGuardMinutes)"
         modePopup.selectItem(withTitle: s.alarmModeRaw)
         unknownToggle.state = s.unknownSirens ? .on : .off
         openToggle.state = s.checkOnLidOpen ? .on : .off
+        confirmToggle.state = s.confirmBeforeSiren ? .on : .off
+        powerToggle.state = s.checkOnPowerDisconnect ? .on : .off
         loginToggle.state = (SMAppService.mainApp.status == .enabled) ? .on : .off
         notifyPopup.selectItem(withTitle: s.notifyMethodRaw)
         ntfyServerField.stringValue = s.ntfyServer; ntfyTopicField.stringValue = s.ntfyTopic
@@ -611,15 +716,26 @@ final class SettingsWindowController: NSWindowController {
               let warning = parseInt(warningField, 0...300, "Warning chime seconds"),
               let alarm = parseInt(alarmField, 0...3600, "Max siren duration"),
               let battery = parseInt(batteryField, 0...100, "Battery floor"),
+              let idleGuard = parseInt(idleGuardField, 0...60, "Idle guard minutes"),
               let port = parseInt(smtpPortField, 1...65535, "SMTP port") else { return }
+        let address = addressField.stringValue.trimmingCharacters(in: .whitespaces)
+        if !address.isEmpty && !isValidBluetoothAddress(address) {
+            errorLabel.stringValue = "Enter the Bluetooth address like aa-bb-cc-dd-ee-ff (6 hex pairs), or leave it blank."
+            postAnnouncement(errorLabel.stringValue)
+            window?.makeFirstResponder(addressField)
+            return
+        }
         var s = engine.settings
-        if !addressField.stringValue.isEmpty { s.phoneAddress = addressField.stringValue }
+        if !address.isEmpty { s.phoneAddress = address }
         s.retries = retries; s.pageTimeoutSeconds = timeout
         s.warningSeconds = warning; s.alarmSeconds = alarm
         s.batteryFloorPercent = battery
         s.alarmModeRaw = modePopup.titleOfSelectedItem ?? AlarmMode.chimeOnly.rawValue
         s.unknownSirens = unknownToggle.state == .on
         s.checkOnLidOpen = openToggle.state == .on
+        s.confirmBeforeSiren = confirmToggle.state == .on
+        s.checkOnPowerDisconnect = powerToggle.state == .on
+        s.idleGuardMinutes = idleGuard
         s.notifyMethodRaw = notifyPopup.titleOfSelectedItem ?? NotifyMethod.none.rawValue
         s.ntfyServer = ntfyServerField.stringValue; s.ntfyTopic = ntfyTopicField.stringValue
         s.smtpUser = smtpUserField.stringValue; s.smtpTo = smtpToField.stringValue

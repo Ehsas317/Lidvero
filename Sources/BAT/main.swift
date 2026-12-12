@@ -95,7 +95,7 @@ enum CLI {
 
     private static func enroll(_ args: [String]) -> Never {
         guard args.count > 1 else { print("usage: bat enroll <addr>"); exit(1) }
-        var settings = SentinelSettings()
+        var settings = BATSettings()
         let detector = BluetoothPageDetector()
         var found = 0
         for i in 1...5 {
@@ -114,7 +114,7 @@ enum CLI {
     }
 
     private static func status() -> Never {
-        let s = SentinelSettings()
+        let s = BATSettings()
         let lid = LidController()
         print("Phone added: \(s.phoneAddress.isEmpty ? "(not enrolled)" : s.phoneAddress)")
         print("lid:      \(lid.lidClosed() ? "closed" : "open")")
@@ -151,7 +151,7 @@ enum CLI {
 
         func makeEngine(_ script: [CheckOutcome]) -> Engine {
             let e = Engine(detector: FakeDetector(script), dryRun: true)
-            var s = SentinelSettings()
+            var s = BATSettings()
             s.warningSeconds = 1; s.alarmSeconds = 1; s.retries = 1
             s.phoneAddress = "AA:BB:CC:DD:EE:FF"
             s.notifyMethodRaw = NotifyMethod.none.rawValue

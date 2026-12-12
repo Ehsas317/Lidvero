@@ -8,7 +8,7 @@ import CoreGraphics
 /// Primary mechanism: while the lid is open, application code calls
 /// `IOConnectCallScalarMethod(powerManagement, 12, disabled=1)` on
 /// IOPMrootDomain to disable *clamshell sleep only* (undocumented, no root).
-/// Sentinel then locks the screen and sleeps the Mac itself after a check.
+/// BAT then locks the screen and sleeps the Mac itself after a check.
 /// If selector 12 fails (Gate B), the fallback is `pmset disablesleep`
 /// via a sudoers rule — handled by the operator, surfaced here as NOT ARMED.
 final class LidController {
@@ -204,8 +204,8 @@ final class LidController {
         }
         // External display removed while closed -> surface as a lid close (spec §4).
         // C callback must be @convention(c): route through userInfo pointer.
-        displayCallback = sentinelDisplayReconfiguration
-        CGDisplayRegisterReconfigurationCallback(sentinelDisplayReconfiguration,
+        displayCallback = batDisplayReconfiguration
+        CGDisplayRegisterReconfigurationCallback(batDisplayReconfiguration,
                                                    Unmanaged.passUnretained(self).toOpaque())
         lastClosed = lidClosed()
     }
@@ -260,7 +260,7 @@ final class LidController {
 
 
 /// @convention(c) display reconfiguration handler (captures nothing).
-private func sentinelDisplayReconfiguration(_: CGDirectDisplayID, _: CGDisplayChangeSummaryFlags, userInfo: UnsafeMutableRawPointer?) {
+private func batDisplayReconfiguration(_: CGDirectDisplayID, _: CGDisplayChangeSummaryFlags, userInfo: UnsafeMutableRawPointer?) {
     guard let userInfo else { return }
     let controller = Unmanaged<LidController>.fromOpaque(userInfo).takeUnretainedValue()
     guard controller.lidClosed(), !controller.hasExternalDisplay() else { return }

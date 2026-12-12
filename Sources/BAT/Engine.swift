@@ -10,7 +10,7 @@ enum EngineState: String {
     case recovering = "RECOVERING"
 }
 
-/// Sentinel state machine (spec §5). All transitions on the main actor;
+/// BAT state machine (spec §5). All transitions on the main actor;
 /// Bluetooth paging runs on a background queue (it blocks).
 /// Plain class + onChange callback (no SwiftUI macros — CLT has no macro plugin).
 @MainActor
@@ -33,7 +33,7 @@ final class Engine {
 
     private func changed() { onChange?() }
 
-    var settings = SentinelSettings()
+    var settings = BATSettings()
     var detector: PhoneDetector
     private let lid = LidController()
     private let alarm = AlarmPlayer()
@@ -90,7 +90,7 @@ final class Engine {
         })
         // Power-source changes can drop the selector-12 hold: re-apply promptly,
         // not just on the 60 s timer (kept as a safety net).
-        if let source = IOPSNotificationCreateRunLoopSource(sentinelPowerChanged, Unmanaged.passUnretained(self).toOpaque()) {
+        if let source = IOPSNotificationCreateRunLoopSource(batPowerChanged, Unmanaged.passUnretained(self).toOpaque()) {
             powerRunLoopSource = source.takeRetainedValue()
             CFRunLoopAddSource(CFRunLoopGetMain(), powerRunLoopSource!, .commonModes)
         }
@@ -139,7 +139,7 @@ final class Engine {
         let immediate = out.contains("immediate")
         screenLockImmediate = immediate
         if !immediate {
-            EventLog.log(event: "screenlock_not_immediate", fields: ["detail": "Require password: immediately is not set; Sentinel arms anyway (spec §11 surface-only)"])
+            EventLog.log(event: "screenlock_not_immediate", fields: ["detail": "Require password: immediately is not set; BAT arms anyway (spec §11 surface-only)"])
         }
     }
 
@@ -430,8 +430,8 @@ final class Engine {
     private func sendNotification(checkID: String, kind: String, enableSiren: Bool, generation gen: Int) {
         let recentSuffix = kind == "not_found" ? " Recent checks: \(recentSummary)." : ""
         let payload = Notifier.Payload(
-            title: "Sentinel: Mac may be unattended",
-            body: "[\(kind.uppercased())] Sentinel check \(checkID) found no phone beside the Mac (\(kind == "unknown" ? "Bluetooth/controller problem — UNKNOWN, not absent" : "phone did not answer")). Siren \(enableSiren ? "will sound" : "suppressed (chime-only / policy)"). If this is you, unlock the Mac to cancel. Time: \(Self.stamp()).\(recentSuffix)"
+            title: "BAT: Mac may be unattended",
+            body: "[\(kind.uppercased())] BAT check \(checkID) found no phone beside the Mac (\(kind == "unknown" ? "Bluetooth/controller problem — UNKNOWN, not absent" : "phone did not answer")). Siren \(enableSiren ? "will sound" : "suppressed (chime-only / policy)"). If this is you, unlock the Mac to cancel. Time: \(Self.stamp()).\(recentSuffix)"
         )
         EventLog.log(checkID: checkID, event: "notify_attempt", fields: ["kind": kind])
         Notifier.send(settings: settings, payload: payload) { [weak self] ok, msg in
@@ -663,7 +663,7 @@ final class Engine {
             completion(false, "not configured")
             return
         }
-        let payload = Notifier.Payload(title: "BAT test", body: "Sentinel test notification. Time: \(Self.stamp()).")
+        let payload = Notifier.Payload(title: "BAT test", body: "BAT test notification. Time: \(Self.stamp()).")
         Notifier.send(settings: settings, payload: payload) { [weak self] ok, msg in
             Task { @MainActor in
                 guard let self else { completion(ok, msg); return }
@@ -749,7 +749,7 @@ final class Engine {
 }
 
 /// @convention(c) power-source callback (captures nothing).
-private func sentinelPowerChanged(_ context: UnsafeMutableRawPointer?) {
+private func batPowerChanged(_ context: UnsafeMutableRawPointer?) {
     guard let context else { return }
     let engine = Unmanaged<Engine>.fromOpaque(context).takeUnretainedValue()
     Task { @MainActor in engine.powerSourceChanged() }
