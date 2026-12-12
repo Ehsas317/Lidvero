@@ -1,0 +1,60 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build + selftest (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      # Stage-2 rename pending: Package.swift still builds target "Sentinel".
+      # Detection below prefers "BAT" once renamed; set repo variable
+      # APP_BINARY to force a specific binary name from .build/release/.
+      APP_BINARY: ${{ vars.APP_BINARY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build (release, warnings as errors)
+        run: |
+          swift --version
+          swift build -c release -Xswiftc -warnings-as-errors
+
+      - name: Detect release binary
+        id: binary
+        shell: bash
+        run: |
+          if [ -n "${APP_BINARY:-}" ] && [ -x ".build/release/$APP_BINARY" ]; then
+            echo "path=.build/release/$APP_BINARY" >> "$GITHUB_OUTPUT"
+          elif [ -x .build/release/BAT ]; then
+            echo "path=.build/release/BAT" >> "$GITHUB_OUTPUT"
+          elif [ -x .build/release/Sentinel ]; then
+            echo "path=.build/release/Sentinel" >> "$GITHUB_OUTPUT"
+          else
+            ls -la .build/release/ || true
+            echo "::error::No BAT or Sentinel binary in .build/release/"
+            exit 1
+          fi
+
+      - name: Selftest
+        if: steps.binary.outputs.path != ''
+        run: "${{ steps.binary.outputs.path }} selftest"
+
+      # Reuse build.sh: assembles BAT.app (release binary + Info.plist)
+      # and ad-hoc codesigns it, fail-fast under `set -euo pipefail`.
+      # The extra `swift build` inside is an incremental no-op.
+      - name: Assemble app bundle
+        run: ./build.sh
+
+      - name: Upload app bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BAT-${{ github.sha }}
+          path: BAT.app
+          if-no-files-found: error
