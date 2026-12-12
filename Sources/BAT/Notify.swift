@@ -9,6 +9,12 @@ enum Notifier {
     struct Payload: Codable, Equatable {
         var title: String
         var body: String
+        // All optional so legacy queue entries lacking these keys still decode.
+        var episodeID: String? = nil
+        var kind: String? = nil
+        var attemptCount: Int? = nil
+        var nextRetryAfter: TimeInterval? = nil
+        var queuedAt: TimeInterval? = nil
     }
 
     private static let queueKey = "pendingNotify"
@@ -33,31 +39,75 @@ enum Notifier {
     static func enqueue(_ payload: Payload) {
         queue.sync {
             var queued = queuedPayloadsLocked()
-            queued.append(payload)
+            if let episodeID = payload.episodeID,
+               queued.contains(where: { $0.episodeID == episodeID }) {
+                EventLog.log(event: "notify_dedupe_skip", fields: ["episodeID": episodeID])
+                return
+            }
+            var toEnqueue = payload
+            if toEnqueue.queuedAt == nil { toEnqueue.queuedAt = Date().timeIntervalSince1970 }
+            queued.append(toEnqueue)
+            if queued.count > 50 {
+                let dropped = queued.count - 50
+                queued.removeFirst(dropped)
+                EventLog.log(event: "notify_queue_trimmed", fields: ["dropped": dropped, "kept": queued.count])
+            }
             persistLocked(queued)
         }
     }
 
     static func flush(settings: BATSettings, completion: ((Bool, String) -> Void)? = nil) {
+        let now = Date().timeIntervalSince1970
         let queued = queue.sync { queuedPayloadsLocked() }
         guard !queued.isEmpty else { completion?(true, "queue empty"); return }
         guard settings.notifyMethod != .none else { completion?(false, "\(queued.count) queued (no method configured)"); return }
+        // Entries still backing off are retained untouched and not attempted.
+        let eligible = queued.filter { !($0.nextRetryAfter ?? 0 > now) }
+        guard !eligible.isEmpty else { completion?(true, "\(queued.count) queued (backoff)"); return }
         // Do NOT wipe the queue up front: each payload is removed only after
         // its own send succeeds, so a crash mid-flush cannot lose mail.
         let lock = NSLock()
         var results: [Bool] = []
         let group = DispatchGroup()
-        for payload in queued {
+        for payload in eligible {
             group.enter()
             send(settings: settings, payload: payload) { ok, _ in
-                if ok { removeOne(payload) }
+                if ok { removeOne(payload) } else { recordFailure(payload) }
                 lock.lock(); results.append(ok); lock.unlock()
                 group.leave()
             }
         }
         group.notify(queue: .main) {
             lock.lock(); let snapshot = results; lock.unlock()
-            completion?(snapshot.allSatisfy { $0 }, queued.count == 1 ? "sent" : "\(snapshot.filter { $0 }.count)/\(queued.count) sent")
+            completion?(snapshot.allSatisfy { $0 }, eligible.count == 1 ? "sent" : "\(snapshot.filter { $0 }.count)/\(eligible.count) sent")
+        }
+    }
+
+    /// Failure bookkeeping for one attempted entry: bump attempts, schedule
+    /// exponential backoff (60/120/240/480s), drop once attempts reach 5.
+    private static func recordFailure(_ snapshot: Payload) {
+        queue.sync {
+            var queued = queuedPayloadsLocked()
+            // Exact snapshot first; fall back to stable identity in case a
+            // concurrent flush already mutated this entry's attempt state.
+            guard let idx = queued.firstIndex(of: snapshot)
+                ?? queued.firstIndex(where: { $0.title == snapshot.title && $0.body == snapshot.body && $0.episodeID == snapshot.episodeID && $0.queuedAt == snapshot.queuedAt })
+            else { return }
+            let entry = queued[idx]
+            let attempts = (entry.attemptCount ?? 0) + 1
+            if attempts >= 5 {
+                queued.remove(at: idx)
+                persistLocked(queued)
+                var fields: [String: Any] = ["attemptCount": attempts]
+                if let episodeID = entry.episodeID { fields["episodeID"] = episodeID }
+                EventLog.log(event: "notify_dropped", fields: fields)
+                return
+            }
+            var updated = entry
+            updated.attemptCount = attempts
+            updated.nextRetryAfter = Date().timeIntervalSince1970 + min(480.0, 60.0 * pow(2.0, Double(attempts - 1)))
+            queued[idx] = updated
+            persistLocked(queued)
         }
     }
 
@@ -78,7 +128,25 @@ enum Notifier {
             return try JSONDecoder().decode([Payload].self, from: data)
         } catch {
             EventLog.log(event: "notify_queue_decode_failed", fields: ["bytes": data.count])
-            store.set(data, forKey: "pendingNotifyCorrupt")
+            // B1 salvage: keep individually-valid elements instead of losing
+            // the whole queue to one corrupt entry.
+            if let array = (try? JSONSerialization.jsonObject(with: data)) as? [Any] {
+                var kept: [Payload] = []
+                var dropped = 0
+                for element in array {
+                    if let elementData = try? JSONSerialization.data(withJSONObject: element),
+                       let payload = try? JSONDecoder().decode(Payload.self, from: elementData) {
+                        kept.append(payload)
+                    } else { dropped += 1 }
+                }
+                // Quarantine the raw blob only if absent: never overwrite a previous quarantine.
+                if store.object(forKey: "pendingNotifyCorrupt") == nil { store.set(data, forKey: "pendingNotifyCorrupt") }
+                persistLocked(kept)
+                EventLog.log(event: "notify_queue_salvaged", fields: ["kept": kept.count, "dropped": dropped])
+                return kept
+            }
+            // Top level is not an array: fall back to quarantine-all (old behavior).
+            if store.object(forKey: "pendingNotifyCorrupt") == nil { store.set(data, forKey: "pendingNotifyCorrupt") }
             store.removeObject(forKey: queueKey)
             return []
         }

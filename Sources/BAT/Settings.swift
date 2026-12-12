@@ -32,7 +32,7 @@ struct BATSettings {
         let newDefaults = UserDefaults(suiteName: suiteName) ?? .standard
         guard !newDefaults.bool(forKey: "__batMigratedStage2") else { return }
         if let legacy = UserDefaults(suiteName: "com.sentinel.app") {
-            for key in ["phoneAddress", "retries", "pageTimeout", "warningSeconds", "alarmSeconds", "batteryFloor", "alarmMode", "unknownSirens", "checkOnLidOpen", "notifyMethod", "ntfyTopic", "ntfyServer", "smtpUser", "smtpTo", "smtpHost", "smtpPort", "telegramChatID", "pendingNotify"] {
+            for key in ["phoneAddress", "retries", "pageTimeout", "warningSeconds", "alarmSeconds", "batteryFloor", "alarmMode", "unknownSirens", "checkOnLidOpen", "notifyMethod", "ntfyServer", "smtpUser", "smtpTo", "smtpHost", "smtpPort", "telegramChatID", "pendingNotify"] {
                 if newDefaults.object(forKey: key) == nil, let value = legacy.object(forKey: key) {
                     newDefaults.set(value, forKey: key)
                 }
@@ -55,7 +55,29 @@ struct BATSettings {
     var checkOnLidOpen: Bool { get { d.bool(forKey: "checkOnLidOpen") } set { d.set(newValue, forKey: "checkOnLidOpen") } }
 
     var notifyMethodRaw: String { get { d.string(forKey: "notifyMethod") ?? NotifyMethod.none.rawValue } set { d.set(newValue, forKey: "notifyMethod") } }
-    var ntfyTopic: String { get { d.string(forKey: "ntfyTopic") ?? "" } set { d.set(newValue, forKey: "ntfyTopic") } }
+    var ntfyTopic: String {
+        get {
+            if let stored = Keychain.ntfyTopic(), !stored.isEmpty { return stored }
+            // One-time migration into Keychain. Sources, in order: current-suite
+            // defaults, then the legacy suite (read-only there: copy-not-delete,
+            // the legacy value is intentionally left intact).
+            let candidate = d.string(forKey: "ntfyTopic") ?? ""
+            let source = !candidate.isEmpty ? candidate : (UserDefaults(suiteName: "com.sentinel.app")?.string(forKey: "ntfyTopic") ?? "")
+            guard !source.isEmpty else { return "" }
+            if Keychain.setNtfyTopic(source) {
+                d.removeObject(forKey: "ntfyTopic") // secret now lives only in Keychain
+                return source
+            }
+            EventLog.log(event: "ntfy_topic_migration_failed", fields: ["source": !candidate.isEmpty ? "defaults" : "legacy"])
+            return source // leave defaults untouched; the topic keeps working and migration retries next read
+        }
+        set {
+            // Empty is a NO-OP, not a delete: the settings UI writes blank to
+            // mean "keep current topic". Deletion path is Keychain.setNtfyTopic("").
+            guard !newValue.isEmpty else { return }
+            _ = Keychain.setNtfyTopic(newValue) // ignore result; never mirror the secret into defaults
+        }
+    }
     var ntfyServer: String { get { d.string(forKey: "ntfyServer") ?? "https://ntfy.sh" } set { d.set(newValue, forKey: "ntfyServer") } }
     var smtpUser: String { get { d.string(forKey: "smtpUser") ?? "" } set { d.set(newValue, forKey: "smtpUser") } }
     var smtpTo: String { get { d.string(forKey: "smtpTo") ?? "" } set { d.set(newValue, forKey: "smtpTo") } }
@@ -83,6 +105,7 @@ enum Keychain {
     static let legacyService = "com.sentinel.app"
     static let account = "smtp-app-password"
     static let telegramAccount = "telegram-bot-token"
+    static let ntfyTopicAccount = "ntfy-topic"
 
     @discardableResult
     static func setPassword(_ value: String) -> Bool {
@@ -112,6 +135,24 @@ enum Keychain {
             return true
         }
         return setValue(value, account: telegramAccount)
+    }
+
+    static func ntfyTopic() -> String? {
+        fetch(service: service, account: ntfyTopicAccount)
+    }
+
+    @discardableResult
+    static func setNtfyTopic(_ value: String) -> Bool {
+        if value.isEmpty {
+            let base: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: ntfyTopicAccount,
+            ]
+            _ = SecItemDelete(base as CFDictionary)
+            return true
+        }
+        return setValue(value, account: ntfyTopicAccount)
     }
 
     @discardableResult
