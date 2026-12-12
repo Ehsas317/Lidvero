@@ -371,6 +371,7 @@ final class Engine {
             Task { @MainActor in self?.lastInputAt = Date() }
         }) { inputMonitors.append(monitor) }
         refreshArmed()
+        reconcileSensors() // optional sensor readers follow the per-signal toggles
         EventLog.log(event: "started", fields: ["armed": armed, "lidClosed": lidClosedNow])
         // Launch reconcile (§2) runs before any fresh-check logic; only a
         // missing/corrupt journal falls through to the branches below.
@@ -476,6 +477,9 @@ final class Engine {
         batteryTimer?.invalidate(); batteryTimer = nil
         lidAngleTimer?.invalidate(); lidAngleTimer = nil
         stopDiskArbitration()
+        cmaSensor?.stop(); cmaSensor = nil
+        imuSensor?.stop(); imuSensor = nil
+        alsSensor?.stop(); alsSensor = nil
         for token in observerTokens {
             DistributedNotificationCenter.default().removeObserver(token)
             NSWorkspace.shared.notificationCenter.removeObserver(token)
@@ -1293,6 +1297,125 @@ final class Engine {
             // Locked peek mid-check must not cancel (same rule as binary
             // lid-open); alarming is already sounding. Evidence only.
             EventLog.log(checkID: episodeID, event: "lid_peek_ignored", fields: ["state": state.rawValue, "angle": degrees])
+        }
+    }
+
+    // MARK: - Wave C sensors (CMA motion / IMU / ALS)
+
+    private var cmaSensor: CmaSensor?
+    private var imuSensor: ImuSensor?
+    private var alsSensor: AlsSensor?
+    private var lastMotionState: Int?
+    private var imuJoltStreak = 0
+    private var lastAmbientLux: Double?
+    private var lastSensorCheckAt = Date.distantPast
+
+    /// CMA activity state (1 still, 2 recently moved, 4 moving now).
+    /// The first sample only establishes a baseline; a fresh "moving" while
+    /// the Mac is locked and idle (no owner present) runs a phone check.
+    func handleMotionState(_ motionState: Int) { // internal: selftest drives it
+        guard settings.isSignalEnabled(.motion) else { return }
+        let previous = lastMotionState
+        lastMotionState = motionState
+        guard previous != nil else { return } // first sample = baseline
+        guard motionState == 4, previous != 4 else {
+            if motionState == 2 { EventLog.log(event: "motion_recent", fields: [:]) }
+            return
+        }
+        EventLog.log(event: "motion_moving", fields: ["previous": previous ?? -1])
+        runSensorCheck(trigger: "motion")
+    }
+
+    /// IMU sample: a jolt (|a| far from 1 g) or a spin is movement evidence.
+    /// A big deviation counts at once; a mild one needs two consecutive hits.
+    func handleIMUSample(accel: SIMD3<Double>, gyro: SIMD3<Double>) { // internal: selftest drives it
+        guard settings.isSignalEnabled(.imu) else { return }
+        let deviation = abs(SPUSensors.magnitude(accel) - 1.0)
+        let spin = SPUSensors.magnitude(gyro)
+        if deviation > 0.30 || spin > 40 {
+            imuJoltStreak = 0
+            EventLog.log(event: "imu_jolt", fields: ["deviation": deviation, "spin": spin])
+            runSensorCheck(trigger: "imu_jolt")
+            return
+        }
+        if deviation > 0.15 {
+            imuJoltStreak += 1
+            if imuJoltStreak >= 2 {
+                imuJoltStreak = 0
+                EventLog.log(event: "imu_jolt", fields: ["deviation": deviation, "streak": 2])
+                runSensorCheck(trigger: "imu_jolt")
+            }
+        } else {
+            imuJoltStreak = 0
+        }
+    }
+
+    /// Ambient light: a collapse from lit to dark while locked means the Mac
+    /// was covered or bagged. The first sample is a baseline.
+    func handleAmbientLux(_ lux: Double) { // internal: selftest drives it
+        guard settings.isSignalEnabled(.light) else { return }
+        let previous = lastAmbientLux
+        lastAmbientLux = lux
+        guard let previous else { return }
+        guard previous >= 20, lux <= 2 else { return }
+        EventLog.log(event: "ambient_dark", fields: ["from": previous, "to": lux])
+        runSensorCheck(trigger: "light_covered")
+    }
+
+    /// Shared escalation for the optional sensor signals: locked + idle
+    /// (no owner present) + not snoozed -> run a phone check. Mid-episode
+    /// events are evidence only (logged, never escalated). Wake grace keeps
+    /// sleep/wake motion from looking like a theft.
+    private func runSensorCheck(trigger: String) {
+        guard !snoozed, state == .idle, currentLockState() == true else { return }
+        guard Date().timeIntervalSince(lastWakeAt) > 6 else { return }
+        guard Date().timeIntervalSince(lastSensorCheckAt) > 30 else { return }
+        lastSensorCheckAt = Date()
+        runCheck(trigger: trigger)
+    }
+
+    /// Starts/stops the optional sensor readers to match the current
+    /// settings. Sensors that fail to open are simply unavailable — every
+    /// other signal keeps working exactly as before.
+    func reconcileSensors() {
+        let wantsMotion = settings.isSignalEnabled(.motion)
+        if wantsMotion, cmaSensor == nil {
+            let sensor = CmaSensor()
+            sensor.onState = { [weak self] motionState in
+                Task { @MainActor in self?.handleMotionState(motionState) }
+            }
+            sensor.start()
+            cmaSensor = sensor
+        } else if !wantsMotion {
+            cmaSensor?.stop()
+            cmaSensor = nil
+            lastMotionState = nil
+        }
+        let wantsImu = settings.isSignalEnabled(.imu)
+        if wantsImu, imuSensor == nil {
+            let sensor = ImuSensor()
+            sensor.onSample = { [weak self] accel, gyro in
+                Task { @MainActor in self?.handleIMUSample(accel: accel, gyro: gyro) }
+            }
+            sensor.start()
+            imuSensor = sensor
+        } else if !wantsImu {
+            imuSensor?.stop()
+            imuSensor = nil
+            imuJoltStreak = 0
+        }
+        let wantsLight = settings.isSignalEnabled(.light)
+        if wantsLight, alsSensor == nil {
+            let sensor = AlsSensor()
+            sensor.onLux = { [weak self] lux in
+                Task { @MainActor in self?.handleAmbientLux(lux) }
+            }
+            sensor.start()
+            alsSensor = sensor
+        } else if !wantsLight {
+            alsSensor?.stop()
+            alsSensor = nil
+            lastAmbientLux = nil
         }
     }
 

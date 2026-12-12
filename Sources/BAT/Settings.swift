@@ -16,6 +16,19 @@ enum NotifyMethod: String, CaseIterable {
     case telegram = "Telegram bot"
 }
 
+/// Per-signal switches for the optional Mac-signal watches.
+/// Noisy/new sensors default OFF; the shipped Wave-A/B watches stay ON
+/// so enabling a new sensor can never silently disable an existing one.
+enum SensorSignal: String, CaseIterable {
+    case motion = "motion"      // CMA core-motion activity
+    case imu = "imu"            // accelerometer + gyroscope
+    case light = "light"        // ambient light sensor
+    case camera = "camera"      // CMIO camera in use
+    case microphone = "microphone" // CMIO microphone in use
+    case remoteSession = "remoteSession" // utmpx remote-login watch
+    case diskAttach = "diskAttach"       // DiskArbitration attach watch
+}
+
 struct BATSettings {
     /// Explicit app suite (was .standard). All settings + the notify queue live here.
     // Test/chaos isolation override (unset in production): BAT_DEFAULTS_SUITE
@@ -57,7 +70,7 @@ struct BATSettings {
         // also picks up keys stage 2 omitted (audit L5) on existing installs.
         if let legacy = UserDefaults(suiteName: "com.sentinel.app") {
             let alreadyMigrated = newDefaults.bool(forKey: "__batMigratedStage2")
-            for key in ["phoneAddress", "retries", "pageTimeout", "warningSeconds", "alarmSeconds", "batteryFloor", "alarmMode", "unknownSirens", "checkOnLidOpen", "notifyMethod", "notifyMethods", "ntfyServer", "smtpUser", "smtpTo", "smtpHost", "smtpPort", "telegramChatID", "recordingEnabled", "recordingMinutes", "customSirenPath", "pendingNotify", "lanProbeEnabled", "lanKnownIPs", "usbProbeEnabled", "snoozedUntil", "lastNotifyTestAt", "idleGuardMinutes", "confirmBeforeSiren", "checkOnPowerDisconnect"] {
+            for key in ["phoneAddress", "retries", "pageTimeout", "warningSeconds", "alarmSeconds", "batteryFloor", "alarmMode", "unknownSirens", "checkOnLidOpen", "notifyMethod", "notifyMethods", "ntfyServer", "smtpUser", "smtpTo", "smtpHost", "smtpPort", "telegramChatID", "recordingEnabled", "recordingMinutes", "customSirenPath", "pendingNotify", "lanProbeEnabled", "lanKnownIPs", "usbProbeEnabled", "sensorSignals", "snoozedUntil", "lastNotifyTestAt", "idleGuardMinutes", "confirmBeforeSiren", "checkOnPowerDisconnect"] {
                 // Volatile keys must not resurrect after intentional clearing (audit F6).
                 if alreadyMigrated, ["snoozedUntil", "lastNotifyTestAt", "pendingNotify"].contains(key) { continue }
                 if newDefaults.object(forKey: key) == nil, let value = legacy.object(forKey: key),
@@ -234,6 +247,28 @@ struct BATSettings {
     var lanProbeEnabled: Bool { get { typedBool("lanProbeEnabled", default: false) } set { d.set(newValue, forKey: "lanProbeEnabled") } }
     var lanKnownIPs: String { get { d.string(forKey: "lanKnownIPs") ?? "" } set { d.set(newValue, forKey: "lanKnownIPs") } }
     var usbProbeEnabled: Bool { get { typedBool("usbProbeEnabled", default: false) } set { d.set(newValue, forKey: "usbProbeEnabled") } }
+
+    /// Per-signal switches for the optional Mac-signal watches.
+    /// Noisy/new sensors default OFF; the shipped Wave-A/B watches stay ON
+    /// so enabling a new sensor can never silently disable an existing one.
+    static let defaultEnabledSignals: Set<SensorSignal> = [.remoteSession, .diskAttach]
+    /// Stored as a comma-joined list of rawValues ("" = user turned all off).
+    /// An absent key means "defaults"; a non-empty but unparseable value is
+    /// corrupt and also falls back to defaults.
+    var enabledSignals: Set<SensorSignal> {
+        get {
+            guard let raw = d.string(forKey: "sensorSignals") else { return Self.defaultEnabledSignals }
+            if raw.isEmpty { return [] }
+            let parsed = raw.split(separator: ",")
+                .compactMap { SensorSignal(rawValue: $0.trimmingCharacters(in: .whitespaces)) }
+            return parsed.isEmpty ? Self.defaultEnabledSignals : Set(parsed)
+        }
+        set {
+            let canonical = SensorSignal.allCases.filter { newValue.contains($0) }.map(\.rawValue).joined(separator: ",")
+            d.set(canonical, forKey: "sensorSignals")
+        }
+    }
+    func isSignalEnabled(_ signal: SensorSignal) -> Bool { enabledSignals.contains(signal) }
 
     var alarmMode: AlarmMode { AlarmMode(rawValue: alarmModeRaw) ?? .chimeOnly }
     var notifyMethod: NotifyMethod { notifyMethods.first ?? .none } // compat shim: first active channel

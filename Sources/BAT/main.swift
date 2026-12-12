@@ -1114,6 +1114,147 @@ enum CLI {
                    "changed=\(changed ?? "nil") lid=\(lidClass)")
         }
 
+        // A20. Per-signal toggles: noisy new sensors default OFF, shipped
+        // Wave-A/B watches stay ON, corrupt raw falls back to defaults.
+        do {
+            BATSettings.store.removeObject(forKey: "sensorSignals") // hermetic: defaults must not inherit a prior run
+            let s = BATSettings()
+            let noisyOff = [SensorSignal.motion, .imu, .light, .camera, .microphone]
+                .allSatisfy { !s.isSignalEnabled($0) }
+            let shippedOn = [SensorSignal.remoteSession, .diskAttach]
+                .allSatisfy { s.isSignalEnabled($0) }
+            expect("Noisy new signals default OFF, shipped watches default ON",
+                   noisyOff && shippedOn,
+                   "enabled=\(s.enabledSignals.map(\.rawValue).sorted())")
+        }
+        do {
+            var s = BATSettings()
+            s.enabledSignals = [.motion, .light]
+            let persisted = BATSettings().enabledSignals
+            expect("Toggle set persists exactly",
+                   persisted == [.motion, .light],
+                   "enabled=\(persisted.map(\.rawValue).sorted())")
+            s.enabledSignals = []
+            expect("All-off is an explicit empty set (not the default)",
+                   BATSettings().enabledSignals.isEmpty,
+                   "enabled=\(BATSettings().enabledSignals.map(\.rawValue).sorted())")
+            BATSettings.store.set("not-a-signal", forKey: "sensorSignals")
+            let corrupt = BATSettings()
+            expect("Corrupt stored value falls back to defaults",
+                   corrupt.isSignalEnabled(.remoteSession) && !corrupt.isSignalEnabled(.motion),
+                   "enabled=\(corrupt.enabledSignals.map(\.rawValue).sorted())")
+            BATSettings.store.removeObject(forKey: "sensorSignals")
+        }
+
+        // A21. SPU sensors (CMA motion / IMU / ALS): decode the exact bytes
+        // captured from this Mac by /tmp probes, then the Engine rules.
+        do {
+            // Live-captured CMA reports (cma, page 0xFF0C usage 1):
+            // still = type 0x03 byte4 1; type 0x02 carries a counter, not a state.
+            let still = SPUSensors.decodeCMAState([0x03, 0x02, 0x00, 0x00, 0x01])
+            let counter = SPUSensors.decodeCMAState([0x02, 0x01, 0x02, 0x00, 0xE9])
+            let moving = SPUSensors.decodeCMAState([0x03, 0x02, 0x00, 0x00, 0x04])
+            let short = SPUSensors.decodeCMAState([0x03, 0x02])
+            expect("CMA decode: still=1, moving=4, non-state type ignored, short rejected",
+                   still == 1 && moving == 4 && counter == nil && short == nil,
+                   "still=\(still?.description ?? "nil") moving=\(moving?.description ?? "nil") counter=\(counter?.description ?? "nil")")
+        }
+        do {
+            // Live-captured accel report (page 0xFF00 usage 3, 22B).
+            let report: [UInt8] = [0x21, 0x57, 0x00, 0x00, 0x00, 0x00,
+                                   0x0d, 0x02, 0x00, 0x00, 0x1e, 0xfd, 0xff, 0xff,
+                                   0x8f, 0xfe, 0xfe, 0xff, 0x00, 0xb2, 0x1d, 0x00]
+            let a = SPUSensors.decodeAccel(report)
+            let g = SPUSensors.decodeGyro(report)
+            expect("Accel decode: gravity on Z (|a| ≈ 1g)",
+                   a != nil && abs(a!.z + 1.0056) < 0.01 && abs(SPUSensors.magnitude(a!) - 1.0) < 0.05,
+                   "a=\(a?.description ?? "nil")")
+            expect("Gyro decode: same layout, tiny rate",
+                   g != nil && SPUSensors.magnitude(g!) < 2.0,
+                   "g=\(g?.description ?? "nil")")
+            expect("IMU decode rejects short reports",
+                   SPUSensors.decodeAccel([0x21, 0x57]) == nil && SPUSensors.decodeGyro([0x21]) == nil)
+        }
+        do {
+            // Live-captured ALS report (page 0xFF00 usage 4, 122B).
+            var report = [UInt8](repeating: 0, count: 122)
+            // Real captured bytes: lux f32 @40 (56.17), kelvin f32 @69 (3977.9),
+            // 5 raw u32 channels @20..39 (368, 312, 460, 546, 373).
+            let luxBytes: [UInt8] = [0x25, 0xae, 0x60, 0x42]
+            let kelvinBytes: [UInt8] = [0x5b, 0x9e, 0x78, 0x45]
+            for i in 0..<4 { report[40 + i] = luxBytes[i]; report[69 + i] = kelvinBytes[i] }
+            let rawBytes: [[UInt8]] = [[0x70, 0x01, 0x00, 0x00], [0x38, 0x01, 0x00, 0x00], [0xCC, 0x01, 0x00, 0x00], [0x22, 0x02, 0x00, 0x00], [0x75, 0x01, 0x00, 0x00]]
+            for (i, b) in rawBytes.enumerated() { for j in 0..<4 { report[20 + i * 4 + j] = b[j] } }
+            let als = SPUSensors.decodeALS(report)
+            expect("ALS decode: lux ≈ 56, kelvin ≈ 3978, 5 raw channels",
+                   als != nil && abs(als!.lux - 56.17) < 0.5 && abs(als!.kelvin - 3977.9) < 20 && als!.rawChannels.count == 5,
+                   "als=\(als?.description ?? "nil")")
+            expect("ALS decode rejects short reports", SPUSensors.decodeALS([0x01, 0x02]) == nil)
+        }
+        do {
+            // Engine rule: CMA moving (state 4) while armed+locked -> check.
+            let eM = makeEngine([outcome(.notFound)])
+            var sM = eM.settings; sM.warningSeconds = 30; sM.enabledSignals = [.motion]; eM.settings = sM
+            eM.lockStateProvider = { true }
+            eM.handleMotionState(1) // baseline: the Mac is still
+            eM.handleMotionState(4) // then it moves
+            let motionWarning = await poll(eM, until: { $0 == .warning }, timeout: 3)
+            expect("CMA moving while locked -> WARNING", motionWarning, "state=\(eM.state.rawValue)")
+            eM.handleUnlock()
+        }
+        do {
+            // CMA "recently moved" (2) is not a fresh movement: never a check.
+            let eM2 = makeEngine([outcome(.notFound)])
+            var sM2 = eM2.settings; sM2.warningSeconds = 30; sM2.enabledSignals = [.motion]; eM2.settings = sM2
+            eM2.lockStateProvider = { true }
+            eM2.handleMotionState(1) // baseline
+            eM2.handleMotionState(2) // recently moved (decaying), not a fresh movement
+            let idle = await poll(eM2, until: { $0 == .warning }, timeout: 1)
+            expect("CMA recently-moved does not check", !idle && eM2.state == .idle, "state=\(eM2.state.rawValue)")
+        }
+        do {
+            // Disabled signal (default OFF) must be ignored entirely.
+            let eOff = makeEngine([outcome(.notFound)])
+            eOff.lockStateProvider = { true }
+            eOff.handleMotionState(4)
+            eOff.handleIMUSample(accel: SIMD3(0, 0, -1.4), gyro: SIMD3(0, 0, 0))
+            eOff.handleAmbientLux(0.2)
+            let stillIdle = await poll(eOff, until: { $0 == .warning }, timeout: 1)
+            expect("Disabled sensor signals never trigger a check",
+                   !stillIdle && eOff.state == .idle, "state=\(eOff.state.rawValue)")
+        }
+        do {
+            // IMU jolt: |a| off gravity by >0.15g -> check.
+            let eI = makeEngine([outcome(.notFound)])
+            var sI = eI.settings; sI.warningSeconds = 30; sI.enabledSignals = [.imu]; eI.settings = sI
+            eI.lockStateProvider = { true }
+            eI.handleIMUSample(accel: SIMD3(0, 0, -1.4), gyro: SIMD3(0, 0, 0))
+            let imuWarning = await poll(eI, until: { $0 == .warning }, timeout: 3)
+            expect("IMU jolt while locked -> WARNING", imuWarning, "state=\(eI.state.rawValue)")
+            eI.handleUnlock()
+        }
+        do {
+            // ALS covered: lux collapses from lit to dark -> check.
+            let eL = makeEngine([outcome(.notFound)])
+            var sL = eL.settings; sL.warningSeconds = 30; sL.enabledSignals = [.light]; eL.settings = sL
+            eL.lockStateProvider = { true }
+            eL.handleAmbientLux(120)
+            eL.handleAmbientLux(0.4)
+            let lightWarning = await poll(eL, until: { $0 == .warning }, timeout: 3)
+            expect("ALS light collapse while locked -> WARNING", lightWarning, "state=\(eL.state.rawValue)")
+            eL.handleUnlock()
+        }
+        do {
+            // ALS: a normal dimming (still lit) is not a trigger.
+            let eL2 = makeEngine([outcome(.notFound)])
+            var sL2 = eL2.settings; sL2.warningSeconds = 30; sL2.enabledSignals = [.light]; eL2.settings = sL2
+            eL2.lockStateProvider = { true }
+            eL2.handleAmbientLux(120)
+            eL2.handleAmbientLux(25)
+            let dim = await poll(eL2, until: { $0 == .warning }, timeout: 1)
+            expect("ALS modest dimming does not check", !dim && eL2.state == .idle, "state=\(eL2.state.rawValue)")
+        }
+
         // A5. Cleanup idempotence / stale-ID: literal cleanup(episodeID:...) is private in
         // Engine.swift (no internal/testing seam), and every internal caller guards on the
         // current episodeID before calling it, so a second/stale call cannot be issued from

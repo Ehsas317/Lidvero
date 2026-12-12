@@ -1434,6 +1434,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         }
 
         engine.settings = s
+        engine.reconcileSensors() // start/stop the optional sensor readers to match the new toggles
         settings = s
         let passwordSaved = persistPasswordAndArmed(wasArmed: wasArmed)
 
