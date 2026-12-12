@@ -282,12 +282,33 @@ if !cliArgs.isEmpty {
     CLI.run(cliArgs)
 }
 // GUI path only (CLI subcommands exit in CLI.run and never reach here):
-// single-instance lock, fd kept alive for the life of the process.
+// Single-instance lock, fd kept alive for the life of the process. Fails open:
+// any lock error except a live holder logs and continues unlocked, so
+// KeepAlive (SuccessfulExit=false) never sees a clean exit as protection down.
 var instanceLockFD: Int32 = -1
-instanceLockFD = Darwin.open("/tmp/com.bat.app.lock", Darwin.O_CREAT | Darwin.O_RDWR, 0o644)
-if instanceLockFD >= 0 && flock(instanceLockFD, LOCK_EX | LOCK_NB) != 0 {
-    fputs("BAT already running\n", stderr)
-    exit(0)
+let lockPath = NSTemporaryDirectory() + "com.bat.app.lock"
+instanceLockFD = Darwin.open(lockPath, Darwin.O_CREAT | Darwin.O_RDWR | Darwin.O_NOFOLLOW | Darwin.O_CLOEXEC, 0o600)
+if instanceLockFD < 0 {
+    let err = errno
+    fputs("BAT instance lock open failed (errno \(err)); continuing unlocked\n", stderr)
+} else {
+    var st = stat()
+    let trusted = fstat(instanceLockFD, &st) == 0
+        && (st.st_mode & Darwin.S_IFMT) == Darwin.S_IFREG
+        && st.st_uid == getuid()
+        && (st.st_mode & 0o077) == 0
+    if !trusted {
+        // Keep fd open and never unlink a file we cannot trust; a duplicate
+        // risk beats silently running without protection. Proceed unlocked.
+        fputs("BAT instance lock untrusted; continuing unlocked\n", stderr)
+    } else if flock(instanceLockFD, LOCK_EX | LOCK_NB) != 0 {
+        let err = errno
+        if err == EWOULDBLOCK {
+            fputs("BAT already running\n", stderr)
+            exit(0)
+        }
+        fputs("BAT instance lock failed (errno \(err)); continuing unlocked\n", stderr)
+    }
 }
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
