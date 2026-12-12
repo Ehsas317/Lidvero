@@ -16,7 +16,7 @@
 		<true/>
 	</dict>
 	<key>ThrottleInterval</key>
-	<integer>10</integer>
+	<integer>60</integer>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>ProcessType</key>

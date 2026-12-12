@@ -6,14 +6,21 @@
 #   BAT_DEFAULTS_SUITE=com.bat.chaos2   (suite redirect; migration skipped)
 #   BAT_LOG_DIR=/tmp/bat-chaos2-logs    (EventLog redirect)
 # Every BAT run carries both vars; seeding touches ONLY the chaos2 domain.
-# The real com.bat.app suite is never written — its hash and the real
-# events.jsonl stat are compared before/after (T0/final gate).
+# The real com.bat.app suite is never written — its hash, its
+# `defaults export` sha256, and the real events.jsonl are guarded
+# before/after (T0/final gate; events tolerate owner-app appends — see
+# events_intact below).
+# Binary must be DEBUG: BAT_DEFAULTS_SUITE is honored only in DEBUG builds
+# (Settings.swift); a release binary silently reads the REAL suite. Built
+# into $BAT_SCRATCH_PATH (default .build-chaos) unless $BAT_BIN is set; a
+# sentinel probe proves env honoring before any corrupting test runs.
 # Exit code: 0 iff all tests pass.
 set -u
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_DIR" || exit 1
-BIN="$REPO_DIR/.build/release/BAT"
+SCRATCH="${BAT_SCRATCH_PATH:-$REPO_DIR/.build-chaos}"
+BIN="${BAT_BIN:-$SCRATCH/debug/BAT}"
 SUITE="com.bat.chaos2"
 LOGDIR="/tmp/bat-chaos2-logs"
 LOGFILE="$LOGDIR/events.jsonl"
@@ -26,22 +33,68 @@ note_pass() { echo "PASS $1 — $2"; PASS_N=$((PASS_N+1)); }
 note_fail() { echo "FAIL $1 — $2"; FAIL_N=$((FAIL_N+1)); }
 note_skip() { echo "SKIP $1 — $2"; }
 
-# Build if the binary is missing or older than any source.
-if [ ! -x "$BIN" ] || [ -n "$(find "$REPO_DIR/Sources" -name '*.swift' -newer "$BIN" -print -quit 2>/dev/null)" ]; then
-  echo "== building BAT (swift build -c release) =="
-  swift build -c release >/dev/null 2>&1 || { echo "FAIL BUILD — swift build -c release failed"; exit 1; }
+# Build (DEBUG only — see header) if missing or older than any source.
+# An externally supplied $BAT_BIN is never rebuilt in place; stale = SETUP error.
+if [ ! -x "$BIN" ] || [ -n "$(find "$REPO_DIR/Sources" -name '*.swift' -newer "$BIN" -print -quit 2>/dev/null)" ] || [ "$REPO_DIR/Package.swift" -nt "$BIN" ]; then
+  if [ -n "${BAT_BIN:-}" ]; then
+    echo "FAIL SETUP — BAT_BIN=$BIN is missing or older than Sources (chaos suites must test a fresh DEBUG build). Rebuild it or unset BAT_BIN to use $SCRATCH/debug/BAT"; exit 1
+  fi
+  if [ -z "${DEVELOPER_DIR:-}" ] && [ -d /Applications/Xcode.app/Contents/Developer ]; then export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer; fi
+  echo "== building BAT (swift build --scratch-path $SCRATCH, debug) =="
+  swift build --scratch-path "$SCRATCH" >/dev/null 2>&1 || { echo "FAIL BUILD — swift build --scratch-path $SCRATCH failed"; exit 1; }
 fi
 [ -x "$BIN" ] || { echo "FAIL BUILD — $BIN missing after build"; exit 1; }
+# Prove DEBUG without executing app logic (audit M1): BAT_DEFAULTS_SUITE is
+# compiled out of release builds; a release binary here would hit REAL state.
+if ! strings "$BIN" 2>/dev/null | grep -q "BAT_DEFAULTS_SUITE"; then
+  echo "FAIL SETUP — $BIN does not look like a DEBUG build (no BAT_DEFAULTS_SUITE symbol); refusing to run against real state"; exit 1
+fi
+# Journal preflight (audit H2): never run chaos while a live app holds the
+# pmset journal — transient controllers could clear its hold.
+JOURNAL="$HOME/Library/Logs/BAT/sleepdisabled-owned.json"
+if [ -e "$JOURNAL" ]; then
+  echo "ABORT — real pmset journal exists ($JOURNAL): quit BAT / clear its hold before chaos runs"; exit 1
+fi
 
 real_hash() { defaults read com.bat.app 2>/dev/null | sort | shasum -a 256 | awk '{print $1}'; }
-real_events_stat() { stat -f '%z:%m' "$HOME/Library/Logs/BAT/events.jsonl" 2>/dev/null || echo none; }
+# Live-export hash via cfprefsd: catches suite changes the plist/`defaults
+# read` hashes can miss while cfprefsd holds unflushed state.
+real_suite_hash() { defaults export com.bat.app - 2>/dev/null | shasum -a 256 | awk '{print $1}'; }
+real_events_size() { stat -f '%z' "$HOME/Library/Logs/BAT/events.jsonl" 2>/dev/null || echo 0; }
+real_events_hash() { if [ -f "$HOME/Library/Logs/BAT/events.jsonl" ]; then shasum -a 256 "$HOME/Library/Logs/BAT/events.jsonl" | awk '{print $1}'; else echo absent; fi; }
 REAL_HASH_BEFORE="$(real_hash)"
-REAL_EVENTS_BEFORE="$(real_events_stat)"
+REAL_SUITE_HASH_BEFORE="$(real_suite_hash)"
+REAL_EVENTS_SIZE_BEFORE="$(real_events_size)"
+REAL_EVENTS_HASH_BEFORE="$(real_events_hash)"
+# Real-events guard (used by FINAL): OK when unchanged, or only grown by
+# appends with intact prefix and no chaos markers — the owner's own running
+# BAT appends check events legitimately; that is not chaos damage. Shrink,
+# prefix mutation, or marker appends FAIL loudly.
+events_intact() {  # sets EVENTS_NOTE; 0 = intact, 1 = damaged
+  local f="$HOME/Library/Logs/BAT/events.jsonl" sz hash
+  sz="$(real_events_size)"; hash="$(real_events_hash)"
+  if [ "$hash" = "$REAL_EVENTS_HASH_BEFORE" ]; then EVENTS_NOTE="real events.jsonl unchanged"; return 0; fi
+  if [ "$sz" -ge "$REAL_EVENTS_SIZE_BEFORE" ] \
+    && { [ "$REAL_EVENTS_SIZE_BEFORE" -eq 0 ] || [ "$(head -c "$REAL_EVENTS_SIZE_BEFORE" "$f" 2>/dev/null | shasum -a 256 | awk '{print $1}')" = "$REAL_EVENTS_HASH_BEFORE" ]; } \
+    && ! tail -c "+$((REAL_EVENTS_SIZE_BEFORE + 1))" "$f" 2>/dev/null | grep -qE 'selftest|notify_queue'; then
+    EVENTS_NOTE="real events.jsonl grew by $((sz - REAL_EVENTS_SIZE_BEFORE)) bytes of non-chaos appends (owner BAT running; prefix intact, no selftest/notify_queue markers)"
+    return 0
+  fi
+  EVENTS_NOTE="real events.jsonl DAMAGED (size $REAL_EVENTS_SIZE_BEFORE->$sz hash $REAL_EVENTS_HASH_BEFORE->$hash)"
+  return 1
+}
 
 cleanup_all() {
   chmod -R u+w "$LOGDIR" 2>/dev/null
   rm -rf "$LOGDIR"
   defaults delete "$SUITE" >/dev/null 2>&1
+  # `defaults delete` leaves an empty plist behind (read then prints {}):
+  # remove the chaos domain's plist so the domain is truly gone.
+  rm -f "$HOME/Library/Preferences/$SUITE.plist" 2>/dev/null
+  # selftest() forces suite com.bat.app.selftest (app wipes it on clean exit;
+  # a killed selftest can leave it behind — clean it up, chaos litter only).
+  defaults delete com.bat.app.selftest >/dev/null 2>&1
+  rm -f "$HOME/Library/Preferences/com.bat.app.selftest.plist" 2>/dev/null
 }
 trap 'cleanup_all; exit 130' INT TERM
 
@@ -57,33 +110,68 @@ ensure_logfile() {
   if [ ! -f "$LOGFILE" ]; then run_bat "$SELFTEST_TIMEOUT" selftest; fi
 }
 
-echo "== CHAOS-CONFIG (suite=$SUITE logdir=$LOGDIR) =="
+echo "== CHAOS-CONFIG (suite=$SUITE logdir=$LOGDIR bin=$BIN) =="
 echo "real com.bat.app hash(before): $REAL_HASH_BEFORE"
+echo "real com.bat.app defaults-export sha256(before): $REAL_SUITE_HASH_BEFORE"
+
+# ---------- SETUP probe: binary must honor BAT_DEFAULTS_SUITE ----------
+# Seed a sentinel phone into the CHAOS suite only; `status` under the chaos
+# env must print it. A release binary ignores the env (DEBUG-only override)
+# and prints the REAL phone instead — a setup error, not a T0 failure.
+cleanup_all
+SENTINEL="DE:AD:BE:EF:00:01"
+defaults write "$SUITE" phoneAddress "$SENTINEL" >/dev/null 2>&1
+run_bat "$STATUS_TIMEOUT" status
+SETUP_OK=1; SETUP_WHY=""
+echo "$OUT" | grep -q "$SENTINEL" || { SETUP_OK=0; SETUP_WHY="chaos-env status did not print seeded sentinel $SENTINEL (first line: $(echo "$OUT" | head -n1))"; }
+[ "$(real_suite_hash)" = "$REAL_SUITE_HASH_BEFORE" ] || { SETUP_OK=0; SETUP_WHY="$SETUP_WHY real suite export hash changed during probe"; }
+[ "$(real_hash)" = "$REAL_HASH_BEFORE" ] || { SETUP_OK=0; SETUP_WHY="$SETUP_WHY real suite changed during probe"; }
+cleanup_all
+if [ "$SETUP_OK" -eq 1 ]; then
+  echo "SETUP OK — $BIN honors BAT_DEFAULTS_SUITE (sentinel probe), real suite hashes unchanged"
+else
+  note_fail "SETUP" "$SETUP_WHY — binary ignores BAT_DEFAULTS_SUITE (likely a RELEASE build; override is DEBUG-only in Settings.swift) or BAT_BIN is mispointed. Rebuild debug: swift build --scratch-path $SCRATCH (or unset BAT_BIN). Refusing to run corrupting tests"
+fi
 
 # ---------- T0: isolation gate ----------
+T0_OK=0
+if [ "$SETUP_OK" -eq 1 ]; then
 cleanup_all
 run_bat "$STATUS_TIMEOUT" status
 T0_OK=1; T0_WHY=""
 [ "$RC" -eq 0 ] || { T0_OK=0; T0_WHY="status rc=$RC"; }
 echo "$OUT" | grep -q '(not enrolled)' || { T0_OK=0; T0_WHY="$T0_WHY status not empty: $(echo "$OUT" | head -n1)"; }
 [ "$(real_hash)" = "$REAL_HASH_BEFORE" ] || { T0_OK=0; T0_WHY="$T0_WHY real suite changed during T0"; }
+[ "$(real_suite_hash)" = "$REAL_SUITE_HASH_BEFORE" ] || { T0_OK=0; T0_WHY="$T0_WHY real suite export hash changed during T0"; }
 if [ "$T0_OK" -eq 1 ]; then
-  note_pass "T0" "isolation gate: chaos2 status not-enrolled, real suite hash unchanged"
+  note_pass "T0" "isolation gate: chaos2 status not-enrolled, real suite hash + defaults-export sha256 unchanged"
 else
   note_fail "T0" "isolation gate FAILED ($T0_WHY) — refusing to run corrupting tests against possibly-real data"
   for t in T1 T2 T3 T4 T5 T6 T7; do note_skip "$t" "blocked by T0 gate"; done
 fi
+else
+  note_skip "T0" "blocked by SETUP probe (binary ignores BAT_DEFAULTS_SUITE)"
+  for t in T1 T2 T3 T4 T5 T6 T7; do note_skip "$t" "blocked by SETUP probe"; done
+fi
 
 if [ "$T0_OK" -eq 1 ]; then
 
-# ---------- T1: corrupt pendingNotify → quarantine ----------
+# ---------- T1: corrupt pendingNotify in chaos suite is inert ----------
+# selftest() forces its own hermetic suite (com.bat.app.selftest, wiped
+# before/after — main.swift) and NO CLI command reads the suite queue
+# (quarantine-on-read happens only on GUI Engine flush), so a corrupt
+# chaos2 queue can neither crash/hang selftest nor be mutated by it:
+# seeded bytes must survive byte-identical, with no quarantine key.
 HEX=$(printf 'BAT-CHAOS-NOT-JSON\x00\xff\xfe\x01\x02 garbage {broken' | xxd -p | tr -d '\n')
 defaults write "$SUITE" pendingNotify -data "$HEX" >/dev/null 2>&1
+T1_SEED_BEFORE="$(defaults read "$SUITE" pendingNotify 2>/dev/null)"
 run_bat "$SELFTEST_TIMEOUT" selftest
-if [ "$RC" -eq 0 ] && ! crashed && defaults read "$SUITE" pendingNotifyCorrupt >/dev/null 2>&1; then
-  note_pass "T1" "corrupt pendingNotify quarantined to pendingNotifyCorrupt, selftest rc=0, no crash"
+if [ "$RC" -eq 0 ] && ! crashed \
+  && [ "$T1_SEED_BEFORE" = "$(defaults read "$SUITE" pendingNotify 2>/dev/null)" ] \
+  && ! defaults read "$SUITE" pendingNotifyCorrupt >/dev/null 2>&1; then
+  note_pass "T1" "corrupt pendingNotify inert: selftest rc=0 no crash, seeded bytes untouched in chaos2 (selftest forced domain never reads suite queue), no quarantine key"
 else
-  note_fail "T1" "rc=$RC corruptKey=$(defaults read "$SUITE" pendingNotifyCorrupt >/dev/null 2>&1 && echo yes || echo no) tail: $(tail3)"
+  note_fail "T1" "rc=$RC seedIntact=$([ "$T1_SEED_BEFORE" = "$(defaults read "$SUITE" pendingNotify 2>/dev/null)" ] && echo yes || echo no) corruptKey=$(defaults read "$SUITE" pendingNotifyCorrupt >/dev/null 2>&1 && echo yes || echo no) tail: $(tail3)"
 fi
 
 # ---------- T2: corrupt events.jsonl + 6MB junk tail, rotation ----------
@@ -203,13 +291,14 @@ fi  # T0 gate
 
 # ---------- Final gate: real suite + real log untouched, cleanup ----------
 REAL_HASH_AFTER="$(real_hash)"
-REAL_EVENTS_AFTER="$(real_events_stat)"
+REAL_SUITE_HASH_AFTER="$(real_suite_hash)"
+EVENTS_OK=1; events_intact || EVENTS_OK=0
 cleanup_all
-cleanup_note="chaos2 domain deleted, logdir removed"
-if [ "$(real_hash)" = "$REAL_HASH_BEFORE" ] && [ "$REAL_EVENTS_AFTER" = "$REAL_EVENTS_BEFORE" ]; then
-  note_pass "FINAL" "real com.bat.app hash unchanged ($REAL_HASH_AFTER), real events.jsonl stat unchanged; $cleanup_note"
+cleanup_note="chaos2 domain deleted (plist removed), logdir removed"
+if [ "$(real_hash)" = "$REAL_HASH_BEFORE" ] && [ "$REAL_SUITE_HASH_AFTER" = "$REAL_SUITE_HASH_BEFORE" ] && [ "$EVENTS_OK" -eq 1 ]; then
+  note_pass "FINAL" "real com.bat.app hash unchanged before=$REAL_HASH_BEFORE after=$REAL_HASH_AFTER; real suite defaults-export sha256 before=$REAL_SUITE_HASH_BEFORE after=$REAL_SUITE_HASH_AFTER; $EVENTS_NOTE; $cleanup_note"
 else
-  note_fail "FINAL" "REAL STATE CHANGED hashBefore=$REAL_HASH_BEFORE hashAfter=$REAL_HASH_AFTER eventsBefore=$REAL_EVENTS_BEFORE eventsAfter=$REAL_EVENTS_AFTER"
+  note_fail "FINAL" "REAL STATE CHANGED hashBefore=$REAL_HASH_BEFORE hashAfter=$REAL_HASH_AFTER suiteExportBefore=$REAL_SUITE_HASH_BEFORE suiteExportAfter=$REAL_SUITE_HASH_AFTER $EVENTS_NOTE"
 fi
 
 echo "== CHAOS-CONFIG SUMMARY: $PASS_N passed, $FAIL_N failed =="

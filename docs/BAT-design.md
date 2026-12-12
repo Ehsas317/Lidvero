@@ -53,15 +53,26 @@ Build nothing else until both pass. `probe.swift` runs both.
 
 **"Nearby" means "answers over Bluetooth".** Treat RSSI as information only until testing shows it can separate "same room" from "next room".
 
+**Corroborating signals (owner-optional, default OFF):** Bluetooth Classic stays the primary signal, but two extra one-shot probes can corroborate a Bluetooth miss so a flaky radio does not produce a false theft alarm (full design: `docs/MULTI-SIGNAL-DESIGN.md`):
+
+| Probe                              | What it proves                                                        | Cost                        | Default                                |
+| ---------------------------------- | --------------------------------------------------------------------- | --------------------------- | -------------------------------------- |
+| LAN ICMP echo to the phone's IP(s) | something at a configured IPv4 literal answers right now (same Wi-Fi) | one echo per IP, ≤1 s total | OFF (`lanProbeEnabled`, `lanKnownIPs`) |
+| USB enumeration (IOKit, read-only) | a phone-class device is plugged into this Mac right now               | one registry walk, ≤0.5 s   | OFF (`usbProbeEnabled`)                |
+
+Fusion rule: Bluetooth FOUND wins; a positive probe upgrades a Bluetooth NOT_FOUND **or** UNKNOWN to FOUND; with no positive probe the Bluetooth verdict passes through unchanged (UNKNOWN stays UNKNOWN, NOT_FOUND stays NOT_FOUND). Both probes run only inside an existing check, off the main thread, never on a timer, and touch no account, no location and no new permission.
+
+**Owner-visible tradeoff (why the default is OFF):** a corroborating positive trades a possible false alarm (Bluetooth flakiness) for a possible missed alarm — if the phone is still on the same Wi-Fi as the stolen Mac, or is plugged into it, the probes can mask the theft. Enable them only if the measured Bluetooth false-alarm rate actually demands it.
+
 ## 4. Lid and sleep
 
 **Lid:** observe `IOPMrootDomain` for `kIOPMMessageClamshellStateChange` and read `AppleClamshellState`.
 
-**Primary approach:** while the lid is open, disable _clamshell sleep only_ using `IOPMrootDomain` user-client selector 12.
+**Primary approach:** while the lid is open, disable sleep with `pmset -a disablesleep 1` (kernel user-space sleep kill-switch) behind a one-time, narrowly scoped sudoers rule (`bat install-hold`: exactly two commands for the installing user, visudo-checked, installed 0440 root:wheel; runtime uses `sudo -n` and never prompts). Journal-first (`sleepdisabled-owned.json` with owner PID), verified by reading the `SleepDisabled` registry property back, re-asserted every 30 s and on wake/power/display changes, cleared at launch only when the journaled owner PID is dead.
 
-- No root, and idle sleep still works.
-- It is undocumented. A macOS update could break it.
-- Re-apply after power-source changes and full wake. Confirm through `AppleClamshellCausesSleep` and show ARMED / NOT ARMED in the menu.
+- This blocks _all_ sleep while held (including idle sleep) — the owner quits/snoozes BAT, or lets BAT sleep the Mac at episode end, to sleep.
+- It is the only mechanism verified on macOS 26/27 displayless hardware (Insomnia/AlwaysOn pattern). A macOS update could still break it.
+- Re-apply after power-source changes and full wake. Show ARMED only on a verified pmset read-back.
 
 Because lid close no longer sleeps the Mac, BAT must:
 
@@ -72,7 +83,7 @@ Because lid close no longer sleeps the Mac, BAT must:
 - Arm again only when the lid opens.
 - If the external display is removed while the lid is closed, treat it as a lid close. Otherwise the Mac could stay awake in a bag.
 
-**Fallback if selector 12 fails Gate B (proposal, not implemented):** no `pmset` fallback is implemented; if selector 12 fails, the app shows NOT ARMED. A possible future fallback is `pmset -a disablesleep 1` through a narrowly scoped sudoers rule. This blocks _all_ sleep and persists across reboot, so reset it at every launch and handle idle sleep in the app.
+**Fallback if the pmset path is unavailable:** undocumented `IOPMrootDomain` selector 12 (no root), best-effort only. On macOS 27 it can report success while the Mac still sleeps, and `AppleClamshellCausesSleep` is not a reliable oracle for it, so the app shows NOT ARMED unless the pmset bit verifies. Re-apply after power-source changes and full wake either way.
 
 **Not enough alone:** `caffeinate`, or delaying `kIOMessageSystemWillSleep` (at most about 30 s, so no lasting siren).
 
@@ -86,7 +97,7 @@ Because lid close no longer sleeps the Mac, BAT must:
 | PHONE_NOT_FOUND | Send notification, log                                                                       | WARNING                                         |
 | UNKNOWN         | Bluetooth off, permission denied, controller error or interrupted. Chime, notify, log, sleep | RECOVERING                                      |
 | WARNING         | 10 s quiet chime; unlock cancels                                                             | ALARMING                                        |
-| ALARMING        | Siren until unlock, time limit (default 3 min) or battery floor                              | RECOVERING                                      |
+| ALARMING        | Siren until unlock, /silence, /disarm or battery floor (no time cap)                          | RECOVERING                                      |
 | RECOVERING      | Restore audio; sleep if lid closed                                                           | IDLE when lid opens                             |
 
 Give every check an ID and ignore late results from older ones. Debounce lid events. Once in WARNING or ALARMING, opening the lid does not cancel; only unlocking does.
@@ -102,9 +113,10 @@ Give every check an ID and ignore late results from older ones. Debounce lid eve
 - Default: **None** — no phone notification is sent until you choose a method in Settings.
 - Email: Gmail SMTP locked to `smtp.gmail.com:465` (implicit TLS), sent to the Gmail app on the S24, with an app password kept in Keychain; the app refuses any other host/port. Use a separate sender account, since mail to yourself may not notify.
 - Alternative: ntfy web push subscribed in the phone's browser.
+- **Multi-channel (the owner may enable several at once):** the three channels are independent and may be active simultaneously (settings key `notifyMethods`, a comma-separated list; the legacy single `notifyMethod` key still works and is kept in sync for downgrade safety). Every incident fans out to all enabled channels **in parallel** — one slow or dead channel never delays, blocks or fails another. Delivery is "ANY-succeeds": the alert counts as delivered when at least one channel accepted it, and the status line names exactly which channels worked. **Only the channels that failed are queued for retry**, so a healthy channel is never re-sent for a dead one; a queued item keeps a per-channel retry count with backoff (60/120/240/480 s, dropped after 5 attempts). If every channel fails, the alert is queued once and retried on wake. A _test_ notification is never queued for retry — only real incidents retry.
 - Telegram bot (`NotifyMethod` "Telegram bot"): Bot API HTTPS POST to `api.telegram.org/bot<token>/sendMessage` with the `chat_id` user setting; bot token kept in Keychain (account `telegram-bot-token`). The token is a user-created credential in Keychain, not a BAT account (§2: no accounts). Same queue/retry/dedupe-backlog semantics as the other channels; fire-and-forget from Engine, never blocking the siren.
   - **Incident recording (opt-in, default OFF):** settings `recordingEnabled` (default OFF) and `recordingMinutes` ∈ {1, 2, 3, 5, 10} (default 3). While enabled and mic permission is granted (macOS orange mic indicator while active; denied = recording off, UI says so), BAT keeps a rolling 16 kHz mono ring buffer of the chosen minutes on this Mac only. ONLY on an incident episode — phone NOT_FOUND or UNKNOWN, or panic — BAT snapshots the last N minutes and sends it via Telegram `sendAudio` to the configured `telegramChatID` with a caption. The local file is deleted after a successful send; on failure it is kept in `~/Library/Logs/BAT/recordings` for retry. FOUND (known owner present) records and sends nothing. Snooze/disarm stops recording.
-  - **Remote control (bounded inbound polling):** BAT long-polls Telegram `getUpdates` ONLY while armed and the Telegram method is selected, and accepts commands ONLY from the configured `telegramChatID`. `/status` (no code) replies with state, battery, lid, last result and recording state. `/silence CODE`, `/siren CODE`, `/disarm CODE` and `/arm CODE` each require the 6-digit per-episode code included in the incident notification, valid 10 minutes (and retained 10 minutes after the episode ends); wrong or expired codes are refused. This is the bounded amendment to the earlier send-only Telegram rule: inbound polling exists but is armed-only, single-chat and whitelisted.
+  - **Remote control (bounded inbound polling):** BAT long-polls Telegram `getUpdates` ONLY while armed and the Telegram method is selected, and accepts commands ONLY from the configured `telegramChatID`. `/status` (no code) replies with state, battery, lid, last result and recording state. `/siren`, `/silence`, `/disarm` and `/arm` execute codeless from that chat (the chat is the credential; polling also runs while disarmed so `/arm` stays reachable). A 6-digit per-episode code is still sent with incident alerts (valid 10 minutes, retained 10 minutes after the episode ends, SHA-256-hashed in the journal), is validated when supplied (single-use; wrong codes refused and counted toward lockout), and updates older than ~10 minutes are ignored. This is the bounded amendment to the earlier send-only Telegram rule: inbound polling exists but is single-chat, whitelisted and freshness-checked.
 - If offline, queue, retry on next wake, and show delivery status.
 
 ## 7. App

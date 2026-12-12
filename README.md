@@ -7,14 +7,18 @@ scanning, no accounts/analytics/location/camera. Microphone is the one
 opt-in exception (incident recording, **off by default** — see the privacy
 warning under Setup); Telegram control likewise is bounded (see below).
 
-Design: `docs/BAT-design.md`. This app implements it. (The binary/directory
-rename lands with the stage-2 commit.)
+Design: `docs/BAT-design.md`. This app implements it.
 
 ## How it works
 
-1. While the lid is **open**, BAT disables _clamshell sleep only_
-   (undocumented `IOPMrootDomain` selector 12, no root; confirmed via
-   `AppleClamshellCausesSleep`). Idle sleep still works.
+1. While the lid is **open**, BAT prevents sleep with
+   `pmset -a disablesleep 1` (kernel sleep kill-switch) behind a one-time
+   sudoers rule (`bat install-hold`), verified by reading the
+   `SleepDisabled` property back and re-asserted every 30 s. This blocks
+   _all_ sleep while armed (including idle sleep — quit/snooze BAT to
+   let the Mac sleep). The undocumented selector-12 trick is only a
+   no-root fallback: on macOS 27 it can report success while the Mac
+   still sleeps.
 2. When the lid **closes** (real clamshell event, not display sleep),
    BAT locks the screen and pages your phone's Bluetooth address
    directly (`IOBluetoothDevice.openConnection`, 5 s timeout, up to 3 tries).
@@ -25,29 +29,54 @@ rename lands with the stage-2 commit.)
      chime + notify + log + sleep. Never reported as "absent".
 3. The siren loops a generated two-tone tone on the built-in speakers at
    max volume (forced via CoreAudio, re-applied every 0.5 s, previous
-   output/volume restored after), until unlock, the time limit
-   (default 3 min), or the battery floor (default 10%, battery only —
-   on AC power the floor does not stop the siren).
+   output/volume restored after), until unlock, `/silence`, `/disarm`,
+   or the battery floor (default 10%, battery only — on AC power the
+   floor does not stop the siren). There is no siren time limit.
 4. Docked use (external display connected) skips the check entirely.
    Removing the external display with the lid closed runs the check.
 
-## Build & run (no Xcode needed)
+## Build & run
+
+Xcode 27.2 is installed on this Mac, but `xcode-select -p` still points at the
+Command Line Tools (switching needs sudo). `build.sh` therefore defaults
+`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` when Xcode is
+present — an explicit `DEVELOPER_DIR` always wins, and the CLT toolchain is
+the fallback when Xcode is absent. Every build prints the toolchain/SDK in
+use on one line.
 
 ```sh
-cd ~/sentinel
-./build.sh            # swift build -c release + assemble BAT.app (see Signing identity below)
+cd ~/bat
+./build.sh            # swift build -c release + assemble/sign BAT.app (see Signing identity below)
 ./build.sh install    # also copies to /Applications + installs LaunchAgent (KeepAlive)
+DEVELOPER_DIR=/Library/Developer/CommandLineTools ./build.sh   # force CLT toolchain
 ```
+
+Release DMG — rebuilds from current sources, verifies `BAT.app` was assembled
+from the current `.build/release/BAT` (via the pre-sign hash stamp `build.sh`
+writes, since codesign rewrites the binary), signs app+DMG when an identity
+resolves, and prints the exact size + SHA-256:
+
+```sh
+./scripts/make-dmg.sh
+hdiutil attach dist/BAT.dmg
+ls /Volumes/BAT/BAT.app/Contents/MacOS/BAT && codesign -dv /Volumes/BAT/BAT.app
+/Volumes/BAT/BAT.app/Contents/MacOS/BAT --help   # read-only CLI check (does not launch the GUI)
+hdiutil detach /Volumes/BAT
+```
+
+With no signing identity, `make-dmg.sh` still succeeds but warns loudly: the
+DMG is **unsigned** (app only ad-hoc signed) and Gatekeeper will block it on
+other Macs.
 
 CLI (same binary):
 
 ```sh
-.build/release/Sentinel probe aa-bb-cc-dd-ee-ff        # Gate A: can it find the phone? (20 pages)
-.build/release/Sentinel probe aa-bb-cc-dd-ee-ff name   # Gate A via remote name request
-.build/release/Sentinel probe aa-bb-cc-dd-ee-ff lid    # Gate B: close lid, stays awake 60 s?
-.build/release/Sentinel enroll aa-bb-cc-dd-ee-ff       # 5 test pages; saves address if ≥4 answer
-.build/release/Sentinel selftest                       # simulated state-machine tests (§10)
-.build/release/Sentinel status                         # phone / lid / armed / external / mode
+.build/release/BAT probe aa-bb-cc-dd-ee-ff        # Gate A: can it find the phone? (20 pages)
+.build/release/BAT probe aa-bb-cc-dd-ee-ff name   # Gate A via remote name request
+.build/release/BAT probe aa-bb-cc-dd-ee-ff lid    # Gate B: close lid, stays awake 60 s?
+.build/release/BAT enroll aa-bb-cc-dd-ee-ff       # 5 test pages; saves address if ≥4 answer
+.build/release/BAT selftest                       # simulated state-machine tests (§10)
+.build/release/BAT status                         # phone / lid / armed / external / mode
 ```
 
 ### Signing identity (one-time setup)
@@ -100,6 +129,45 @@ different identity with e.g. `BAT_SIGN_IDENTITY="My Other Identity" ./build.sh`.
 > fails, only a Developer ID identity (paid Apple Developer Program) fixes
 > it — worth it only if distributing BAT beyond this Mac.
 
+### Developer ID Application (distribution / notarization)
+
+For a DMG that opens on other Macs without Gatekeeper warnings you need a
+Developer ID Application certificate. It must be created interactively by
+the owner (paid Apple Developer Program + signed-in Apple ID) — no script
+can do it unattended:
+
+1. Xcode → Settings → Accounts → sign in → Manage Certificates → **+** →
+   Developer ID Application.
+2. Confirm it landed in your keychain:
+   `security find-identity -v -p codesigning`
+3. Build/sign with it explicitly:
+   `BAT_SIGN_IDENTITY="Developer ID Application: <Name> (<TEAMID>)" ./build.sh`
+   (Developer ID builds automatically add hardened runtime + secure
+   timestamp.) `./scripts/make-dmg.sh` then signs both the app and the DMG.
+
+### Notarization + stapling (opt-in, never automatic)
+
+One-time, owner-run — credentials go to your keychain; never put an Apple
+ID, app-specific password, or profile contents in this repo or any script:
+
+```sh
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun notarytool \
+  store-credentials bat-notary
+BAT_SIGN_IDENTITY="Developer ID Application: <Name> (<TEAMID>)" \
+BAT_NOTARY_PROFILE=bat-notary ./build.sh --notarize
+```
+
+`--notarize` (or setting `BAT_NOTARY_PROFILE`) zips the signed app, runs
+`xcrun notarytool submit --wait --keychain-profile …`, then staples and
+validates the ticket on `BAT.app`. It fails before any network call if the
+profile is unset or the resolved identity is not Developer ID. Re-signing
+or rebuilding after stapling invalidates the ticket — re-notarize the final
+app. `make-dmg.sh` preserves an already-stapled app, so `./build.sh
+--notarize` followed by `SKIP_BUILD=1 ./scripts/make-dmg.sh` keeps the
+ticket. To also notarize the finished DMG: `xcrun notarytool submit --wait
+--keychain-profile bat-notary dist/BAT.dmg`, then
+`xcrun stapler staple dist/BAT.dmg`.
+
 ## Setup
 
 1. **Pair the phone**: System Settings → Bluetooth → pair the S24.
@@ -114,16 +182,22 @@ different identity with e.g. `BAT_SIGN_IDENTITY="My Other Identity" ./build.sh`.
      (unplug power and displays), close the lid, listen for beeps every
      5 s for 60 s (want: no time gaps, audible). Repeat while plugging
      and unplugging power. Ctrl-C restores lid sleep cleanly.
-   - If Gate B fails (selector 12): there is **no implemented
-     `pmset disablesleep` fallback** — the app shows NOT ARMED; the
-     probe CLI only prints advice to use that fallback.
+   - Gate B exercises the **real hold** (`LidController.applyHold`:
+     pmset-verified, selector-12 fallback). If it fails, run
+     `bat install-hold` once (admin prompt) so the pmset path works;
+     the app shows NOT ARMED until a verified hold exists.
 3. **Allow Bluetooth**: when prompted, allow BAT (or Terminal for CLI
    probes) under System Settings → Privacy & Security → Bluetooth.
 4. **Lock immediately**: System Settings → Lock Screen → "Require password:
    Immediately" (so `displaysleepnow` actually locks). Verify with
    `sysadminctl -screenLock status`. If it is not set to Immediately, the
    app logs a `screenlock_not_immediate` warning and arms anyway.
-5. **Enroll** from the menu bar (shield icon → Settings → Enroll), or CLI.
+5. **Set up phone** from the menu bar (shield icon → Settings → Set up
+   phone), or CLI `bat enroll <addr>`.
+   - **Approve the sleep hold once**: `bat install-hold` (one admin
+     password prompt; installs a sudoers rule for exactly two pmset
+     commands). Verify with `bat status` (`pmset rule: installed`).
+     Without it BAT falls back to the unverified selector-12 hold.
 6. **Start in chime-only mode** (default). Run a week, count false alarms
    in the log, then enable the siren in Settings.
 
@@ -145,7 +219,7 @@ notification is sent (the chime/siren and log still run).
 1. Open Telegram, message @BotFather, /newbot, choose name+username ending in bot, copy the token.
 2. Message your new bot /start once.
 3. In a browser open https://api.telegram.org/bot<TOKEN>/getUpdates and read message.chat.id (your numeric chat ID; negative for groups).
-4. In BAT Settings: Notification = Telegram bot, paste token (stored in Keychain, never shown again; blank=keep) + chat ID, Save, then dashboard "Test notify".
+4. In BAT Settings: Notification = Telegram bot, paste token (stored in Keychain, never shown again; blank=keep) + chat ID, Save, then dashboard "Send test alert".
 
 Note: token is a secret — anyone with it can message as your bot; BAT never logs it. Method default remains None.
 
@@ -177,31 +251,32 @@ Setup:
    deleted after a successful send; on failure it is kept in
    `~/Library/Logs/BAT/recordings` for retry.
 
-Remote control: while **armed** and the Telegram method is selected, BAT
-long-polls Telegram `getUpdates` and accepts commands **only** from the
-configured `telegramChatID`.
+Remote control: while the Telegram method is selected (armed or
+disarmed, so `/arm` stays reachable), BAT long-polls Telegram
+`getUpdates` and accepts commands **only** from the configured private
+`telegramChatID`. BAT registers its command menu with Telegram
+(`setMyCommands`) at launch, so the bot's menu button lists them.
 
 | Command         | Code needed                    | Effect                                                            |
 | --------------- | ------------------------------ | ----------------------------------------------------------------- |
 | `/status`       | No                             | Replies with state, battery, lid, last result and recording state |
-| `/silence CODE` | Yes — current per-episode code | Silences the siren                                                |
-| `/siren CODE`   | Yes — current per-episode code | Sounds the siren                                                  |
-| `/disarm CODE`  | Yes — current per-episode code | Disarms BAT                                                       |
-| `/arm CODE`     | Yes — current per-episode code | Arms BAT                                                          |
+| `/silence`      | No (this chat only)            | Silences the siren                                                |
+| `/siren`        | No (this chat only)            | Sounds the siren                                                  |
+| `/disarm`       | No (this chat only)            | Disarms BAT                                                       |
+| `/arm`          | No (this chat only)            | Arms BAT                                                          |
 
 Security notes:
 
-- The 6-digit CODE is the per-episode code included in the incident
-  notification. It is valid for **10 minutes** (and retained for
-  10 minutes after the episode ends); wrong or expired codes are refused.
-  `/status` is the only codeless command.
-- Commands are accepted only from the configured `telegramChatID`, and
-  polling runs only while armed with the Telegram method selected —
-  there is no open inbound surface beyond that single chat.
-- Anyone with access to your phone **and** that Telegram chat could send
-  commands, so keep the code secret; the code limits the window in
-  which a chat message can act — it does not make the chat itself safe
-  to share.
+- Commands are accepted **only** from the configured private
+  `telegramChatID` — possessing that chat _is_ the credential, so
+  anyone who can send from it can run them at any time. A 6-digit
+  per-episode code is still sent with incident alerts (valid
+  **10 minutes**, retained 10 minutes after the episode ends) and is
+  accepted when supplied — single-use when valid; a wrong supplied
+  code is refused and counted toward lockout. Commands older than
+  ~10 minutes (queued while the Mac was offline) are ignored.
+- Anyone with access to your unlocked phone/Telegram session can send
+  these commands. Keep the chat private.
 
 ## Custom siren sound (Settings)
 
@@ -236,26 +311,28 @@ built-in tone.
   nothing later; a Mac taken with the lid open triggers nothing.
 - Phone Bluetooth off / flat battery = false alarm.
 - Forcing power-off stops the siren. Nothing runs before login.
-- Selector 12 is undocumented; a macOS update could break it (app shows
-  NOT ARMED). Keep FileVault + Find My Mac on — BAT doesn't replace them.
+- The pmset hold needs the one-time sudoers rule (`bat install-hold`);
+  without it BAT falls back to the unverified selector-12 trick and
+  shows NOT ARMED. Keep FileVault + Find My Mac on — BAT doesn't
+  replace them.
 
 ## Logs
 
-JSON Lines at `~/Library/Logs/Sentinel/events.jsonl` (event log window in
+JSON Lines at `~/Library/Logs/BAT/events.jsonl` (event log window in
 the menu). Settings in `UserDefaults`; SMTP app password only in Keychain.
 
 ## Research notes (web R&D, 2026-12-12) — read before trusting the siren
 
-- **Selector 12 is unverified on macOS 27.2 / M1 Pro.** Atoll PR #677 saw it
-  work on macOS 26.5.2/M4 (maintainer still removed the toggle as too
-  private); other reports on 26.3 say it covers only the external-display
-  path and the Mac still sleeps on battery. `AppleClamshellCausesSleep`
-  reading "disabled" is _not_ proof. Gate B (`probe <addr> lid`) on this
-  exact Mac is decisive; if it fails, there is no implemented
-  `pmset disablesleep` fallback (spec §4 marks it a proposal) — the app
-  shows NOT ARMED and the probe CLI only prints that advice. BAT now
-  resets selector 12 unconditionally at launch so a crash can't strand
-  the hold.
+- **The shipped hold is pmset, not selector 12.** Selector 12 is
+  unverified on macOS 27.2 / M1 Pro (reports on 26.3 say it covers only
+  the external-display path and the Mac still sleeps on battery;
+  `AppleClamshellCausesSleep` reading "disabled" is _not_ proof). BAT
+  therefore holds sleep with `pmset -a disablesleep 1` behind a
+  one-time sudoers rule, verified via the `SleepDisabled` property and
+  re-asserted every 30 s; selector 12 remains an unverified fallback.
+  Gate B (`probe <addr> lid`) exercises the real hold on this Mac. BAT
+  clears a stranded pmset bit at launch only when the journaled owner
+  PID is dead, so a crash can't strand the hold.
 - **Persistence:** the LaunchAgent uses `KeepAlive={SuccessfulExit:false}`
   (relaunch on crash, not on clean Quit) + 10 s throttle. `SMAppService`
   "Launch at login" does NOT relaunch after crashes — don't rely on it alone.
@@ -268,7 +345,7 @@ the menu). Settings in `UserDefaults`; SMTP app password only in Keychain.
 
 ## Tests
 
-`.build/release/Sentinel selftest` runs the simulated §10 scenarios (FOUND, NOT_FOUND→
+`.build/release/BAT selftest` runs the simulated §10 scenarios (FOUND, NOT_FOUND→
 warning, UNKNOWN, unlock-cancel, lid-reopen-cancel, notify-failure) with a
 fake detector. Hardware scenarios (external display, headphones/muted,
 kill-mid-check) are manual — see spec §10.

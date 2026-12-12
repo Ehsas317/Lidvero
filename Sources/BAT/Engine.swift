@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import AppKit
 import IOKit.ps
 
@@ -28,6 +29,9 @@ final class Engine {
         didSet { if screenLockImmediate != oldValue { changed() } }
     }
     var onChange: (() -> Void)?
+    /// Fired when the microphone recorder starts or stops, so the UI can
+    /// announce it and show the live recording state.
+    var onRecordingChange: ((Bool) -> Void)?
 
     var snoozed: Bool { settings.snoozedUntil.map { $0 > Date() } ?? false }
 
@@ -35,8 +39,19 @@ final class Engine {
 
     var settings = BATSettings()
     var detector: PhoneDetector
-    private let lid = LidController()
+    /// Corroborating presence probes (LAN / USB), run off the main thread once
+    /// per check. Injectable so the selftest can drive the fusion rule without
+    /// hardware. A positive probe upgrades a Bluetooth miss to FOUND; both
+    /// probes are OFF by default (settings.lanProbeEnabled / usbProbeEnabled),
+    /// so the default path is unchanged.
+    var presenceProbe: @Sendable (Bool, [String], Bool) -> (lan: Bool, usb: Bool) = { lanEnabled, lanIPs, usbEnabled in
+        let lan = lanEnabled ? PresenceSignals.phonePresentOnLAN(knownIPs: lanIPs) : false
+        let usb = usbEnabled ? PresenceSignals.usbPhoneAttached() : false
+        return (lan, usb)
+    }
+    private let lid: LidController
     private let alarm = AlarmPlayer()
+    private let recorder = AudioRecorder()
     private var dryRun = false
 
     private var generation = 0
@@ -48,6 +63,19 @@ final class Engine {
     private var idleTimer: Timer?
     private var confirmWork: DispatchWorkItem?
     private var sleepVerifyWork: DispatchWorkItem?
+    private var pollTask: Task<Void, Never>?
+    /// Telegram update high-water mark. Persisted so a relaunch does not
+    /// re-deliver (and re-execute) commands the owner already sent.
+    private var telegramOffset: Int64 {
+        get { (BATSettings.store.object(forKey: Self.telegramOffsetKey) as? NSNumber)?.int64Value ?? 0 }
+        set { BATSettings.store.set(NSNumber(value: newValue), forKey: Self.telegramOffsetKey) }
+    }
+    private static let telegramOffsetKey = "telegramUpdateOffset"
+    private var lastExecutedUpdateID: Int64 {
+        get { (BATSettings.store.object(forKey: Self.lastExecutedKey) as? NSNumber)?.int64Value ?? 0 }
+        set { BATSettings.store.set(NSNumber(value: newValue), forKey: Self.lastExecutedKey) }
+    }
+    private static let lastExecutedKey = "telegramLastExecutedUpdateID"
 
     // Episode identity + recovery state (RECOVERY-DESIGN §§2–5).
     private var episodeID: String?
@@ -63,12 +91,49 @@ final class Engine {
     private var episodeDeadlineWall: Date?
     private var episodeDurationSeconds: Double?
     private var episodeDeadlineContinuousSeconds: UInt64?
+    private var recorderMinutes: Int?
+    // Remote-control codes: current episode's code + the last episode's
+    // code retained briefly after cleanup (see cleanup()).
+    // The PLAINTEXT code lives in memory only (it is sent once, to the
+    // configured Telegram chat); the journal keeps only its SHA-256 hash,
+    // so the credential is never written to disk in the clear.
+    private var currentRecordCode: String?
+    private var currentRecordCodeHash: String?
+    private var currentRecordCodeExpiresAt: Date?
+    private var lastRecordCode: String?
+    private var lastRecordCodeHash: String?
+    private var lastRecordCodeExpiry: Date?
+    private var recordCodeFailedAttempts = 0
+
+    // Pending incident recording: captured at incident time into a local
+    // file, uploaded only once the incident is confirmed. The upload is
+    // deferred so a cancelled episode (phone found / owner unlocked)
+    // never exfiltrates audio.
+    private var pendingRecordingURL: URL?
+    private var pendingRecordingEpisodeID: String?
+    private var pendingRecordingUploadApproved = false
+    /// Retention for recordings whose upload failed (files that could not
+    /// be sent are kept for manual follow-up).
+    private let maxRecordings = 10
+    private let recordingRetentionDays = 7
 
     /// Injectable lock-state seam for selftests; nil provider ⇒ live
     /// `lid.isScreenLocked()` (see `currentLockState()`).
     var lockStateProvider: (() -> Bool?)?
 
-    private func currentLockState() -> Bool? { lockStateProvider?() ?? lid.isScreenLocked() }
+    /// Injectable lid-closed seam for selftests; nil provider ⇒ live
+    /// `lid.lidClosed()`. Used only by the spurious-open guard in
+    /// `handleLidOpened()` so tests can simulate a still-closed lid.
+    var lidClosedProvider: (() -> Bool)?
+
+    private func lidIsClosed() -> Bool { lidClosedProvider?() ?? lid.lidClosed() }
+
+    private func currentLockState() -> Bool? {
+        // A SET provider is authoritative (nil return = unknown); unset
+        // provider falls through to the live probe. (Tests rely on this.)
+        if let lockStateProvider { return lockStateProvider() }
+        return lid.isScreenLocked()
+    }
 
     /// Teardown paths mint-and-adopt defensively so cleanup's stale-ID
     /// guard can never strand the engine in CHECKING without an episodeID.
@@ -83,27 +148,88 @@ final class Engine {
     private var wasOnAC: Bool?
     private var batteryNotifyBucket = -1
     private var lastInputAt = Date()
+    /// Wake-transition guard: lock reads flap (absent key) for seconds
+    /// after a wake — battery lid-close / AC-unplug forced sleeps hit this
+    /// (production 2026-12-12: siren cancelled as "unlocked" 2 s in).
+    private var lastWakeAt: Date = .distantPast
+    private var wakeRecheckWork: DispatchWorkItem?
+    private var confirmWatchdogWork: DispatchWorkItem?
+    private var alarmTimerEpisodeID: String?
+    private var started = false
+    private var isShutdown = false
+    /// Test seams (internal; pr-test audit): nil in production paths.
+    var watchdogSecondsOverride: Double?
+    var batteryPercentProvider: (() -> Int?)?
+    var acPowerProvider: (() -> Bool)?
+    private(set) var sirenDegraded = false
+
+    /// Selector-12-only hold active without pmset verification (UI caption).
+    var holdUnverified: Bool { lid.holdUnverified }
+
+    /// Sudoers rule file present (Settings hold-row enablement).
+    var lidRuleInstalledForUI: Bool { lid.pmsetRuleInstalled() }
+
+    var batteryInfoForUI: (percent: Int?, onAC: Bool) {
+        (batteryPercentProvider?() ?? Self.batteryPercent(), acPowerProvider?() ?? Self.isOnACPower())
+    }
+
+    /// One-time sudoers-rule install from the GUI (off-main; prompt is the
+    /// system admin dialog). Completion on main.
+    func approveLidHold(completion: @escaping (Bool) -> Void) {
+        let lid = self.lid
+        DispatchQueue.global(qos: .utility).async {
+            let ok = lid.installPmsetRule()
+            DispatchQueue.main.async { completion(ok) }
+        }
+    }
+
+    func plantRecordCodeForTesting(_ code: String) {
+        currentRecordCode = code
+        currentRecordCodeHash = Self.hashRecordCode(code)
+        currentRecordCodeExpiresAt = Date().addingTimeInterval(600)
+        recordCodeFailedAttempts = 0
+    }
+    private var unlockPollStreak = 0
     private var observerTokens: [NSObjectProtocol] = []
     private var inputMonitors: [Any] = []
 
     init(detector: PhoneDetector = BluetoothPageDetector(), dryRun: Bool = false) {
         self.detector = detector
         self.dryRun = dryRun
+        lid = LidController(reconcileOwnedHold: !dryRun)
         lid.assertionsEnabled = !dryRun // refcount still counted under dryRun; no IOPM call
     }
 
     // MARK: - Lifecycle
 
     func start() {
-        guard !dryRun else { return }
-        // FIRST, before any evaluation: unconditionally clear a stale hold
-        // (e.g. selector-12 fallback / crashed previous instance) so a launch
-        // with the lid already closed cannot inherit "armed" blindly.
+        guard !dryRun, !started else { return }
+        started = true
+        isShutdown = false
+        lid.onHoldLost = { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.refreshArmed()
+                self.notifyNow(title: "BAT: sleep hold lost", body: "BAT can no longer verify its sleep hold — lid-close protection may fail. Run: bat install-hold, then re-arm.")
+            }
+        }
+        // FIRST in start(): unconditionally clear the selector-12 bit. The
+        // pmset SleepDisabled bit is NOT cleared here — reconciled earlier
+        // in LidController.init (dead-PID journals only) (comment audit #7).
         _ = lid.setLidSleep(disabled: false)
         wasOnAC = Self.isOnACPower()
         recentSummary = computeRecentSummary()
+        // Seed last-check fields from the log so relaunch does not claim
+        // "never checked" over real history (audit degraded #1).
+        if let last = EventLog.checkResults(limit: 1).first {
+            lastResult = last.result
+            let iso = ISO8601DateFormatter()
+            if let d = iso.date(from: last.ts) {
+                lastCheckAt = DateFormatter.localizedString(from: d, dateStyle: .medium, timeStyle: .medium)
+            }
+        }
         checkScreenLockImmediateSetting()
-        if settings.alarmMode == .siren && settings.notifyMethod == .none {
+        if settings.alarmMode == .siren && !settings.hasAnyNotifyMethod {
             EventLog.log(event: "notify_not_configured", fields: ["detail": "siren enabled but no notification method; siren still allowed"])
         }
         lid.onLidClosed = { [weak self] in Task { @MainActor in self?.handleLidClosed() } }
@@ -126,13 +252,19 @@ final class Engine {
             powerRunLoopSource = source.takeRetainedValue()
             CFRunLoopAddSource(CFRunLoopGetMain(), powerRunLoopSource!, .commonModes)
         }
-        reapplyTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+        let reapply = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.reapplyHoldIfNeeded() }
         }
-        idleTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+        reapply.tolerance = 10
+        RunLoop.main.add(reapply, forMode: .common)
+        reapplyTimer = reapply
+        let idle = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.checkIdleGuard() }
         }
-        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown, .scrollWheel, .mouseMoved], handler: { [weak self] _ in
+        idle.tolerance = 10
+        RunLoop.main.add(idle, forMode: .common)
+        idleTimer = idle
+        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown, .scrollWheel], handler: { [weak self] _ in
             Task { @MainActor in self?.lastInputAt = Date() }
         }) { inputMonitors.append(monitor) }
         refreshArmed()
@@ -155,6 +287,10 @@ final class Engine {
         } else if !lid.hasExternalDisplay(), !snoozed {
             _ = lid.applyHold(); refreshArmed()
         }
+        alarm.setCustomSiren(path: settings.customSirenPath)
+        startRecorderIfEnabled()
+        startTelegramPollingIfNeeded()
+        purgeOldRecordings()
         Notifier.flush(settings: settings) { [weak self] ok, msg in
             Task { @MainActor in self?.notifyStatus = ok ? "queued: \(msg)" : "queued send failed: \(msg)" }
         }
@@ -166,7 +302,8 @@ final class Engine {
             let pctStr = Self.batteryPercent().map { "\($0)%" } ?? "unknown"
             let powerStr = Self.isOnACPower() ? "AC power" : "battery power"
             let enrolledStr = settings.phoneAddress.isEmpty ? "no" : "yes"
-            notifyNow(title: "BAT started", body: "BAT started. Armed: \(armed ? "yes" : "no"). Battery: \(pctStr) (\(powerStr)). Phone enrolled: \(enrolledStr). Notify: \(settings.notifyMethod.rawValue).")
+            let activeChannels = settings.notifyMethods.map(\.rawValue).joined(separator: ", ")
+            notifyNow(title: "BAT started", body: "BAT started. Armed: \(armed ? "yes" : "no"). Battery: \(pctStr) (\(powerStr)). Phone enrolled: \(enrolledStr). Notify: \(activeChannels.isEmpty ? "none" : activeChannels).")
         }
     }
 
@@ -201,12 +338,7 @@ final class Engine {
                     scheduleWarningWork(episodeID: id, after: r)
                 }
             } else if state == .alarming {
-                if let r = remainingContinuous(), r <= .zero {
-                    EventLog.log(checkID: id, event: "siren_limit_reached")
-                    cleanup(episodeID: id, reason: "alarm_limit", destination: .sleep)
-                } else if remainingContinuous() != nil {
-                    scheduleAlarmLimits(episodeID: id)
-                }
+                scheduleAlarmLimits(episodeID: id) // no time cap: siren runs until unlock / remote silence
             }
             return
         }
@@ -219,9 +351,13 @@ final class Engine {
     }
 
     func shutdown() {
+        isShutdown = true
+        started = false
         // NOT cleanup (§5): journal is deliberately retained so the next
         // launch reconciles the interrupted episode (§2).
         alarm.stopSiren()
+        stopRecorder()
+        stopTelegramPolling()
         lid.forceReleaseIdleAssertions()
         lid.stopObserving()
         lid.releaseHold()
@@ -231,6 +367,9 @@ final class Engine {
         }
         generation += 1
         warningWork?.cancel(); alarmWork?.cancel(); watchdogWork?.cancel(); sleepVerifyWork?.cancel(); confirmWork?.cancel()
+        confirmWatchdogWork?.cancel(); confirmWatchdogWork = nil
+        wakeRecheckWork?.cancel(); wakeRecheckWork = nil
+        alarmTimerEpisodeID = nil
         idleTimer?.invalidate(); idleTimer = nil
         reapplyTimer?.invalidate(); reapplyTimer = nil
         batteryTimer?.invalidate(); batteryTimer = nil
@@ -246,6 +385,9 @@ final class Engine {
 
     private func refreshArmed() { armed = lid.isArmed; changed() }
 
+    /// Verified-bit truth every 60 s tick (audit F1): the cached belief
+    /// follows the kernel bit, never the other way round.
+
     func computeRecentSummary(including currentResult: String? = nil) -> String {
         var results = EventLog.checkResults(limit: currentResult == nil ? 10 : 9).map { $0.result }
         if let currentResult { results.append(currentResult) }
@@ -253,10 +395,11 @@ final class Engine {
         let found = results.filter { $0 == CheckResult.found.rawValue }.count
         let notFound = results.filter { $0 == CheckResult.notFound.rawValue }.count
         let unknown = results.filter { $0 == CheckResult.unknown.rawValue }.count
-        return "Last \(results.count) checks: \(found) FOUND · \(notFound) NOT_FOUND · \(unknown) UNKNOWN"
+        return UICopy.EmptyStates.recentSummary(found: found, didNotAnswer: notFound, couldNotCheck: unknown, total: results.count)
     }
 
     private func reapplyHoldIfNeeded() {
+        refreshArmed()
         // Battery-low owner info (edge-triggered; also when snoozed): before any state guards.
         if !dryRun {
             if Self.isOnACPower() {
@@ -296,8 +439,9 @@ final class Engine {
         }
         // Snoozed: never silently re-arm (battery-floor sleep above still allowed).
         guard !snoozed, state == .idle, !lid.lidClosed(), !lid.hasExternalDisplay() else { return }
-        if !lid.isArmed { _ = lid.applyHold() }
-        refreshArmed()
+        // A snooze that has expired must bring the recorder and the remote
+        // control back with the lid hold (see resumeProtectionAfterSnooze).
+        resumeProtectionAfterSnooze()
     }
 
     private func checkIdleGuard() {
@@ -314,24 +458,21 @@ final class Engine {
         }
     }
 
-    private func handleWake() {
+    func handleWake() { // internal: selftest drives wake matrix (pr-test audit)
+        guard !isShutdown else { return }
+        lastWakeAt = Date()
         EventLog.log(event: "woke")
         lidClosedNow = lid.lidClosed()
         switch state {
         case .alarming:
-            // Wake must not silence an active alarm: reapply holds, restart
-            // the player only if sleep stopped it, and resume against the
-            // original deadline (sleep time counts against the cap, §4).
+            // Wake must not silence an active alarm: reapply holds and
+            // restart the player if sleep stopped it. No time cap exists to
+            // resume against — the siren runs until unlock / remote silence.
             if let id = episodeID {
                 reapplyEpisodeHolds(episodeID: id, event: "wake")
                 if !alarm.isSirenOn { _ = startSirenChecked(episodeID: id) }
-                if let r = remainingContinuous(), r <= .zero {
-                    EventLog.log(checkID: id, event: "siren_limit_reached")
-                    cleanup(episodeID: id, reason: "alarm_limit", destination: .sleep)
-                } else {
-                    if remainingContinuous() != nil { scheduleAlarmLimits(episodeID: id) }
-                    EventLog.log(event: "woke_alarming_kept")
-                }
+                scheduleAlarmLimits(episodeID: id)
+                EventLog.log(event: "woke_alarming_kept")
             } else {
                 if !alarm.isSirenOn { _ = alarm.startSiren() }
                 EventLog.log(event: "woke_alarming_kept")
@@ -345,9 +486,20 @@ final class Engine {
             reapplyEpisodeHolds(episodeID: id, event: "wake")
             switch currentLockState() {
             case false:
-                // Owner returned while asleep.
-                EventLog.log(checkID: id, event: "woke_unlocked")
-                cleanup(episodeID: id, reason: "woke_unlocked", destination: .idle)
+                // Post-wake lock reads flap absent⇒false: treat as
+                // unconfirmed NOW, cancel only on a second unlocked read
+                // after the grace window (audit S9#3).
+                episodeLockConfirmed = nil
+                lockFallbackArmed = true
+                writeJournal(state: "WARNING")
+                EventLog.log(checkID: id, event: "woke_lock_recheck_scheduled")
+                scheduleWakeLockRecheck(episodeID: id)
+                if let r = remainingContinuous(), r <= .zero {
+                    warningWork?.cancel()
+                    enterAlarmingOrChimeEnd(episodeID: id)
+                } else {
+                    if let r = remainingContinuous() { scheduleWarningWork(episodeID: id, after: r) }
+                }
             case nil:
                 episodeLockConfirmed = nil
                 lockFallbackArmed = true
@@ -388,12 +540,14 @@ final class Engine {
             let id = teardownEpisodeID()
             EventLog.log(checkID: id, event: "check_interrupted_by_wake")
             let toWarning = settings.unknownSirens && settings.alarmMode == .siren
-            if !toWarning { alarm.playChime() } // enterWarning chimes on the warning path
+            if !toWarning, !dryRun { alarm.playChime() } // enterWarning chimes on the warning path
             sendNotification(episodeID: id, kind: "unknown", enableSiren: toWarning, generation: generation)
+            captureIncidentRecordingIfAvailable(episodeID: id)
             if toWarning {
                 reapplyEpisodeHolds(episodeID: id, event: "wake")
                 enterWarning(episodeID: id)
             } else {
+                approveIncidentRecording(episodeID: id)
                 cleanup(episodeID: id, reason: "wake_interrupted", destination: .sleep)
             }
         case .idle, .recovering:
@@ -405,7 +559,9 @@ final class Engine {
                 awaitingLidOpenAfterEpisode = false
                 state = .idle
                 refreshArmed()
-                if !lidClosedNow, !lid.hasExternalDisplay(), !snoozed { _ = lid.applyHold(); refreshArmed() }
+                // A wake after a snooze expiry must bring the recorder and
+                // the remote control back with the lid hold.
+                resumeProtectionAfterSnooze()
             }
         }
         Notifier.flush(settings: settings) { [weak self] ok, msg in
@@ -416,6 +572,7 @@ final class Engine {
     // MARK: - Lid events
 
     func handleLidClosed() {
+        guard !isShutdown else { return }
         lidClosedNow = true
         // Already handling (incl. display-removal while CHECKING): ignore
         // without bumping generation, so the in-flight check stays valid.
@@ -443,11 +600,29 @@ final class Engine {
     }
 
     func handleLidOpened() {
+        guard !isShutdown else { return }
+        // Spurious-open guard: AppleClamshellState can flap during wake /
+        // display transitions, and a notification claiming "opened" while a
+        // fresh read still says closed must never tear down an episode
+        // (production 2026-12-12: siren cancelled ~9 s in this way).
+        if lidIsClosed() {
+            lidClosedNow = true
+            EventLog.log(event: "lid_open_spurious_ignored", fields: ["state": state.rawValue])
+            return
+        }
         lidClosedNow = false
         // Lid observed open: the physical closure that cleanup latched on
         // has ended (cleanup re-latches only if it ends with the lid shut).
         awaitingLidOpenAfterEpisode = false
         if state == .checking {
+            // Locked screen: a lid peek must not cancel the check — only
+            // unlock does (same rule as WARNING/ALARMING). Opening the lid
+            // on a locked Mac is exactly the thief/peek case; cancelling
+            // here defeated it (production 2026-12-12, owner tests).
+            if currentLockState() != false || Date().timeIntervalSince(lastWakeAt) < 6 {
+                EventLog.log(checkID: episodeID, event: "lid_opened_during_check_locked_ignored")
+                return
+            }
             // Reopening during a check cancels it (spec §5/§10).
             EventLog.log(checkID: episodeID, event: "check_cancelled_lid_opened")
             cleanup(episodeID: teardownEpisodeID(), reason: "lid_reopened_during_check", destination: .idle)
@@ -474,15 +649,45 @@ final class Engine {
     }
 
     func handleUnlock() {
+        guard !isShutdown else { return }
         if state == .checking {
             EventLog.log(checkID: episodeID, event: "check_cancelled_unlock")
             cleanup(episodeID: teardownEpisodeID(), reason: "unlocked", destination: .idle)
             return
         }
         guard state == .warning || state == .alarming, let id = episodeID else { return }
+        // Wake grace: lock state flaps right after wake (absent key reads
+        // unlocked); a genuine unlock is still caught by the 5 s poll.
+        if Date().timeIntervalSince(lastWakeAt) < 6 {
+            EventLog.log(checkID: id, event: "unlock_ignored_wake_grace")
+            return
+        }
         EventLog.log(checkID: id, event: "alarm_cancelled_unlock")
         lastAlarmAt = Self.stamp()
         cleanup(episodeID: id, reason: "unlocked", destination: .idle)
+    }
+
+    /// Deferred post-wake lock recheck for WARNING (audit S9#3): cancels
+    /// only on a second consecutive unlocked read after the grace window.
+    private func scheduleWakeLockRecheck(episodeID: String) {
+        wakeRecheckWork?.cancel()
+        let gen = generation
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor in
+                guard let self, self.episodeID == episodeID, self.state == .warning, self.generation == gen else { return }
+                if self.currentLockState() == false {
+                    EventLog.log(checkID: episodeID, event: "woke_unlocked_confirmed")
+                    self.cleanup(episodeID: episodeID, reason: "woke_unlocked", destination: .idle)
+                } else if self.currentLockState() == true {
+                    self.episodeLockConfirmed = true
+                    self.lockFallbackArmed = false
+                    self.writeJournal(state: "WARNING")
+                    EventLog.log(checkID: episodeID, event: "lock_fallback_disarmed", fields: ["context": "wake_recheck"])
+                }
+            }
+        }
+        wakeRecheckWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: work)
     }
 
     // MARK: - Check flow
@@ -503,6 +708,7 @@ final class Engine {
         episodeDeadlineContinuousSeconds = nil
         lidClosedAtStart = lidClosedNow
         acquireEpisodeAssertion(episodeID: id, state: "CHECKING")
+        if !dryRun, !lid.hasExternalDisplay() { _ = lid.applyHold() } // episode-start hold (audit S9#2)
         episodeDeadlineWall = episodeStartedWall.addingTimeInterval(watchdogSeconds)
         episodeDurationSeconds = watchdogSeconds
         writeJournal(state: "CHECKING")
@@ -525,7 +731,9 @@ final class Engine {
             durationSeconds: episodeDurationSeconds,
             deadlineContinuousSeconds: episodeDeadlineContinuousSeconds,
             lockConfirmed: episodeLockConfirmed, lockFallbackArmed: lockFallbackArmed,
-            savedAudio: episodeSavedAudio, lidClosedAtStart: lidClosedAtStart)
+            savedAudio: episodeSavedAudio, lidClosedAtStart: lidClosedAtStart,
+            recordCodeHash: currentRecordCodeHash,
+            recordCodeExpiresAt: currentRecordCodeExpiresAt?.timeIntervalSince1970)
         if EpisodeJournalStore.write(journal) {
             EventLog.log(checkID: id, event: "episode_journal_written", fields: ["state": state])
         } else {
@@ -536,8 +744,11 @@ final class Engine {
     private func runCheck(trigger: String) {
         generation += 1
         let gen = generation
-        // Watchdog: retries × page timeout + inter-attempt gaps ((retries-1) × 3 s) + 10 s margin (min 30 s).
-        let watchdogSeconds = max(30.0, Double(settings.retries * settings.pageTimeoutSeconds) + Double(max(0, settings.retries - 1) * 3) + 10.0)
+        // Watchdog: per-address (retries × page + gaps + name-request page)
+        // × address count + probes/margin (min 30 s). Must cover the
+        // detector's worst case or a genuine absence reads UNKNOWN.
+        let addressCount = max(1, settings.phoneAddress.components(separatedBy: CharacterSet(charactersIn: ",;")).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.count)
+        let watchdogSeconds = watchdogSecondsOverride ?? max(30.0, Double(addressCount) * (Double(settings.retries * settings.pageTimeoutSeconds) + Double(max(0, settings.retries - 1) * 3) + Double(settings.pageTimeoutSeconds)) + 12.0)
         let episodeID = beginEpisode(trigger: trigger, watchdogSeconds: watchdogSeconds)
         state = .checking
         EventLog.log(checkID: episodeID, event: "check_started", fields: ["trigger": trigger])
@@ -552,9 +763,19 @@ final class Engine {
                 self.lastResult = CheckResult.unknown.rawValue
                 self.lastRSSI = "—"
                 self.lastCheckAt = Self.stamp()
-                self.alarm.playChime()
-                self.sendNotification(episodeID: episodeID, kind: "unknown", enableSiren: false, generation: gen)
-                self.cleanup(episodeID: episodeID, reason: "watchdog", destination: .sleep)
+                if !self.dryRun { self.alarm.playChime() }
+                // Watchdog UNKNOWN honours the owner's unknownSirens policy
+                // like any other UNKNOWN (audit F2) instead of forcing chime-only.
+                let toWarning = self.settings.unknownSirens && self.settings.alarmMode == .siren
+                self.sendNotification(episodeID: episodeID, kind: "unknown", enableSiren: toWarning, generation: gen)
+                self.captureIncidentRecordingIfAvailable(episodeID: episodeID)
+                if toWarning {
+                    self.reapplyEpisodeHolds(episodeID: episodeID, event: "watchdog")
+                    self.enterWarning(episodeID: episodeID)
+                } else {
+                    self.approveIncidentRecording(episodeID: episodeID)
+                    self.cleanup(episodeID: episodeID, reason: "watchdog", destination: .sleep)
+                }
             }
         }
         watchdogWork = wd
@@ -564,8 +785,27 @@ final class Engine {
         let retries = settings.retries
         let slots = settings.pageTimeoutSlots
         let detector = self.detector
+        let lanEnabled = settings.lanProbeEnabled
+        let usbEnabled = settings.usbProbeEnabled
+        let lanIPs = settings.lanKnownIPs.split(whereSeparator: { $0 == "," || $0 == " " || $0 == "\n" }).map(String.init)
+        let probe = self.presenceProbe
         DispatchQueue.global(qos: .userInitiated).async {
-            let outcome = detector.checkWithRetries(address: address, retries: retries, timeoutSlots: slots)
+            var outcome = detector.checkWithRetries(address: address, retries: retries, timeoutSlots: slots)
+            // Corroborating signals: a positive LAN/USB result upgrades a
+            // Bluetooth miss to FOUND (a miss alone is never proof of absence).
+            if outcome.result != .found, lanEnabled || usbEnabled {
+                let signals = probe(lanEnabled, lanIPs, usbEnabled)
+                let fused = PresenceSignals.fuse(bluetoothFound: false,
+                                                bluetoothUnknown: outcome.result == .unknown,
+                                                lanPresent: signals.lan,
+                                                usbPresent: signals.usb)
+                if fused != outcome.result {
+                    outcome = CheckOutcome(result: fused, rssi: outcome.rssi, attempts: outcome.attempts,
+                                           elapsed: outcome.elapsed,
+                                           detail: "\(outcome.detail) +corroborated(lan:\(signals.lan ? 1 : 0),usb:\(signals.usb ? 1 : 0))")
+                }
+            }
+            if outcome.result == .found { PresenceSignals.notePhoneSeen() }
             Task { @MainActor in
                 guard self.generation == gen, self.state == .checking, self.episodeID == episodeID else { return } // stale result ignored
                 self.watchdogWork?.cancel()
@@ -593,40 +833,109 @@ final class Engine {
             // Transition immediately; notification is fire-and-forget in
             // parallel (queued on failure in its own completion).
             sendNotification(episodeID: episodeID, kind: "not_found", enableSiren: settings.alarmMode == .siren, generation: generation)
+            captureIncidentRecordingIfAvailable(episodeID: episodeID)
             enterWarning(episodeID: episodeID)
         case .unknown:
             // UNKNOWN is never "absent" (spec §2): chime, notify, log, sleep.
             // Only siren if the owner explicitly chose that policy (§11.3).
-            alarm.playChime()
+            if !dryRun { alarm.playChime() }
             sendNotification(episodeID: episodeID, kind: "unknown", enableSiren: settings.unknownSirens && settings.alarmMode == .siren, generation: generation)
+            captureIncidentRecordingIfAvailable(episodeID: episodeID)
             if settings.unknownSirens && settings.alarmMode == .siren {
                 enterWarning(episodeID: episodeID)
             } else {
+                // No confirm re-check on this path: the episode ends as an
+                // incident, so the captured audio is confirmed for upload.
+                approveIncidentRecording(episodeID: episodeID)
                 cleanup(episodeID: episodeID, reason: "unknown", destination: .sleep)
             }
         }
+    }
+
+    /// Sends the payload on every enabled channel and queues ONLY the channels
+    /// that failed, so a partial outage retries the dead leg without re-sending
+    /// on the healthy ones (docs/MULTI-NOTIFY-DESIGN.md). Fire-and-forget:
+    /// never blocks a state transition.
+    private func sendOnChannels(_ payload: Notifier.Payload, generation gen: Int,
+                                queueFailures: Bool = true,
+                                onResult: ((Bool, String) -> Void)? = nil) {
+        Notifier.sendDetailed(settings: settings, payload: payload) { outcomes in
+            let failed = outcomes.filter { !$0.ok }.map(\.method)
+            let summary = Notifier.summaryString(outcomes)
+            let anyOK = outcomes.contains { $0.ok }
+            Task { @MainActor [weak self] in
+                if queueFailures, !failed.isEmpty { Notifier.enqueue(payload, pendingMethods: failed) }
+                if let self, self.generation == gen {
+                    self.notifyStatus = Self.notifyStatusText(outcomes: outcomes, summary: summary, queued: queueFailures)
+                }
+                onResult?(anyOK, summary)
+            }
+        }
+    }
+
+    private static func notifyStatusText(outcomes: [Notifier.ChannelOutcome], summary: String, queued: Bool) -> String {
+        guard !outcomes.isEmpty else { return "not configured" }
+        if outcomes.allSatisfy({ $0.ok }) { return "sent" }
+        let partial = outcomes.contains { $0.ok }
+        let head = partial ? summary : (summary.hasPrefix("failed: ") ? summary : "failed: \(summary)")
+        let suffix = queued ? (partial ? " (failed channels queued)" : " (queued)") : ""
+        return head + suffix
     }
 
     /// Fire-and-forget: never blocks a state transition. The completion only
     /// records status (if this generation is still current) and queues on
     /// failure.
     private func sendNotification(episodeID: String, kind: String, enableSiren: Bool, generation gen: Int) {
-        let recentSuffix = kind == "not_found" ? " Recent checks: \(recentSummary)." : ""
-        let payload = Notifier.Payload(
-            title: "BAT: Mac may be unattended",
-            body: "[\(kind.uppercased())] BAT check \(episodeID) found no phone beside the Mac (\(kind == "unknown" ? "Bluetooth/controller problem — UNKNOWN, not absent" : "phone did not answer")). Siren \(enableSiren ? "will sound" : "suppressed (chime-only / policy)"). If this is you, unlock the Mac to cancel. Time: \(Self.stamp()).\(recentSuffix)",
-            episodeID: episodeID, kind: kind
-        )
-        EventLog.log(checkID: episodeID, event: "notify_attempt", fields: ["kind": kind])
-        Notifier.send(settings: settings, payload: payload) { [weak self] ok, msg in
-            Task { @MainActor in
-                guard let self else { return }
-                if self.generation == gen {
-                    self.notifyStatus = ok ? "sent" : "failed: \(msg) (queued)"
-                }
-                if !ok { Notifier.enqueue(payload) }
-            }
+        if kind == "not_found" || kind == "unknown" || kind == "panic" {
+            mintRecordCodeIfNeeded(episodeID: episodeID, kind: kind)
         }
+        let recentSuffix = kind == "not_found" ? UICopy.Notifications.recentChecksSuffix(recentSummary) : ""
+        let title: String
+        let body: String
+        switch kind {
+        case "panic":
+            title = UICopy.Notifications.panicTitle
+            body = UICopy.Notifications.panicBody
+        case "unknown":
+            title = UICopy.Notifications.alertTitle
+            body = UICopy.Notifications.alertBodyCouldNotCheck(time: Self.stamp(), sirenWillSound: enableSiren)
+        default:
+            title = UICopy.Notifications.alertTitle
+            body = UICopy.Notifications.alertBodyPhoneDidNotAnswer(time: Self.stamp(), sirenWillSound: enableSiren, recent: recentSuffix)
+        }
+        let payload = Notifier.Payload(title: title, body: body, episodeID: episodeID, kind: kind)
+        EventLog.log(checkID: episodeID, event: "notify_attempt", fields: ["kind": kind])
+        sendOnChannels(payload, generation: gen)
+        // The remote-control code is a credential: it goes ONLY to the
+        // configured Telegram chat (never to ntfy/SMTP) and is never queued.
+        if let code = currentRecordCode, let expires = currentRecordCodeExpiresAt, expires > Date() {
+            sendControlCodeToTelegram(code: code, expires: expires, episodeID: episodeID)
+        }
+    }
+
+    /// Sends the episode's remote-control code to the configured Telegram chat
+    /// only. Fire-and-forget and deliberately NOT queued: a queued copy would
+    /// sit in the on-disk notify queue, and a failed Telegram send means remote
+    /// control is impossible anyway (the other channels still get the alert).
+    private func sendControlCodeToTelegram(code: String, expires: Date, episodeID: String) {
+        guard settings.notifyMethods.contains(.telegram) else { return }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "HH:mm"
+        let payload = Notifier.Payload(
+            title: UICopy.Notifications.controlCodeTitle,
+            body: UICopy.Notifications.controlCodeBody(code: code, validUntil: formatter.string(from: expires)),
+            episodeID: episodeID, kind: "control_code"
+        )
+        Notifier.sendTelegramOnly(settings: settings, payload: payload) { _, _ in }
+    }
+
+    /// Replies to a remote command go ONLY to the configured Telegram chat:
+    /// they are the owner's live state, not a broadcast alert.
+    private func replyToOwner(_ body: String) {
+        guard settings.notifyMethods.contains(.telegram) else { return }
+        let payload = Notifier.Payload(title: "BAT", body: body)
+        Notifier.sendTelegramOnly(settings: settings, payload: payload) { _, _ in }
     }
 
     /// Fire-and-forget owner-info notification (same pattern as "siren ended"
@@ -637,14 +946,341 @@ final class Engine {
         guard !dryRun else { return }
         let gen = generation
         let payload = Notifier.Payload(title: title, body: body)
-        Notifier.send(settings: settings, payload: payload) { [weak self] ok, msg in
+        sendOnChannels(payload, generation: gen)
+    }
+
+    // MARK: - Incident recording + Telegram remote control
+
+    /// Starts the ring recorder when enabled. Also the settings re-apply
+    /// seam (armNow is re-called after a settings save): disabling recording
+    /// stops the recorder here so the mic never keeps buffering after opt-out.
+    private func startRecorderIfEnabled() {
+        guard !dryRun else { return }
+        guard settings.recordingEnabled, !snoozed else { stopRecorder(); return }
+        if recorderMinutes != settings.recordingMinutes {
+            recorder.setMinutes(settings.recordingMinutes)
+            recorderMinutes = settings.recordingMinutes
+        }
+        guard !recorder.isRecording else { return }
+        recorder.start(minutes: settings.recordingMinutes)
+        onRecordingChange?(recorder.isRecording)
+    }
+
+    private func stopRecorder() {
+        guard recorder.isRecording else { return }
+        recorder.stop()
+        onRecordingChange?(false)
+    }
+
+    /// Re-arms the pieces that a snooze/disarm switched off: the lid hold,
+    /// the recorder and the Telegram poller. Without this, the dashboard
+    /// would say ARMED while the mic stayed off and remote control stayed
+    /// dead until the owner toggled the arm manually.
+    private func resumeProtectionAfterSnooze() {
+        guard !dryRun, !snoozed, state == .idle, !lid.lidClosed(), !lid.hasExternalDisplay() else { return }
+        if !lid.isArmed { _ = lid.applyHold() }
+        startRecorderIfEnabled()
+        startTelegramPollingIfNeeded()
+        refreshArmed()
+    }
+
+    /// Mints the episode remote-control code once per incident (reused
+    /// while unexpired, e.g. panicNow pre-mints before its journal write).
+    /// The code value itself is never written to the event log, never sent
+    /// to a channel other than the configured Telegram chat, and never
+    /// written to disk in the clear (only its hash goes to the journal).
+    private func mintRecordCodeIfNeeded(episodeID: String, kind: String) {
+        if currentRecordCode != nil, let currentRecordCodeExpiresAt, currentRecordCodeExpiresAt > Date() { return }
+        let code = String(format: "%06d", Int.random(in: 0..<1_000_000))
+        currentRecordCode = code
+        currentRecordCodeHash = Self.hashRecordCode(code)
+        currentRecordCodeExpiresAt = Date().addingTimeInterval(600)
+        lastRecordCode = nil
+        lastRecordCodeHash = nil
+        lastRecordCodeExpiry = nil
+        recordCodeFailedAttempts = 0
+        EventLog.log(checkID: episodeID, event: "record_code_minted", fields: ["kind": kind, "validSeconds": 600])
+    }
+
+    /// SHA-256 of the code (hex). The journal stores this instead of the
+    /// plaintext, so a stolen plist/journal does not hand over the credential.
+    private static func hashRecordCode(_ code: String) -> String {
+        SHA256.hash(data: Data(code.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Validates a candidate against the current (or last) episode code by
+    /// comparing hashes, so it also works after a relaunch restored only the
+    /// hash from the journal.
+    private func validRecordCode(_ candidate: String) -> Bool {
+        let now = Date()
+        let hash = Self.hashRecordCode(candidate)
+        if let currentRecordCodeHash, let currentRecordCodeExpiresAt, now < currentRecordCodeExpiresAt, hash == currentRecordCodeHash { return true }
+        if let lastRecordCodeHash, let lastRecordCodeExpiry, now < lastRecordCodeExpiry, hash == lastRecordCodeHash { return true }
+        return false
+    }
+
+    /// A successful use consumes the code: a leaked code cannot be replayed
+    /// for a second command. The owner can still use /status (no code) and
+    /// a fresh incident mints a fresh code.
+    private func consumeRecordCode() {
+        currentRecordCode = nil
+        currentRecordCodeHash = nil
+        currentRecordCodeExpiresAt = nil
+        lastRecordCode = nil
+        lastRecordCodeHash = nil
+        lastRecordCodeExpiry = nil
+        recordCodeFailedAttempts = 0
+    }
+
+    /// Five wrong guesses invalidate the code (stops online guessing and
+    /// stops the "invalid code" reply from being usable as an amplifier).
+    private func noteFailedRecordCode() {
+        recordCodeFailedAttempts += 1
+        guard recordCodeFailedAttempts >= 5 else { return }
+        currentRecordCode = nil
+        currentRecordCodeHash = nil
+        currentRecordCodeExpiresAt = nil
+        lastRecordCode = nil
+        lastRecordCodeHash = nil
+        lastRecordCodeExpiry = nil
+        EventLog.log(checkID: episodeID, event: "record_code_locked", fields: ["attempts": recordCodeFailedAttempts])
+    }
+
+    /// Mirrors EventLog.fileURL's isolation: $BAT_LOG_DIR/recordings under
+    /// DEBUG when set, else ~/Library/Logs/BAT/recordings.
+    private func recordingsDirectoryURL() -> URL {
+#if DEBUG
+        if let dirPath = ProcessInfo.processInfo.environment["BAT_LOG_DIR"] {
+            return URL(fileURLWithPath: dirPath).appendingPathComponent("recordings", isDirectory: true)
+        }
+#endif
+        let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+        return library.appendingPathComponent("Logs/BAT/recordings", isDirectory: true)
+    }
+
+    /// Exports the buffered audio at incident time into a LOCAL file and
+    /// uploads it only once the incident is confirmed (see
+    /// `approveIncidentRecording`). The capture happens now (so a later
+    /// `recorder.stop()` cannot empty the buffer first); the upload is
+    /// deliberately deferred so an episode that turns out to be a false
+    /// alarm (phone found during the confirm re-check, owner unlocked)
+    /// never exfiltrates audio. Never called on the FOUND path.
+    private func captureIncidentRecordingIfAvailable(episodeID: String) {
+        guard settings.recordingEnabled && recorder.isRecording else { return }
+        let dir = recordingsDirectoryURL()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let url = dir.appendingPathComponent("\(episodeID).m4a")
+        pendingRecordingEpisodeID = episodeID
+        pendingRecordingUploadApproved = false // new capture, new approval lifecycle (audit C1)
+        if let stale = pendingRecordingURL { try? FileManager.default.removeItem(at: stale) }
+        pendingRecordingURL = nil // never inherit a prior episode's file (audit S9#7)
+        recorder.snapshot(to: url) { [weak self] ok in
             Task { @MainActor in
                 guard let self else { return }
-                if self.generation == gen {
-                    self.notifyStatus = ok ? "sent" : "failed: \(msg) (queued)"
+                guard ok else {
+                    self.pendingRecordingEpisodeID = nil
+                    EventLog.log(checkID: episodeID, event: "recording_send_failed", fields: ["episodeID": episodeID, "detail": "snapshot_failed"])
+                    return
                 }
-                if !ok { Notifier.enqueue(payload) }
+                guard self.pendingRecordingEpisodeID == episodeID else {
+                    // The episode was cancelled (or a newer one started)
+                    // while the encoder ran: the audio must not leave this
+                    // Mac.
+                    try? FileManager.default.removeItem(at: url)
+                    return
+                }
+                self.pendingRecordingURL = url
+                if self.pendingRecordingUploadApproved {
+                    self.approveIncidentRecording(episodeID: episodeID)
+                }
             }
+        }
+    }
+
+    /// Marks the pending capture as a confirmed incident and uploads it if
+    /// the capture has already finished. Called only from paths where the
+    /// episode is a real incident (alarm proceeds, panic, or an UNKNOWN
+    /// episode that ends without a confirm re-check).
+    private func approveIncidentRecording(episodeID: String) {
+        guard pendingRecordingEpisodeID == episodeID else { return }
+        pendingRecordingUploadApproved = true // latch before URL guard: snapshot may still be encoding (audit E#1)
+        guard let url = pendingRecordingURL else { return }
+        pendingRecordingURL = nil
+        Notifier.sendTelegramAudio(settings: settings, fileURL: url, caption: "BAT incident recording — \(episodeID)") { ok, msg in
+            let sanitized = String(msg.filter { $0 != "\r" && $0 != "\n" && !($0.unicodeScalars.contains { $0 < " " || $0 == "\u{7f}" }) }.prefix(200))
+            if ok {
+                try? FileManager.default.removeItem(at: url)
+                EventLog.log(checkID: episodeID, event: "recording_sent", fields: ["episodeID": episodeID, "detail": sanitized])
+            } else {
+                EventLog.log(checkID: episodeID, event: "recording_send_failed", fields: ["episodeID": episodeID, "detail": sanitized])
+            }
+        }
+    }
+
+    /// Deletes a pending capture without uploading it (the episode was
+    /// cancelled: phone found, owner unlocked, or a stale episode).
+    private func discardPendingRecording() {
+        pendingRecordingUploadApproved = false
+        pendingRecordingEpisodeID = nil
+        if let url = pendingRecordingURL {
+            try? FileManager.default.removeItem(at: url)
+        }
+        pendingRecordingURL = nil
+    }
+
+    /// Retention for recordings whose upload failed: keep the newest
+    /// `maxRecordings` files and drop anything older than
+    /// `recordingRetentionDays`. Run at launch so the folder cannot grow
+    /// without bound. Files are owner-only (0600 in a 0700 directory).
+    private func purgeOldRecordings() {
+        let dir = recordingsDirectoryURL()
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey]) else { return }
+        let cutoff = Date().addingTimeInterval(-Double(recordingRetentionDays) * 86_400)
+        var kept: [(url: URL, date: Date, size: Int)] = []
+        for url in entries {
+            guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+                  let date = values.contentModificationDate else { continue }
+            if date < cutoff {
+                try? fm.removeItem(at: url)
+                continue
+            }
+            kept.append((url, date, values.fileSize ?? 0))
+        }
+        kept.sort { $0.date > $1.date }
+        for item in kept.dropFirst(maxRecordings) {
+            try? fm.removeItem(at: item.url)
+        }
+    }
+
+    /// Armed-only Telegram polling: started from start()/armNow(), cancelled
+    /// in disarmNow()/snooze()/shutdown(). Also reconciles on settings
+    /// re-apply (armNow after a save): a non-Telegram method stops the loop.
+    ///
+    /// Polling continues while DISARMED as well: `/arm CODE` must be
+    /// reachable, otherwise a remote disarm would be irreversible. The
+    /// commands themselves stay code-gated (except `/status`), so the
+    /// exposure is the same read-only status view the owner already gets.
+    private func startTelegramPollingIfNeeded() {
+        guard !dryRun, settings.notifyMethods.contains(.telegram) else { stopTelegramPolling(); return }
+        guard pollTask == nil else { return }
+        // Warm the Keychain cache off-main so no first-read/dialog can
+        // stall the main actor during poll/alert paths (audit M7).
+        DispatchQueue.global(qos: .utility).async { _ = Keychain.telegramToken() }
+        Notifier.registerBotCommands(settings: settings)
+        pollTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let pollStarted = Date()
+                let (newOffset, commands, retryAfter) = await Notifier.pollOnce(settings: settings, offset: telegramOffset)
+                if Task.isCancelled { return }
+                // Commands run in order; offset + executed-id persist AFTER
+                // EACH command so a crash replays at most one command, and
+                // the executed-id check makes that replay a no-op (audit #7-1).
+                for c in commands {
+                    if Task.isCancelled { return }
+                    if c.updateID > 0, c.updateID <= lastExecutedUpdateID { continue }
+                    handleRemoteCommand(c.text)
+                    if c.updateID > 0 {
+                        lastExecutedUpdateID = c.updateID
+                        telegramOffset = c.updateID == Int64.max ? c.updateID : c.updateID &+ 1
+                    }
+                    if Task.isCancelled { return }
+                }
+                telegramOffset = max(telegramOffset, newOffset)
+                // Throttle: 429 retry_after wins; fast paths floor at 2 s.
+                let throttle = max(2.0, retryAfter)
+                let elapsed = Date().timeIntervalSince(pollStarted)
+                if elapsed < throttle, !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: UInt64((throttle - elapsed) * 1_000_000_000))
+                }
+            }
+        }
+    }
+
+    private func stopTelegramPolling() {
+        pollTask?.cancel()
+        pollTask = nil
+    }
+
+    func handleRemoteCommand(_ text: String) { // internal: selftest drives it directly
+        let parts = text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        // Tolerate "/siren@bat_alerts_374228_bot" (clients append the bot
+        // name) and case: normalize to the bare command token.
+        let command = parts.first.map { $0.lowercased().split(separator: "@").first.map(String.init) ?? $0.lowercased() }
+        guard let command else {
+            replyToOwner(UICopy.Notifications.remoteCommandsHelp)
+            return
+        }
+        switch command {
+        case "/start", "/help":
+            EventLog.log(checkID: episodeID, event: "remote_command", fields: ["command": command, "ok": true])
+            replyToOwner(UICopy.Notifications.remoteCommandsHelp)
+        case "/status":
+            EventLog.log(checkID: episodeID, event: "remote_command", fields: ["command": "/status", "ok": true])
+            let battery = Self.batteryPercent().map { "\($0)%" } ?? "unknown"
+            let recording = settings.recordingEnabled
+                ? (recorder.isRecording ? UICopy.Notifications.recordingOnBufferedSeconds(Int(recorder.bufferedSeconds)) : UICopy.Notifications.recordingOnNotRecording)
+                : UICopy.Notifications.recordingOff
+            let stateWord: String
+            switch state {
+            case .idle: stateWord = armed ? "armed" : "idle"
+            case .checking: stateWord = "checking phone"
+            case .warning: stateWord = "warning"
+            case .alarming: stateWord = "alarming — siren sounding"
+            case .recovering: stateWord = "wrapping up"
+            }
+            let lastWord: String
+            switch lastResult {
+            case "FOUND": lastWord = "phone found"
+            case "NOT_FOUND": lastWord = "phone didn't answer"
+            case "UNKNOWN": lastWord = "couldn't check"
+            default: lastWord = "no check yet"
+            }
+            replyToOwner(UICopy.Notifications.remoteStatus(state: stateWord, armed: armed, battery: battery, lidClosed: lidClosedNow, lastCheck: lastWord, recording: recording))
+        case "/silence", "/stop", "/siren", "/panic", "/disarm", "/arm":
+            // pollOnce only delivers messages from the configured private
+            // chat, so that chat IS the credential: codeless commands are
+            // accepted (owner requirement, 2026-12-13). A supplied code is
+            // still validated (wrong code rejected + counted toward
+            // lockout), and a valid one is consumed below as before.
+            var suppliedValidCode = false
+            if parts.count >= 2 {
+                guard validRecordCode(parts[1]) else {
+                    EventLog.log(checkID: episodeID, event: "remote_command", fields: ["command": command, "ok": false])
+                    noteFailedRecordCode()
+                    replyToOwner(UICopy.Notifications.remoteInvalidCode)
+                    return
+                }
+                suppliedValidCode = true
+            }
+            recordCodeFailedAttempts = 0
+            // Consume BEFORE dispatch: panicNow mints/reuses codes, and a
+            // code consumed only afterwards would be advertised dead.
+            if suppliedValidCode { consumeRecordCode() }
+            EventLog.log(checkID: episodeID, event: "remote_command", fields: ["command": command, "ok": true])
+            switch command {
+            case "/silence", "/stop":
+                if state == .warning || state == .alarming, let id = episodeID {
+                    cleanup(episodeID: id, reason: "remote_silence", destination: .idle)
+                    replyToOwner(UICopy.Notifications.remoteSilenced)
+                } else {
+                    replyToOwner(UICopy.Notifications.remoteNoSiren)
+                }
+            case "/siren", "/panic":
+                panicNow()
+                replyToOwner(UICopy.Notifications.remoteSirenStarted)
+            case "/disarm":
+                disarmNow()
+                replyToOwner(UICopy.Notifications.remoteDisarmed)
+            default: // "/arm"
+                armNow()
+                replyToOwner(UICopy.Notifications.remoteArmed)
+            }
+            // (Supplied code consumed before dispatch, above.)
+        default:
+            EventLog.log(checkID: episodeID, event: "remote_command", fields: ["command": "unknown", "ok": false])
+            replyToOwner(UICopy.Notifications.remoteCommandsHelp)
         }
     }
 
@@ -655,7 +1291,8 @@ final class Engine {
     }
 
     private static func makeDuration(seconds: Double) -> Duration {
-        .milliseconds(Int(max(0, seconds) * 1000))
+        let clamped = min(max(seconds.isFinite ? seconds : 0, 0), 3600)
+        return .milliseconds(Int(clamped * 1000))
     }
 
     private func setEpisodeDeadline(_ duration: Duration) {
@@ -746,49 +1383,56 @@ final class Engine {
 
     @discardableResult
     private func startSirenChecked(episodeID: String?) -> Bool {
+        guard !dryRun else { return false } // selftest must never touch audio hardware
         let ok = alarm.startSiren()
+        sirenDegraded = !ok && alarm.isSirenOn // audible but unverified route (dashboard surface)
         if !ok {
             EventLog.log(checkID: episodeID, event: "siren_degraded", fields: ["detail": "startSiren not verified playing on built-in output"])
-            alarm.playChime()
+            if !alarm.isSirenOn { alarm.playChime() } // chime only when nothing is sounding
         }
         return ok
     }
 
-    /// Cap work is scheduled for the *remaining* duration (stored deadline
-    /// is authoritative, §4) and re-checks before acting. Resuming after a
-    /// wake/power event just re-calls this — the deadline is never reset.
+    /// The siren has NO time cap (owner requirement 2026-12-13): it sounds
+    /// until unlock, /silence, /disarm, or the battery floor. The stored
+    /// deadline remains journal metadata only. This 5 s tick is the safety
+    /// net: battery floor + a lock poll (the distributed unlock
+    /// notification is the primary path; this covers it missing).
     private func scheduleAlarmLimits(episodeID: String) {
         alarmWork?.cancel()
-        let gen = generation
-        let after = remainingContinuous() ?? .seconds(settings.alarmSeconds)
-        let work = DispatchWorkItem { [weak self] in
-            Task { @MainActor in
-                guard let self, self.episodeID == episodeID, self.state == .alarming,
-                      self.generation == gen else { return }
-                if let r = self.remainingContinuous(), r > .zero {
-                    EventLog.log(checkID: episodeID, event: "deadline_recheck", fields: [
-                        "remainingSeconds": Self.durationSecondsValue(r),
-                    ])
-                    self.scheduleAlarmLimits(episodeID: episodeID)
-                    return
-                }
-                EventLog.log(checkID: episodeID, event: "siren_limit_reached")
-                self.cleanup(episodeID: episodeID, reason: "alarm_limit", destination: .sleep)
-            }
-        }
-        alarmWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.durationSecondsValue(after), execute: work)
+        alarmWork = nil
+        if !dryRun, batteryTimer != nil, alarmTimerEpisodeID == episodeID { return } // already ticking for this episode (audit #2.7)
+        unlockPollStreak = 0
         batteryTimer?.invalidate()
         if !dryRun {
-            batteryTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            alarmTimerEpisodeID = episodeID
+            let gen = generation
+            let tick = Timer(timeInterval: 5, repeats: true) { [weak self] timer in
                 Task { @MainActor in
-                    guard let self, self.episodeID == episodeID, self.state == .alarming else { self?.batteryTimer?.invalidate(); return }
-                    if let pct = Self.batteryPercent(), pct < self.settings.batteryFloorPercent, !Self.isOnACPower() {
+                    guard let self, self.episodeID == episodeID, self.state == .alarming, self.generation == gen else { timer.invalidate(); return }
+                    // Degraded-siren retry (transient HAL failure at entry).
+                    if !self.alarm.isSirenOn { _ = self.startSirenChecked(episodeID: episodeID) }
+                    // Unlock poll: require lock==false on two consecutive
+                    // ticks AND outside the post-wake flap window.
+                    if self.currentLockState() == false {
+                        self.unlockPollStreak += 1
+                        if self.unlockPollStreak >= 2, Date().timeIntervalSince(self.lastWakeAt) > 5 {
+                            EventLog.log(checkID: episodeID, event: "alarm_cancelled_unlock_poll")
+                            self.cleanup(episodeID: episodeID, reason: "unlocked", destination: .idle)
+                            return
+                        }
+                    } else {
+                        self.unlockPollStreak = 0
+                    }
+                    if let pct = self.batteryPercentProvider?() ?? Self.batteryPercent(), pct < self.settings.batteryFloorPercent, !(self.acPowerProvider?() ?? Self.isOnACPower()) {
                         EventLog.log(checkID: episodeID, event: "siren_battery_floor", fields: ["percent": pct])
                         self.cleanup(episodeID: episodeID, reason: "battery_floor", destination: .sleep)
                     }
                 }
             }
+            tick.tolerance = 1
+            RunLoop.main.add(tick, forMode: .common)
+            batteryTimer = tick
         } else {
             batteryTimer = nil
         }
@@ -804,16 +1448,42 @@ final class Engine {
             let address = settings.phoneAddress
             let slots = settings.pageTimeoutSlots
             let detector = self.detector
+            let lanEnabled = settings.lanProbeEnabled
+            let usbEnabled = settings.usbProbeEnabled
+            let lanIPs = settings.lanKnownIPs.split(whereSeparator: { $0 == "," || $0 == " " || $0 == "\n" }).map(String.init)
+            let probe = self.presenceProbe
             var workRef: DispatchWorkItem?
             let work = DispatchWorkItem { [weak self] in
-                let outcome = detector.checkOnce(address: address, timeoutSlots: slots, allowAlreadyConnected: true)
+                var outcome = detector.checkWithRetries(address: address, retries: 1, timeoutSlots: slots, allowAlreadyConnected: true)
+                // The confirm re-check must use the SAME signal fusion as
+                // the main check, or an opt-in LAN/USB positive that saved
+                // the first check is ignored here and the siren sounds on
+                // a false alarm.
+                if outcome.result != .found, lanEnabled || usbEnabled {
+                    let signals = probe(lanEnabled, lanIPs, usbEnabled)
+                    let fused = PresenceSignals.fuse(bluetoothFound: false,
+                                                    bluetoothUnknown: outcome.result == .unknown,
+                                                    lanPresent: signals.lan,
+                                                    usbPresent: signals.usb)
+                    if fused != outcome.result {
+                        outcome = CheckOutcome(result: fused, rssi: outcome.rssi, attempts: outcome.attempts,
+                                               elapsed: outcome.elapsed,
+                                               detail: "\(outcome.detail) +corroborated(lan:\(signals.lan ? 1 : 0),usb:\(signals.usb ? 1 : 0))")
+                    }
+                }
                 Task { @MainActor in
                     guard let self, self.generation == gen, self.episodeID == episodeID, self.state == .warning,
                           let workRef, !workRef.isCancelled else { return }
                     self.confirmWork = nil
+                    self.confirmWatchdogWork?.cancel(); self.confirmWatchdogWork = nil
                     if outcome.result == .found {
                         EventLog.log(checkID: episodeID, event: "confirm_found", fields: ["detail": outcome.detail])
                         self.cleanup(episodeID: episodeID, reason: "confirm_found", destination: .sleep)
+                    } else if outcome.result == .unknown, !(self.settings.unknownSirens && self.settings.alarmMode == .siren) {
+                        // UNKNOWN is not confirmed absence (tri-state): with
+                        // unknownSirens off, never siren on an inconclusive page.
+                        EventLog.log(checkID: episodeID, event: "confirm_unknown_suppressed", fields: ["detail": outcome.detail])
+                        self.cleanup(episodeID: episodeID, reason: "confirm_unknown", destination: .sleep)
                     } else {
                         EventLog.log(checkID: episodeID, event: "confirm_not_found", fields: ["result": outcome.result.rawValue])
                         self.proceedToAlarmOrChimeEnd(episodeID: episodeID)
@@ -822,6 +1492,25 @@ final class Engine {
             }
             workRef = work
             confirmWork = work
+            // Confirm watchdog (audit S9#8/F2): a hung page must never strand
+            // WARNING forever. On timeout proceed (fail-noisy) or terminate
+            // per the unknownSirens policy.
+            confirmWatchdogWork?.cancel()
+            let confirmBudget = max(15.0, Double(settings.pageTimeoutSeconds) * 2 + 12.0)
+            let confirmWD = DispatchWorkItem { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.generation == gen, self.episodeID == episodeID, self.state == .warning else { return }
+                    EventLog.log(checkID: episodeID, event: "confirm_watchdog_timeout")
+                    self.confirmWork?.cancel(); self.confirmWork = nil
+                    if self.settings.unknownSirens, self.settings.alarmMode == .siren {
+                        self.proceedToAlarmOrChimeEnd(episodeID: episodeID)
+                    } else {
+                        self.cleanup(episodeID: episodeID, reason: "confirm_watchdog", destination: .sleep)
+                    }
+                }
+            }
+            confirmWatchdogWork = confirmWD
+            DispatchQueue.main.asyncAfter(deadline: .now() + confirmBudget, execute: confirmWD)
             DispatchQueue.global(qos: .userInitiated).async(execute: work)
             return
         }
@@ -830,6 +1519,9 @@ final class Engine {
 
     private func proceedToAlarmOrChimeEnd(episodeID: String) {
         guard state == .warning else { return }
+        // The confirm re-check did not find the phone: this is a confirmed
+        // incident, so the captured audio may be uploaded.
+        approveIncidentRecording(episodeID: episodeID)
         if settings.alarmMode == .chimeOnly || dryRun {
             // §9 step 4: chime-only week. Log what would have happened; do not siren.
             EventLog.log(checkID: episodeID, event: "alarm_suppressed_chime_only")
@@ -837,14 +1529,31 @@ final class Engine {
             cleanup(episodeID: episodeID, reason: "chime_only_end", destination: .sleep)
             return
         }
+        // Lock recheck at the alarming edge: BAT's own lockScreenNow
+        // (lid-close path) has had the whole warning window to take effect,
+        // so a lock confirmed by now disarms the lid-open fallback.
+        let lockedNow = currentLockState()
+        if lockedNow == true {
+            episodeLockConfirmed = true
+            if lockFallbackArmed {
+                lockFallbackArmed = false
+                EventLog.log(checkID: episodeID, event: "lock_fallback_disarmed", fields: ["context": "alarming_entry"])
+            }
+        } else if lockedNow == false, episodeLockConfirmed == true,
+                  Date().timeIntervalSince(lastWakeAt) > 6 {
+            // Owner unlocked during WARNING but the notification was missed.
+            EventLog.log(checkID: episodeID, event: "alarm_cancelled_unlock_at_entry")
+            cleanup(episodeID: episodeID, reason: "unlocked", destination: .idle)
+            return
+        }
         state = .alarming
         lastAlarmAt = Self.stamp()
-        setEpisodeDeadline(.seconds(settings.alarmSeconds))
+        setEpisodeDeadline(.seconds(settings.alarmSeconds)) // journal metadata; NOT enforced as a cap
         // §2 ordering: journal (fsync) BEFORE forcing audio, so a crash
         // between force-volume and journal-write is impossible.
         writeJournal(state: "ALARMING")
         if startSirenChecked(episodeID: episodeID) {
-            EventLog.log(checkID: episodeID, event: "siren_started", fields: ["seconds": settings.alarmSeconds])
+            EventLog.log(checkID: episodeID, event: "siren_started", fields: ["untilUnlockOrRemoteSilence": true])
         }
         scheduleAlarmLimits(episodeID: episodeID)
     }
@@ -875,8 +1584,19 @@ final class Engine {
         alarmWork?.cancel(); alarmWork = nil
         watchdogWork?.cancel(); watchdogWork = nil
         confirmWork?.cancel(); confirmWork = nil
+        confirmWatchdogWork?.cancel(); confirmWatchdogWork = nil
+        wakeRecheckWork?.cancel(); wakeRecheckWork = nil
         sleepVerifyWork?.cancel(); sleepVerifyWork = nil
         batteryTimer?.invalidate(); batteryTimer = nil
+        alarmTimerEpisodeID = nil
+
+        // Incident audio: an episode that ended WITHOUT the alarm path
+        // (found / unlock / confirm-found) is a false alarm — the captured
+        // audio is deleted, never uploaded. `proceedToAlarmOrChimeEnd`
+        // already approved the upload for real incidents.
+        if !pendingRecordingUploadApproved {
+            discardPendingRecording()
+        }
 
         // Audio: stop + restore regardless of degraded-siren state
         // (AlarmPlayer restores whenever audio was forced).
@@ -890,11 +1610,11 @@ final class Engine {
 
         if !dryRun {
             lid.releaseHold()
-            let causesSleep = lid.clamshellCausesSleep()
             EventLog.log(checkID: episodeID, event: "episode_hold_released", fields: [
-                "clamshellCausesSleep": causesSleep,
+                "clamshellCausesSleep": lid.clamshellCausesSleep(),
+                "sleepDisabled": lid.sleepDisabledNow() ?? NSNull(),
             ])
-            if !causesSleep {
+            if lid.isArmed {
                 EventLog.log(checkID: episodeID, event: "hold_not_released_after_cleanup")
             }
             refreshArmed()
@@ -922,6 +1642,20 @@ final class Engine {
         // any ending with the lid shut) must not re-trigger on spurious
         // wake; handleLidOpened/handleWake clear it once the lid is open.
         awaitingLidOpenAfterEpisode = (effective == .sleep) || lidClosedNow
+        // Retain the episode code briefly after cleanup so the owner can
+        // still silence/disarm shortly after the episode ended. The code
+        // value is never logged. The retention NEVER extends the code's
+        // own expiry: a code minted at T expires at T+10 min, so an
+        // episode that ran for an hour cannot resurrect it.
+        if let hash = currentRecordCodeHash, let expiry = currentRecordCodeExpiresAt {
+            lastRecordCodeHash = hash
+            lastRecordCode = currentRecordCode
+            lastRecordCodeExpiry = min(expiry, Date().addingTimeInterval(600))
+            EventLog.log(checkID: episodeID, event: "record_code_retained", fields: ["validSeconds": 600])
+        }
+        currentRecordCode = nil
+        currentRecordCodeHash = nil
+        currentRecordCodeExpiresAt = nil
         self.episodeID = nil
         lockFallbackArmed = false
         episodeLockConfirmed = nil
@@ -936,14 +1670,9 @@ final class Engine {
             EventLog.log(checkID: episodeID, event: "recovering_sleep", fields: ["reason": reason])
             if !dryRun, reason == "alarm_limit" || reason == "battery_floor" {
                 let gen = generation
-                let payload = Notifier.Payload(title: "BAT: siren ended", body: "BAT: siren ended (\(reason)), Mac sleeping now")
-                Notifier.send(settings: settings, payload: payload) { [weak self] ok, msg in
-                    Task { @MainActor in
-                        guard let self, self.generation == gen else { return }
-                        self.notifyStatus = ok ? "sent" : "failed: \(msg) (queued)"
-                        if !ok { Notifier.enqueue(payload) }
-                    }
-                }
+                let endedBody = reason == "battery_floor" ? UICopy.Notifications.sirenEndedBatteryLimit : UICopy.Notifications.sirenEndedGeneric
+                let payload = Notifier.Payload(title: UICopy.Notifications.sirenEndedTitle, body: endedBody, episodeID: episodeID)
+                sendOnChannels(payload, generation: gen)
             }
             if dryRun {
                 state = .idle
@@ -1027,12 +1756,17 @@ final class Engine {
         ])
         if lid.lidClosed(), !lid.hasExternalDisplay() {
             var reapplied = false
-            if !dryRun, lid.clamshellCausesSleep() {
-                _ = lid.applyHold() // selector-12 re-disable + read-back below
+            if !dryRun {
+                // Always re-apply: the wake may have cleared the hold even
+                // though AppleClamshellCausesSleep still reads "disabled"
+                // (bad oracle on macOS 27). applyHold is a registry-read
+                // no-op when the pmset bit is already verified ours.
+                _ = lid.applyHold()
                 reapplied = true
             }
             EventLog.log(checkID: episodeID, event: "episode_holds_reapplied", fields: [
-                "event": event, "clamshellCausesSleep": lid.clamshellCausesSleep(), "reapplied": reapplied,
+                "event": event, "sleepDisabled": lid.sleepDisabledNow() ?? NSNull(),
+                "clamshellCausesSleep": lid.clamshellCausesSleep(), "reapplied": reapplied,
             ])
         }
     }
@@ -1047,6 +1781,12 @@ final class Engine {
         episodeLockConfirmed = journal.lockConfirmed
         lockFallbackArmed = journal.lockFallbackArmed
         episodeSavedAudio = journal.savedAudio
+        // The journal stores only the code's HASH: a relaunch can still
+        // validate a candidate (hash comparison) but cannot recover the
+        // plaintext code, so it is never written to disk.
+        currentRecordCode = nil
+        currentRecordCodeHash = journal.recordCodeHash
+        currentRecordCodeExpiresAt = journal.recordCodeExpiresAt.map { Date(timeIntervalSince1970: $0) }
         episodeDeadlineWall = journal.deadlineWall
         episodeDurationSeconds = journal.durationSeconds
         episodeDeadlineContinuousSeconds = journal.deadlineContinuousSeconds
@@ -1104,6 +1844,8 @@ final class Engine {
             EventLog.log(checkID: id, event: "episode_recovered_checking_unknown")
             if !dryRun { alarm.playChime() }
             sendNotification(episodeID: id, kind: "unknown", enableSiren: false, generation: generation)
+            captureIncidentRecordingIfAvailable(episodeID: id)
+            approveIncidentRecording(episodeID: id)
             cleanup(episodeID: id, reason: "recovered_checking_unknown",
                     destination: lidClosedNow ? .sleep : .idle)
         case "WARNING":
@@ -1144,23 +1886,21 @@ final class Engine {
                 cleanup(episodeID: id, reason: "recovered_unlocked", destination: .idle)
                 return true
             }
-            if expired {
-                alarm.stopSiren()
-                noteSavedAudioUnavailable(journal)
-                EventLog.log(checkID: id, event: "episode_recovered_alarm_expired")
-                cleanup(episodeID: id, reason: "recovered_alarm_expired",
-                        destination: lidClosedNow ? .sleep : .idle)
-                return true
+            // No siren time cap (owner requirement): an expired journal
+            // deadline must NOT stop a recovered alarm — resume below.
+            if locked == true, journal.lockFallbackArmed {
+                // Fresh locked read beats the journaled fallback (audit S9#4).
+                lockFallbackArmed = false
+                episodeLockConfirmed = true
             }
-            if !lidClosedNow, locked == nil || journal.lockFallbackArmed {
+            if !lidClosedNow, locked == nil, journal.lockFallbackArmed {
                 alarm.stopSiren()
                 noteSavedAudioUnavailable(journal)
                 EventLog.log(checkID: id, event: "episode_recovered_lid_open_lock_unconfirmed")
                 cleanup(episodeID: id, reason: "recovered_lid_open_lock_unconfirmed", destination: .idle)
                 return true
             }
-            // Resume siren to the ORIGINAL wall deadline (§2): journal
-            // rewritten before forcing audio; cap work for remaining.
+            // Resume siren (no time cap): journal rewritten before forcing audio.
             acquireEpisodeAssertion(episodeID: id, state: "ALARMING")
             if lidClosedNow { reapplyEpisodeHolds(episodeID: id, event: "launch_reconcile") }
             state = .alarming
@@ -1183,7 +1923,12 @@ final class Engine {
     // MARK: - UI actions
 
     func snooze(minutes: Int) {
+        // Snoozing mid-episode ends the episode first (siren must stop).
+        if let id = episodeID, state == .warning || state == .alarming || state == .checking {
+            cleanup(episodeID: id, reason: "snoozed", destination: .idle)
+        }
         settings.snoozedUntil = Date().addingTimeInterval(Double(minutes * 60))
+        stopRecorder()
         if armed {
             if !dryRun { lid.releaseHold() }
             refreshArmed()
@@ -1194,7 +1939,29 @@ final class Engine {
 
     func panicNow() {
         settings.snoozedUntil = nil
-        guard state != .warning, state != .alarming else { changed(); return }
+        if state == .alarming { changed(); return }
+        if state == .warning, let id = episodeID {
+            // /siren during WARNING: escalate the EXISTING episode now
+            // (cancel warning/confirm work) instead of no-oping until the
+            // warning expires — an explicit owner command is never vetoed
+            // by a confirm page.
+            generation += 1
+            watchdogWork?.cancel(); warningWork?.cancel(); confirmWork?.cancel(); confirmWork = nil
+            confirmWatchdogWork?.cancel(); confirmWatchdogWork = nil
+            wakeRecheckWork?.cancel(); wakeRecheckWork = nil
+            if !dryRun, !lid.hasExternalDisplay() { _ = lid.applyHold() }
+            EventLog.log(checkID: id, event: "panic_escalated_from_warning")
+            state = .alarming
+            lastAlarmAt = Self.stamp()
+            setEpisodeDeadline(.seconds(settings.alarmSeconds))
+            writeJournal(state: "ALARMING")
+            alarm.setCustomSiren(path: settings.customSirenPath)
+            _ = startSirenChecked(episodeID: id)
+            approveIncidentRecording(episodeID: id)
+            scheduleAlarmLimits(episodeID: id)
+            changed()
+            return
+        }
         generation += 1
         watchdogWork?.cancel(); warningWork?.cancel(); confirmWork?.cancel(); confirmWork = nil
         // Panic is a manual episode: identity + assertion + journal so
@@ -1209,33 +1976,37 @@ final class Engine {
         lockFallbackArmed = locked != true
         lidClosedAtStart = lidClosedNow
         acquireEpisodeAssertion(episodeID: id, state: "ALARMING")
+        if !dryRun, !lid.hasExternalDisplay() { _ = lid.applyHold() } // panic episodes hold too (audit S9#2)
         EventLog.log(checkID: id, event: "panic_started")
         state = .alarming
         lastAlarmAt = Self.stamp()
         setEpisodeDeadline(.seconds(settings.alarmSeconds))
+        mintRecordCodeIfNeeded(episodeID: id, kind: "panic") // before the journal write so the code is stamped
         writeJournal(state: "ALARMING") // fsync before forcing audio (§2 ordering)
+        alarm.setCustomSiren(path: settings.customSirenPath)
         _ = startSirenChecked(episodeID: id)
         sendNotification(episodeID: id, kind: "panic", enableSiren: true, generation: generation)
+        captureIncidentRecordingIfAvailable(episodeID: id)
+        approveIncidentRecording(episodeID: id)
         scheduleAlarmLimits(episodeID: id)
         changed()
     }
 
     func sendTestNotification(completion: @escaping (Bool, String) -> Void) {
-        guard settings.notifyMethod != .none else {
+        guard settings.hasAnyNotifyMethod else {
             notifyStatus = "not configured"
             EventLog.log(event: "notify_test", fields: ["ok": false, "msg": "not configured"])
             completion(false, "not configured")
             return
         }
         let payload = Notifier.Payload(title: "BAT test", body: "BAT test notification. Time: \(Self.stamp()).")
-        Notifier.send(settings: settings, payload: payload) { [weak self] ok, msg in
-            Task { @MainActor in
-                guard let self else { completion(ok, msg); return }
-                if ok { self.settings.lastNotifyTestAt = Date() }
-                self.notifyStatus = ok ? "sent" : "failed: \(msg)"
-                EventLog.log(event: "notify_test", fields: ["ok": ok, "msg": msg])
-                completion(ok, msg)
-            }
+        // A test alert is never queued for retry — only real incidents retry.
+        sendOnChannels(payload, generation: generation, queueFailures: false) { [weak self] ok, msg in
+            guard let self else { completion(ok, msg); return }
+            if ok { self.settings.lastNotifyTestAt = Date() }
+            self.notifyStatus = ok ? "sent" : "failed: \(msg)"
+            EventLog.log(event: "notify_test", fields: ["ok": ok, "msg": msg])
+            completion(ok, msg)
         }
     }
 
@@ -1244,12 +2015,21 @@ final class Engine {
         settings.snoozedUntil = nil
         if !dryRun, !lid.hasExternalDisplay() { _ = lid.applyHold() }
         refreshArmed()
+        alarm.setCustomSiren(path: settings.customSirenPath)
+        startRecorderIfEnabled()
+        startTelegramPollingIfNeeded()
         changed()
     }
     func disarmNow() {
+        // Disarm during an episode ENDS it (cleanup stops the siren);
+        // polling stays up so /arm remains reachable.
+        if let id = episodeID, state == .warning || state == .alarming || state == .checking {
+            cleanup(episodeID: id, reason: "disarmed", destination: .idle)
+        }
         // Disarm doubles as a 60-min snooze so the 60 s reapply timer cannot
         // silently re-arm within the hour; armNow()/snooze() override it.
         settings.snoozedUntil = Date().addingTimeInterval(60 * 60)
+        stopRecorder()
         if !dryRun { lid.releaseHold() }
         refreshArmed()
         EventLog.log(event: "disarmed_snoozed", fields: ["minutes": 60])
@@ -1261,7 +2041,15 @@ final class Engine {
         let detector = self.detector
         DispatchQueue.global(qos: .userInitiated).async {
             let out = detector.checkOnce(address: address, timeoutSlots: slots, allowAlreadyConnected: false)
-            Task { @MainActor in completion(out) }
+            Task { @MainActor in
+                // Manual checks are real evidence: seed last-result fields
+                // so pill/phone line agree (audit onboarding #2).
+                self.lastResult = out.result.rawValue
+                self.lastRSSI = out.rssi.map { "\($0)" } ?? "—"
+                self.lastCheckAt = Self.stamp()
+                self.recentSummary = self.computeRecentSummary(including: out.result.rawValue)
+                completion(out)
+            }
         }
     }
     func enroll(address: String, completion: @escaping (Int, String) -> Void) {
@@ -1281,7 +2069,11 @@ final class Engine {
                 if !lockImmediate {
                     EventLog.log(event: "screenlock_not_immediate", fields: ["detail": "Require password: immediately is not set (enrollment)"])
                 }
-                if found >= 4 { self.settings.phoneAddress = address }
+                if found >= 4 {
+                    self.settings.phoneAddress = address
+                    self.lastResult = CheckResult.found.rawValue
+                    self.lastCheckAt = Self.stamp()
+                }
                 completion(found, found >= 4 ? "accepted (\(found)/5)" : "rejected (\(found)/5 — need ≥4; check pairing/range)")
             }
         }

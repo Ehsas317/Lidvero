@@ -5,12 +5,12 @@ import CoreGraphics
 
 /// Lid state + clamshell-sleep hold (spec §4).
 ///
-/// Primary mechanism: while the lid is open, application code calls
-/// `IOConnectCallScalarMethod(powerManagement, 12, disabled=1)` on
-/// IOPMrootDomain to disable *clamshell sleep only* (undocumented, no root).
-/// BAT then locks the screen and sleeps the Mac itself after a check.
-/// If selector 12 fails (Gate B), the fallback is `pmset disablesleep`
-/// via a sudoers rule — handled by the operator, surfaced here as NOT ARMED.
+/// Primary mechanism: `pmset -a disablesleep 1` (kernel sleep kill-switch,
+/// verified via the `SleepDisabled` registry property) behind a one-time
+/// sudoers rule — the Insomnia/AlwaysOn pattern (MIT). Selector 12
+/// (`IOConnectCallScalarMethod(powerManagement, 12, ...)`) is kept only as a
+/// no-root best effort: on macOS 27 it reports success while the Mac still
+/// sleeps, and `AppleClamshellCausesSleep` is not a reliable oracle for it.
 final class LidController {
     private let powerManagement: io_connect_t
     private let rootDomain: io_service_t
@@ -19,6 +19,9 @@ final class LidController {
     private(set) var holdActive = false
 
     var onLidClosed: (() -> Void)?
+    /// Fired when the 30 s reassert can no longer verify the pmset bit
+    /// (rule revoked / foreign clear): Engine must drop its armed belief.
+    var onHoldLost: (() -> Void)?
     var onLidOpened: (() -> Void)?
     var onExternalDisplayRemovedWhileClosed: (() -> Void)?
 
@@ -28,10 +31,12 @@ final class LidController {
     private var lidStateReadFailureLogged = false
     private var stopped = false
 
-    init() {
+    init(reconcileOwnedHold: Bool = true) {
         powerManagement = IOPMFindPowerManagement(kIOMainPortDefault)
         rootDomain = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
-        reconcileOwnedPmsetHold() // clear a stranded pmset bit from a dead instance, if any
+        // Read-only/transient instances (status, selftest engines) pass
+        // false: construction must never clear a live instance's hold.
+        if reconcileOwnedHold { reconcileOwnedPmsetHold() }
     }
 
     deinit {
@@ -44,17 +49,24 @@ final class LidController {
 
     // MARK: Registry properties
 
-    func lidClosed() -> Bool {
+    /// Tri-state lid read: nil = property unreadable (unknown, never
+    /// silently "open"). Debounce delivery uses this so an unreadable
+    /// registry can never fabricate a lid-open event.
+    func lidClosedIfKnown() -> Bool? {
         guard let prop = IORegistryEntryCreateCFProperty(rootDomain, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0) else {
-            // Documented: unreadable lid state is treated as open (false).
             if !lidStateReadFailureLogged {
                 lidStateReadFailureLogged = true
                 EventLog.log(event: "lid_state_read_failed", fields: ["property": "AppleClamshellState"])
             }
-            return false
+            return nil
         }
+        lidStateReadFailureLogged = false
         return (prop.takeRetainedValue() as? Bool) == true
     }
+
+    /// Documented: unreadable lid state is treated as open (false) for
+    /// steady-state queries; event delivery uses `lidClosedIfKnown()`.
+    func lidClosed() -> Bool { lidClosedIfKnown() ?? false }
 
     /// True when clamshell close currently causes sleep (normal state).
     func clamshellCausesSleep() -> Bool {
@@ -62,9 +74,11 @@ final class LidController {
         return (prop.takeRetainedValue() as? Bool) ?? true
     }
 
-    // MARK: Sleep hold — selector 12 primary, pmset disablesleep fallback (Insomnia pattern, MIT)
+    // MARK: Sleep hold — pmset disablesleep primary (Insomnia pattern, MIT), selector 12 best-effort fallback
 
     private var pmsetHold = false
+    private var selectorHold = false
+    private var didApplyHold = false
     private var pmsetJournalURL: URL {
         URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Logs/BAT/sleepdisabled-owned.json")
     }
@@ -74,10 +88,30 @@ final class LidController {
         return IOConnectCallScalarMethod(powerManagement, 12, &value, 1, nil, nil)
     }
 
+    /// Registry read-back of the pmset bit (AlwaysOn pattern): true/false,
+    /// nil when unreadable. This — never `AppleClamshellCausesSleep` — is
+    /// the oracle for whether sleep is actually disabled.
+    func sleepDisabledNow() -> Bool? {
+        guard let value = IORegistryEntryCreateCFProperty(rootDomain, "SleepDisabled" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() else { return nil }
+        return (value as? Bool) ?? ((value as? NSNumber)?.boolValue)
+    }
+
     private func pmsetSleepDisabled() -> Bool? {
-        for line in Shell.output("/usr/bin/pmset", ["-g"]).split(separator: "\n") {
-            let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
-            if parts.first == "SleepDisabled" { return parts.count > 1 ? parts[1] == "1" : nil }
+        if let value = sleepDisabledNow() { return value }
+        return Self.parseSleepDisabled(Shell.output("/usr/bin/pmset", ["-g"]))
+    }
+
+    /// First `SleepDisabled` line of `pmset -g` output: true for 1, false
+    /// for 0, nil when absent/unreadable (Insomnia SleepGuard parser).
+    static func parseSleepDisabled(_ output: String) -> Bool? {
+        for rawLine in output.split(whereSeparator: \.isNewline) {
+            let parts = rawLine.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            guard parts.first == "SleepDisabled" else { continue }
+            switch parts.count > 1 ? String(parts[1]) : "" {
+            case "1": return true
+            case "0": return false
+            default: return nil
+            }
         }
         return nil
     }
@@ -86,91 +120,297 @@ final class LidController {
         Shell.run("/usr/bin/sudo", ["-n", "/usr/bin/pmset", "-a", "disablesleep", disabled ? "1" : "0"]) == 0
     }
 
-    private func writePmsetJournal() {
+    @discardableResult
+    private func writePmsetJournal() -> Bool {
         let url = pmsetJournalURL
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? Data("{\"sleepDisabledByUs\":true}".utf8).write(to: url, options: .atomic)
+        let dir = url.deletingLastPathComponent()
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        } catch {
+            EventLog.log(event: "pmset_journal_write_failed", fields: ["reason": "mkdir_failed"])
+            return false
+        }
+        let body = "{\"sleepDisabledByUs\":true,\"pid\":\(getpid())}"
+        do {
+            try Data(body.utf8).write(to: url, options: .atomic)
+            return true
+        } catch {
+            EventLog.log(event: "pmset_journal_write_failed", fields: ["reason": "write_failed"])
+            return false
+        }
     }
 
-    private func clearPmsetJournal() { try? FileManager.default.removeItem(at: pmsetJournalURL) }
+    @discardableResult
+    private func clearPmsetJournal() -> Bool {
+        do {
+            try FileManager.default.removeItem(at: pmsetJournalURL)
+            return true
+        } catch CocoaError.fileNoSuchFile {
+            return true
+        } catch {
+            EventLog.log(event: "pmset_journal_clear_failed")
+            return false
+        }
+    }
+
     private func pmsetJournalExists() -> Bool { FileManager.default.fileExists(atPath: pmsetJournalURL.path) }
 
-    /// Clear a pmset bit a dead previous instance owned (journal written before set).
+    private func pmsetJournalPID() -> Int32? {
+        guard let data = try? Data(contentsOf: pmsetJournalURL),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let pid = obj["pid"] as? NSNumber else { return nil }
+        return pid.int32Value
+    }
+
+    /// Clear a pmset bit a dead previous instance owned (journal written
+    /// before set). A journal whose PID is still alive belongs to a live
+    /// instance (e.g. the running app when a transient controller is
+    /// constructed) and is never cleared here.
     func reconcileOwnedPmsetHold() {
         guard pmsetJournalExists() else { return }
-        if pmsetSetDisabled(false), pmsetSleepDisabled() != true {
-            clearPmsetJournal()
+        if let pid = pmsetJournalPID(), pid != getpid() {
+            let ownerAlive = kill(pid, 0) == 0 || errno == EPERM
+            if ownerAlive {
+                EventLog.log(event: "pmset_hold_reconcile_skipped_live", fields: ["pid": pid])
+                return
+            }
+        }
+        if pmsetSetDisabled(false), pmsetSleepDisabled() == false {
+            _ = clearPmsetJournal()
             pmsetHold = false
             EventLog.log(event: "pmset_hold_reconciled_clear")
         } else {
-            EventLog.log(event: "pmset_hold_reconcile_failed", fields: ["reason": "bit may still be set; check pmset -g"])
+            EventLog.log(event: "pmset_hold_reconcile_failed", fields: ["reason": "bit may still be set or unreadable; check pmset -g"])
         }
     }
 
-    /// Disable clamshell sleep. Selector 12 verified first (clamshell-only,
-    /// no root, idle sleep intact). Only if that fails: Insomnia-style
-    /// `sudo -n pmset -a disablesleep 1` (needs installer sudoers rule),
-    /// journal-before-set + read-back verified. Note pmset blocks ALL
-    /// sleep while held, hence fallback-only.
+    /// One-time sudoers rule presence (installed by `installPmsetRule()` /
+    /// `bat install-hold`). Presence of the visudo-checked file is the
+    /// signal; runtime code never prompts (`sudo -n` only).
+    func pmsetRuleInstalled() -> Bool {
+        FileManager.default.fileExists(atPath: "/etc/sudoers.d/bat")
+    }
+
+    /// Install /etc/sudoers.d/bat behind ONE admin prompt (AlwaysOn pattern,
+    /// MIT): exactly two passwordless commands for this user —
+    /// `pmset -a disablesleep 1|0` — visudo-checked, mode 0440 root:wheel.
+    /// Trade-off (documented by Insomnia/AlwaysOn): any process running as
+    /// this user may run those two commands. Verified by toggling the bit.
     @discardableResult
-    func applyHold() -> Bool {
-        if setLidSleep(disabled: true) == KERN_SUCCESS {
-            holdActive = true
-            if !clamshellCausesSleep() { return true }
+    func installPmsetRule() -> Bool {
+        // Snapshot the prior bit: verification must restore the PREVIOUS
+        // state, never unconditionally clear to 0 (could drop a live hold).
+        let priorHeld = pmsetSleepDisabled() == true
+        func verifySudo() -> Bool {
+            if !priorHeld { _ = writePmsetJournal() }
+            defer { if !priorHeld { _ = clearPmsetJournal() } }
+            guard pmsetSetDisabled(true) else { return false }
+            for _ in 0..<8 where pmsetSleepDisabled() != true { Thread.sleep(forTimeInterval: 0.25) }
+            guard pmsetSleepDisabled() == true else { return false }
+            if priorHeld { return true }
+            let cleared = pmsetSetDisabled(false) && pmsetSleepDisabled() == false
+            if !cleared {
+                EventLog.log(event: "pmset_rule_restore_failed", fields: ["reason": "SleepDisabled may still be 1; clear with: sudo pmset -a disablesleep 0"])
+            }
+            return cleared
         }
-        writePmsetJournal()
-        let setOK = pmsetSetDisabled(true)
-        let read = pmsetSleepDisabled()
-        if setOK, read == true {
-            pmsetHold = true
-            holdActive = true
-            EventLog.log(event: "pmset_hold_applied", fields: ["reason": "selector12 unverified"])
+        if pmsetRuleInstalled(), verifySudo() {
+            EventLog.log(event: "pmset_rule_installed", fields: ["reason": "already present, verified"])
             return true
         }
-        if !setOK || read == true { clearPmsetJournal() } // foreign bit or not set; setOK+unreadable keeps journal for reconcile
+        let user = NSUserName()
+        guard user.range(of: "^[A-Za-z0-9_.-]+$", options: .regularExpression) != nil else {
+            EventLog.log(event: "pmset_rule_install_failed", fields: ["reason": "invalid username"])
+            return false
+        }
+        let rule = "\(user) ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 1, /usr/bin/pmset -a disablesleep 0"
+        let shell = "t=$(/usr/bin/mktemp) && /usr/bin/printf '%s\\n' '\(rule)' > $t && /usr/sbin/visudo -cf $t >/dev/null && /usr/bin/install -m 0440 -o root -g wheel $t /etc/sudoers.d/bat; s=$?; /bin/rm -f $t; exit $s"
+        let prompt = "BAT needs your password once to prevent sleep with the lid closed. It installs a rule allowing only two exact pmset commands."
+        let escaped = shell.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let source = "do shell script \"\(escaped)\" with prompt \"\(prompt)\" with administrator privileges"
+        guard Shell.run("/usr/bin/osascript", ["-e", source]) == 0, pmsetRuleInstalled() else {
+            EventLog.log(event: "pmset_rule_install_failed", fields: ["reason": "admin_install_failed"])
+            return false
+        }
+        guard verifySudo() else {
+            EventLog.log(event: "pmset_rule_install_failed", fields: ["reason": "rule_installed_but_unverified"])
+            return false
+        }
+        EventLog.log(event: "pmset_rule_installed")
+        return true
+    }
+
+    private var holdTimer: Timer?
+    private var holdTimerGeneration = 0
+    /// Bumped by releaseHold; applyHold commits revalidate against it so a
+    /// release landing mid-apply can never be resurrected (audit F3).
+    private var holdGeneration = 0
+
+    private func startHoldTimer() {
+        guard holdTimer == nil else { return }
+        holdTimerGeneration += 1
+        let gen = holdTimerGeneration
+        // Main-runloop scheduling (a timer on a runloop-less thread never
+        // fires); generation guards the async hop + in-flight ticks.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.holdTimerGeneration == gen, self.holdTimer == nil else { return }
+            self.holdTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+                guard let self, self.holdTimerGeneration == gen else { return }
+                guard self.pmsetHold, self.holdActive else { self.stopHoldTimer(); return }
+                guard self.pmsetSleepDisabled() != true else { return }
+                EventLog.log(event: "pmset_hold_reasserting", fields: ["reason": "SleepDisabled read not-1 while held"])
+                guard self.pmsetHold, self.holdActive, self.holdTimerGeneration == gen else { return }
+                if self.pmsetSetDisabled(true), self.pmsetSleepDisabled() == true {
+                    _ = self.writePmsetJournal() // refresh ownership journal
+                    EventLog.log(event: "pmset_hold_reasserted")
+                } else {
+                    // Verified bit is gone and cannot be restored: drop the
+                    // belief (isArmed re-reads the bit) and tell Engine, or
+                    // "armed" lies forever (audit S9#1/F1).
+                    self.pmsetHold = false
+                    EventLog.log(event: "pmset_hold_reassert_failed", fields: ["reason": "check sudoers rule: bat install-hold"])
+                    self.onHoldLost?()
+                }
+            }
+        }
+    }
+
+    private func stopHoldTimer() {
+        holdTimerGeneration += 1
+        holdTimer?.invalidate()
+        holdTimer = nil
+    }
+
+    /// Disable sleep. Primary: journal-first `sudo -n pmset -a disablesleep 1`
+    /// verified by reading `SleepDisabled` back (≤2 s poll; a foreign tool can
+    /// flip it back — Insomnia waits 5 s, BAT re-asserts every 30 s instead
+    /// of blocking the lid path). Fallback: selector 12, unverified.
+    @discardableResult
+    func applyHold() -> Bool {
+        let holdGen = holdGeneration
+        let preRead = pmsetSleepDisabled()
+        let journalOwned = pmsetJournalExists()
+        if journalOwned, preRead == true {
+            guard holdGen == holdGeneration else { return pmsetHold || selectorHold }
+            pmsetHold = true
+            holdActive = true
+            didApplyHold = true
+            if setLidSleep(disabled: true) == KERN_SUCCESS { selectorHold = true }
+            EventLog.log(event: "pmset_hold_claimed_existing")
+            startHoldTimer()
+            return true
+        }
+        // Foreign bit held by someone else and not journaled as ours:
+        // never claim or clear it — selector-12 best effort only.
+        let foreignHeld = preRead == true && !journalOwned
+        var journalOK = false
+        if !foreignHeld {
+            journalOK = writePmsetJournal()
+        }
+        if journalOK, pmsetSetDisabled(true) {
+            for _ in 0..<8 where pmsetSleepDisabled() != true { Thread.sleep(forTimeInterval: 0.25) }
+            if pmsetSleepDisabled() == true {
+                guard holdGen == holdGeneration else { return pmsetHold || selectorHold }
+                pmsetHold = true
+                holdActive = true
+                didApplyHold = true
+                if setLidSleep(disabled: true) == KERN_SUCCESS { selectorHold = true }
+                EventLog.log(event: "pmset_hold_applied", fields: ["reason": "SleepDisabled 1 verified"])
+                startHoldTimer()
+                return true
+            }
+            EventLog.log(event: "pmset_hold_unverified", fields: ["reason": "SleepDisabled did not read 1 within 2s"])
+        }
+        if setLidSleep(disabled: true) == KERN_SUCCESS {
+            guard holdGen == holdGeneration else { return pmsetHold || selectorHold }
+            selectorHold = true
+            holdActive = true
+            didApplyHold = true
+            EventLog.log(event: "hold_applied_selector12_unverified", fields: ["reason": foreignHeld ? "foreign SleepDisabled bit held; not claimed" : "pmset path unavailable (rule missing?); selector 12 has no reliable read-back on macOS 27"])
+            return true
+        }
+        if journalOK { _ = clearPmsetJournal() }
         return false
     }
 
     func releaseHold() {
-        if pmsetHold || pmsetJournalExists() {
-            if pmsetSetDisabled(false), pmsetSleepDisabled() != true {
-                clearPmsetJournal()
-                pmsetHold = false
-                holdActive = false
-                _ = setLidSleep(disabled: false)
-                return
+        holdGeneration += 1 // invalidate any in-flight applyHold commits (audit F3)
+        // Never-applied instances (status/selftest/transient controllers)
+        // must be side-effect-free: construction/deinit released nothing.
+        guard didApplyHold || pmsetHold || selectorHold else { return }
+        if lidClosed() {
+            EventLog.log(event: "release_hold_while_lid_closed")
+        }
+        // Each mechanism is released independently: a pmset-clear failure
+        // must never skip the selector-12 release (audit C1 trap).
+        if pmsetHold {
+            stopHoldTimer() // before the attempt: the tick must never resurrect a release (audit F2)
+            var cleared = false
+            if pmsetSetDisabled(false) {
+                // Poll-for-false with the same budget as apply (propagation lag).
+                for _ in 0..<8 where pmsetSleepDisabled() != false { Thread.sleep(forTimeInterval: 0.25) }
+                cleared = pmsetSleepDisabled() == false
             }
-            EventLog.log(event: "release_hold_failed", fields: ["reason": "pmset_clear_failed"])
-            return // keep holdActive == true so a retry / launch reconcile can clear it
+            if cleared {
+                _ = clearPmsetJournal()
+                pmsetHold = false
+                EventLog.log(event: "pmset_hold_released")
+            } else {
+                EventLog.log(event: "release_hold_failed", fields: ["reason": pmsetSleepDisabled() == nil ? "pmset_clear_unverified" : "pmset_clear_failed"])
+            }
         }
-        let code = setLidSleep(disabled: false)
-        guard code == KERN_SUCCESS else {
-            EventLog.log(event: "release_hold_failed", fields: ["code": code])
-            return // keep holdActive == true so a retry can succeed
+        if selectorHold {
+            if setLidSleep(disabled: false) == KERN_SUCCESS {
+                selectorHold = false
+            } else {
+                EventLog.log(event: "release_hold_failed", fields: ["reason": "selector12_release_failed"])
+            }
         }
-        guard clamshellCausesSleep() else {
-            EventLog.log(event: "release_hold_failed", fields: ["code": code, "reason": "clamshell_still_disabled"])
-            return // keep holdActive == true
+        holdActive = pmsetHold || selectorHold
+        if !holdActive {
+            didApplyHold = false
+            stopHoldTimer()
         }
-        holdActive = false
     }
 
-    /// ARMED when a verified hold is active (pmset read-back at apply, or clamshell no longer sleeps).
-    var isArmed: Bool { pmsetHold || (holdActive && !clamshellCausesSleep()) }
+    /// ARMED only on a VERIFIED pmset hold: belief AND kernel bit agree
+    /// (re-read every query — never a cached belief, audit F1/S9#1).
+    /// Selector-12-only holds are unverified on macOS 27 and never claim
+    /// armed; the UI surfaces them via the hold-applied log only.
+    var isArmed: Bool { pmsetHold && pmsetSleepDisabled() == true }
+
+    /// Selector-12 hold active without pmset verification (UI caption).
+    var holdUnverified: Bool { selectorHold && !pmsetHold }
 
     // MARK: External display (docked desk use must not false-alarm, spec §4/§5)
+
+    private var externalRemovalDelivered = false
 
     func hasExternalDisplay() -> Bool {
         var count: UInt32 = 0
         guard CGGetActiveDisplayList(0, nil, &count) == CGError.success, count > 0 else { return false }
         var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
         guard CGGetActiveDisplayList(count, &ids, &count) == CGError.success else { return false }
-        return ids.prefix(Int(count)).contains { CGDisplayIsBuiltin($0) == 0 }
+        let external = ids.prefix(Int(count)).contains { CGDisplayIsBuiltin($0) == 0 }
+        if external { externalRemovalDelivered = false }
+        return external
+    }
+
+    /// Display-removal delivery with recheck + latch (audit F4/F5).
+    func deliverExternalDisplayRemoved() {
+        guard !stopped, lidClosedIfKnown() == true, !hasExternalDisplay(), !externalRemovalDelivered else { return }
+        externalRemovalDelivered = true
+        onExternalDisplayRemovedWhileClosed?()
     }
 
     // MARK: Observation
 
+    private var observing = false
+    private var lastDeliveredClosed: Bool?
+
     func startObserving() {
+        guard !observing else { return }
+        observing = true
         stopped = false
         // Interest notification on IOPMrootDomain: clamshell messages arrive
         // as kIOGeneralInterest with messageType kIOPMMessageClamshellStateChange.
@@ -198,8 +438,11 @@ final class LidController {
         }
         // Poll only as fallback when interest notification is unavailable.
         if !notifyOK {
-            pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-                self?.handleClamshellEvent()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.stopped, self.pollTimer == nil else { return }
+                self.pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                    self?.handleClamshellEvent()
+                }
             }
         }
         // External display removed while closed -> surface as a lid close (spec §4).
@@ -207,28 +450,45 @@ final class LidController {
         displayCallback = batDisplayReconfiguration
         CGDisplayRegisterReconfigurationCallback(batDisplayReconfiguration,
                                                    Unmanaged.passUnretained(self).toOpaque())
-        lastClosed = lidClosed()
+        lastClosed = lidClosedIfKnown()
+        lastDeliveredClosed = lastClosed
+        if pmsetHold { startHoldTimer() } // restart watchdog after stop/start (audit F2)
     }
 
     private var debounceWork: DispatchWorkItem?
     private func handleClamshellEvent() {
-        let closed = lidClosed()
+        guard !stopped, let closed = lidClosedIfKnown() else { return }
         guard closed != lastClosed else { return }
         lastClosed = closed
         debounceWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             MainActor.assumeIsolated {
-                if closed { self.onLidClosed?() } else { self.onLidOpened?() }
+                // Re-read at fire time (Insomnia settle): a flap inside the
+                // debounce window must not deliver the stale captured value.
+                // Unknown reads deliver nothing; delivered-state tracking
+                // prevents duplicate open/close events after a flap.
+                guard let nowClosed = self.lidClosedIfKnown() else {
+                    self.lastClosed = nil // un-latch: retry shortly, never lose the transition (audit F1)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.handleClamshellEvent() }
+                    return
+                }
+                self.lastClosed = nowClosed
+                guard nowClosed != self.lastDeliveredClosed else { return }
+                self.lastDeliveredClosed = nowClosed
+                if nowClosed { self.onLidClosed?() } else { self.onLidOpened?() }
             }
         }
         debounceWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+        // 2 s debounce (Insomnia LidObserver value; was 0.3 s — too twitchy
+        // across wake/display transitions, which fed spurious lid-opens).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: work)
     }
 
     func stopObserving() {
         guard !stopped else { return } // idempotent: deinit may follow an explicit stop
         stopped = true
+        observing = false
         pollTimer?.invalidate()
         pollTimer = nil
         debounceWork?.cancel()
@@ -247,6 +507,7 @@ final class LidController {
             CGDisplayRemoveReconfigurationCallback(cb, Unmanaged.passUnretained(self).toOpaque())
             displayCallback = nil
         }
+        stopHoldTimer()
         releaseHold()
     }
 
@@ -305,11 +566,15 @@ final class LidController {
 
     // MARK: Screen lock / sleep actions
 
-    /// Tri-state: true locked, false unlocked, nil unknown (API unavailable
-    /// in this session). Callers must treat nil as unconfirmed, never locked.
+    /// Tri-state: true locked, false unlocked, nil unknown (no session
+    /// dictionary). Probe-verified on macOS 27.2.1 with a bundled ad-hoc
+    /// app: `CGSSessionScreenIsLocked` is present (=1) only while locked
+    /// and ABSENT while unlocked — absent-key therefore means unlocked,
+    /// NOT unknown. (Treating absent as unknown armed the lid-open-cancel
+    /// fallback on every episode; production 2026-12-12.)
     func isScreenLocked() -> Bool? {
         guard let dict = CGSessionCopyCurrentDictionary() as NSDictionary? else { return nil }
-        guard let value = dict["CGSSessionScreenIsLocked"] as? NSNumber else { return nil }
+        guard let value = dict["CGSSessionScreenIsLocked"] as? NSNumber else { return false }
         return value.boolValue
     }
 
@@ -324,6 +589,6 @@ final class LidController {
 private func batDisplayReconfiguration(_: CGDirectDisplayID, _: CGDisplayChangeSummaryFlags, userInfo: UnsafeMutableRawPointer?) {
     guard let userInfo else { return }
     let controller = Unmanaged<LidController>.fromOpaque(userInfo).takeUnretainedValue()
-    guard controller.lidClosed(), !controller.hasExternalDisplay() else { return }
-    DispatchQueue.main.async { controller.onExternalDisplayRemovedWhileClosed?() }
+    guard controller.lidClosedIfKnown() == true, !controller.hasExternalDisplay() else { return }
+    DispatchQueue.main.async { [weak controller] in controller?.deliverExternalDisplayRemoved() }
 }

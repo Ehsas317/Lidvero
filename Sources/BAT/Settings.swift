@@ -8,6 +8,7 @@ enum AlarmMode: String, CaseIterable {
     case siren = "Siren enabled"
 }
 
+// rawValues are persisted (notifyMethod + notifyMethods + queued payloads) — never rename, and never add a comma.
 enum NotifyMethod: String, CaseIterable {
     case none = "None"
     case ntfy = "ntfy web push"
@@ -19,29 +20,48 @@ struct BATSettings {
     /// Explicit app suite (was .standard). All settings + the notify queue live here.
     // Test/chaos isolation override (unset in production): BAT_DEFAULTS_SUITE
     // redirects the suite; $HOME does NOT (cfprefsd ignores it).
+    // forcedSuiteName (selftest only) outranks even the DEBUG env override, so
+    // `BAT selftest` can never write the owner's real suite in any build.
+    static var forcedSuiteName: String?
     static var suiteName: String {
-#if DEBUG
-        ProcessInfo.processInfo.environment["BAT_DEFAULTS_SUITE"] ?? "com.bat.app"
-#else
-        "com.bat.app" // env overrides are DEBUG-only: release must never silently redirect state
-#endif
+        var raw: String?
+        if let forcedSuiteName { raw = forcedSuiteName }
+        else {
+            #if DEBUG
+            raw = ProcessInfo.processInfo.environment["BAT_DEFAULTS_SUITE"]
+            #endif
+        }
+        // Empty/whitespace names black-hole into an orphan domain: default.
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? "com.bat.app" : trimmed // env overrides DEBUG-only (release never redirects)
     }
-    static var store: UserDefaults {
+    /// Resolved once: per-access suite creation + fallback logging on the
+    /// poll path was wasteful and noisy (audit F8).
+    private static let resolvedStore: UserDefaults = {
         _ = migrateOnce
-        return UserDefaults(suiteName: suiteName) ?? .standard
-    }
+        if let suite = UserDefaults(suiteName: suiteName) { return suite }
+        EventLog.log(event: "defaults_suite_fallback_standard", fields: ["suite": suiteName])
+        return .standard
+    }()
+    static var store: UserDefaults { resolvedStore }
     // One-time copy-if-absent migration from the legacy Sentinel suite (literal must stay).
     // Copy-not-delete: the legacy suite is left intact.
     private static let migrateOnce: Void = migrateIfNeeded()
     private static func migrateIfNeeded() {
+        if forcedSuiteName != nil { return } // selftest suite: start clean, never migrate real legacy data in
 #if DEBUG
         if ProcessInfo.processInfo.environment["BAT_DEFAULTS_SUITE"] != nil { return } // isolated test suite: never migrate real legacy data in
 #endif
         let newDefaults = UserDefaults(suiteName: suiteName) ?? .standard
-        guard !newDefaults.bool(forKey: "__batMigratedStage2") else { return }
+        // Copy-if-absent is idempotent, so re-running after the stage-2 flag
+        // also picks up keys stage 2 omitted (audit L5) on existing installs.
         if let legacy = UserDefaults(suiteName: "com.sentinel.app") {
-            for key in ["phoneAddress", "retries", "pageTimeout", "warningSeconds", "alarmSeconds", "batteryFloor", "alarmMode", "unknownSirens", "checkOnLidOpen", "notifyMethod", "ntfyServer", "smtpUser", "smtpTo", "smtpHost", "smtpPort", "telegramChatID", "recordingEnabled", "recordingMinutes", "customSirenPath", "pendingNotify"] {
-                if newDefaults.object(forKey: key) == nil, let value = legacy.object(forKey: key) {
+            let alreadyMigrated = newDefaults.bool(forKey: "__batMigratedStage2")
+            for key in ["phoneAddress", "retries", "pageTimeout", "warningSeconds", "alarmSeconds", "batteryFloor", "alarmMode", "unknownSirens", "checkOnLidOpen", "notifyMethod", "notifyMethods", "ntfyServer", "smtpUser", "smtpTo", "smtpHost", "smtpPort", "telegramChatID", "recordingEnabled", "recordingMinutes", "customSirenPath", "pendingNotify", "lanProbeEnabled", "lanKnownIPs", "usbProbeEnabled", "snoozedUntil", "lastNotifyTestAt", "idleGuardMinutes", "confirmBeforeSiren", "checkOnPowerDisconnect"] {
+                // Volatile keys must not resurrect after intentional clearing (audit F6).
+                if alreadyMigrated, ["snoozedUntil", "lastNotifyTestAt", "pendingNotify"].contains(key) { continue }
+                if newDefaults.object(forKey: key) == nil, let value = legacy.object(forKey: key),
+                   value is String || value is NSNumber || value is Data || value is [Any] || value is [String: Any] {
                     newDefaults.set(value, forKey: key)
                 }
             }
@@ -52,17 +72,87 @@ struct BATSettings {
     private var d: UserDefaults { Self.store }
 
     var phoneAddress: String { get { d.string(forKey: "phoneAddress") ?? "" } set { d.set(newValue, forKey: "phoneAddress") } }
-    var retries: Int { get { guard d.object(forKey: "retries") != nil else { return 3 }; return min(5, max(1, d.integer(forKey: "retries"))) } set { d.set(min(5, max(1, newValue)), forKey: "retries") } }
-    var pageTimeoutSeconds: Int { get { guard d.object(forKey: "pageTimeout") != nil else { return 5 }; return min(10, max(1, d.integer(forKey: "pageTimeout"))) } set { d.set(min(10, max(1, newValue)), forKey: "pageTimeout") } }
-    var warningSeconds: Int { get { guard d.object(forKey: "warningSeconds") != nil else { return 10 }; return min(300, max(0, d.integer(forKey: "warningSeconds"))) } set { d.set(min(300, max(0, newValue)), forKey: "warningSeconds") } }
-    var alarmSeconds: Int { get { guard d.object(forKey: "alarmSeconds") != nil else { return 180 }; return min(3600, max(0, d.integer(forKey: "alarmSeconds"))) } set { d.set(min(3600, max(0, newValue)), forKey: "alarmSeconds") } }
-    var batteryFloorPercent: Int { get { guard d.object(forKey: "batteryFloor") != nil else { return 10 }; return min(100, max(0, d.integer(forKey: "batteryFloor"))) } set { d.set(min(100, max(0, newValue)), forKey: "batteryFloor") } }
+    /// Typed numeric read (audit fuzz #1): only genuine finite NSNumbers
+    /// count; junk/array/bool/NaN yields the absent-default and is cleared,
+    /// never coerced to a range bound.
+    private func typedInt(_ key: String, default value: Int, range: ClosedRange<Int>) -> Int {
+        guard let obj = d.object(forKey: key) else { return value }
+        guard let num = obj as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID(), num.doubleValue.isFinite else {
+            d.removeObject(forKey: key); return value
+        }
+        return min(range.upperBound, max(range.lowerBound, Int(num.int64Value)))
+    }
+
+    /// Typed bool read (audit fuzz #2): only CFBoolean counts.
+    private func typedBool(_ key: String, default value: Bool) -> Bool {
+        guard let obj = d.object(forKey: key) else { return value }
+        if let num = obj as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() { return num.boolValue }
+        d.removeObject(forKey: key); return value
+    }
+
+    var retries: Int { get { typedInt("retries", default: 3, range: 1...5) } set { d.set(min(5, max(1, newValue)), forKey: "retries") } }
+    var pageTimeoutSeconds: Int { get { typedInt("pageTimeout", default: 5, range: 1...10) } set { d.set(min(10, max(1, newValue)), forKey: "pageTimeout") } }
+    var warningSeconds: Int { get { typedInt("warningSeconds", default: 10, range: 0...300) } set { d.set(min(300, max(0, newValue)), forKey: "warningSeconds") } }
+    var alarmSeconds: Int { get { typedInt("alarmSeconds", default: 180, range: 0...3600) } set { d.set(min(3600, max(0, newValue)), forKey: "alarmSeconds") } }
+    var batteryFloorPercent: Int { get { typedInt("batteryFloor", default: 10, range: 0...100) } set { d.set(min(100, max(0, newValue)), forKey: "batteryFloor") } }
 
     var alarmModeRaw: String { get { d.string(forKey: "alarmMode") ?? AlarmMode.chimeOnly.rawValue } set { d.set(newValue, forKey: "alarmMode") } }
-    var unknownSirens: Bool { get { d.bool(forKey: "unknownSirens") } set { d.set(newValue, forKey: "unknownSirens") } }
-    var checkOnLidOpen: Bool { get { d.bool(forKey: "checkOnLidOpen") } set { d.set(newValue, forKey: "checkOnLidOpen") } }
+    var unknownSirens: Bool { get { typedBool("unknownSirens", default: false) } set { d.set(newValue, forKey: "unknownSirens") } }
+    var checkOnLidOpen: Bool { get { typedBool("checkOnLidOpen", default: false) } set { d.set(newValue, forKey: "checkOnLidOpen") } }
 
-    var notifyMethodRaw: String { get { d.string(forKey: "notifyMethod") ?? NotifyMethod.none.rawValue } set { d.set(newValue, forKey: "notifyMethod") } }
+    // Compat shim (legacy single-method key): the setter also syncs "notifyMethods"
+    // (single-element set, or "" for none) so pre-multi callers/tests keep working
+    // even after the multi key exists. Prefer notifyMethodsRaw for new code.
+    var notifyMethodRaw: String {
+        get { d.string(forKey: "notifyMethod") ?? NotifyMethod.none.rawValue }
+        set {
+            d.set(newValue, forKey: "notifyMethod")
+            if let method = NotifyMethod(rawValue: newValue), method != .none {
+                d.set(method.rawValue, forKey: "notifyMethods")
+            } else {
+                d.set("", forKey: "notifyMethods")
+            }
+        }
+    }
+    // Multi-method set: comma-joined rawValues ("notifyMethods" key). Getter falls
+    // back to the legacy single key when the multi key is absent (pre-multi installs).
+    // Setter normalizes to canonical allCases order and dual-writes the legacy key
+    // (first enabled, or "None") for downgrade safety. Empty is stored as "", never
+    // removed — removal would resurrect the legacy fallback.
+    var notifyMethodsRaw: String {
+        get {
+            // Non-string/empty multi value must not mask a valid legacy key (audit F4).
+            if let multi = d.string(forKey: "notifyMethods"), !multi.isEmpty { return multi }
+            if let legacy = d.string(forKey: "notifyMethod"), legacy != NotifyMethod.none.rawValue { return legacy }
+            return ""
+        }
+        set {
+            let canonical = Self.parseNotifyMethods(newValue)
+            d.set(canonical.map(\.rawValue).joined(separator: ","), forKey: "notifyMethods")
+            d.set(canonical.first?.rawValue ?? NotifyMethod.none.rawValue, forKey: "notifyMethod")
+        }
+    }
+    var notifyMethods: [NotifyMethod] {
+        get { Self.parseNotifyMethods(notifyMethodsRaw) }
+        set { notifyMethodsRaw = newValue.map(\.rawValue).joined(separator: ",") }
+    }
+    /// Single source of truth for the sender/UI: every active channel, canonical order.
+    var activeNotifyMethods: [NotifyMethod] {
+        get { notifyMethods }
+        set { notifyMethods = newValue }
+    }
+    var hasAnyNotifyMethod: Bool { !notifyMethods.isEmpty }
+    static func parseNotifyMethods(_ raw: String) -> [NotifyMethod] {
+        var parsed: [NotifyMethod] = []
+        for part in raw.split(separator: ",") {
+            let trimmed = part.trimmingCharacters(in: .whitespaces)
+            guard let method = NotifyMethod(rawValue: trimmed), method != .none, !parsed.contains(method) else { continue }
+            parsed.append(method)
+        }
+        return NotifyMethod.allCases.filter { parsed.contains($0) }
+    }
+    private static var lastNtfyMigrationAttempt = Date.distantPast
+
     var ntfyTopic: String {
         get {
             if let stored = Keychain.ntfyTopic(), !stored.isEmpty { return stored }
@@ -72,9 +162,14 @@ struct BATSettings {
             let candidate = d.string(forKey: "ntfyTopic") ?? ""
             let source = !candidate.isEmpty ? candidate : (UserDefaults(suiteName: "com.sentinel.app")?.string(forKey: "ntfyTopic") ?? "")
             guard !source.isEmpty else { return "" }
+            // Negative-cache attempts (audit F3): a failing migration must
+            // not retry SecItem write + logs on every read.
+            if Date().timeIntervalSince(Self.lastNtfyMigrationAttempt) < 300 { return source }
+            Self.lastNtfyMigrationAttempt = Date()
             if Keychain.setNtfyTopic(source) {
                 d.removeObject(forKey: "ntfyTopic") // secret now lives only in Keychain
-                return source
+                UserDefaults(suiteName: "com.sentinel.app")?.removeObject(forKey: "ntfyTopic") // purge legacy copy too (audit M2)
+                return Keychain.ntfyTopic() ?? source // verify-back: rotation may have won the race (audit F2)
             }
             EventLog.log(event: "ntfy_topic_migration_failed", fields: ["source": !candidate.isEmpty ? "defaults" : "legacy"])
             return source // leave defaults untouched; the topic keeps working and migration retries next read
@@ -90,20 +185,58 @@ struct BATSettings {
     var smtpUser: String { get { d.string(forKey: "smtpUser") ?? "" } set { d.set(newValue, forKey: "smtpUser") } }
     var smtpTo: String { get { d.string(forKey: "smtpTo") ?? "" } set { d.set(newValue, forKey: "smtpTo") } }
     var smtpHost: String { get { d.string(forKey: "smtpHost") ?? "smtp.gmail.com" } set { d.set(newValue, forKey: "smtpHost") } }
-    var smtpPort: Int { get { guard d.object(forKey: "smtpPort") != nil else { return 465 }; return min(65535, max(1, d.integer(forKey: "smtpPort"))) } set { d.set(min(65535, max(1, newValue)), forKey: "smtpPort") } }
+    var smtpPort: Int { get { typedInt("smtpPort", default: 465, range: 1...65535) } set { d.set(min(65535, max(1, newValue)), forKey: "smtpPort") } }
     var telegramChatID: String { get { d.string(forKey: "telegramChatID") ?? "" } set { d.set(newValue, forKey: "telegramChatID") } }
-    var recordingEnabled: Bool { get { d.bool(forKey: "recordingEnabled") } set { d.set(newValue, forKey: "recordingEnabled") } }
-    var recordingMinutes: Int { get { let v = d.integer(forKey: "recordingMinutes"); return [1, 2, 3, 5, 10].contains(v) ? v : 3 } set { d.set(newValue <= 1 ? 1 : newValue <= 2 ? 2 : newValue <= 3 ? 3 : newValue <= 5 ? 5 : 10, forKey: "recordingMinutes") } }
+    var recordingEnabled: Bool { get { typedBool("recordingEnabled", default: false) } set { d.set(newValue, forKey: "recordingEnabled") } }
+    /// Single bucket rule for getter+setter (audit F7): nearest allowed
+    /// value, ties down; corrupt reads fall to the 3-minute default.
+    static func recordingMinutesBucket(_ v: Int) -> Int {
+        let allowed = [1, 2, 3, 5, 10]
+        return allowed.min(by: { a, b in
+            let da = abs(v - a), db = abs(v - b)
+            return da != db ? da < db : a < b
+        }) ?? 3
+    }
+    var recordingMinutes: Int {
+        get {
+            guard let obj = d.object(forKey: "recordingMinutes"),
+                  let num = obj as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID(), num.doubleValue.isFinite else { return 3 }
+            return Self.recordingMinutesBucket(Int(num.int64Value))
+        }
+        set { d.set(Self.recordingMinutesBucket(newValue), forKey: "recordingMinutes") }
+    }
     var customSirenPath: String { get { d.string(forKey: "customSirenPath") ?? "" } set { d.set(newValue, forKey: "customSirenPath") } }
 
-    var snoozedUntil: Date? { get { guard d.object(forKey: "snoozedUntil") != nil else { return nil }; return Date(timeIntervalSinceReferenceDate: d.double(forKey: "snoozedUntil")) } set { if let newValue { d.set(newValue.timeIntervalSinceReferenceDate, forKey: "snoozedUntil") } else { d.removeObject(forKey: "snoozedUntil") } } }
-    var lastNotifyTestAt: Date? { get { guard d.object(forKey: "lastNotifyTestAt") != nil else { return nil }; return Date(timeIntervalSinceReferenceDate: d.double(forKey: "lastNotifyTestAt")) } set { if let newValue { d.set(newValue.timeIntervalSinceReferenceDate, forKey: "lastNotifyTestAt") } else { d.removeObject(forKey: "lastNotifyTestAt") } } }
-    var idleGuardMinutes: Int { get { guard d.object(forKey: "idleGuardMinutes") != nil else { return 5 }; return min(60, max(0, d.integer(forKey: "idleGuardMinutes"))) } set { d.set(min(60, max(0, newValue)), forKey: "idleGuardMinutes") } }
-    var confirmBeforeSiren: Bool { get { d.object(forKey: "confirmBeforeSiren") != nil ? d.bool(forKey: "confirmBeforeSiren") : true } set { d.set(newValue, forKey: "confirmBeforeSiren") } }
-    var checkOnPowerDisconnect: Bool { get { d.object(forKey: "checkOnPowerDisconnect") != nil ? d.bool(forKey: "checkOnPowerDisconnect") : true } set { d.set(newValue, forKey: "checkOnPowerDisconnect") } }
+    var snoozedUntil: Date? {
+        get {
+            guard d.object(forKey: "snoozedUntil") != nil else { return nil }
+            let raw = d.double(forKey: "snoozedUntil")
+            let date = Date(timeIntervalSinceReferenceDate: raw)
+            // Corrupt/far-future values fail toward ARMED (audit M2/F3).
+            guard raw.isFinite, date.timeIntervalSinceNow <= 86_400, date.timeIntervalSinceNow >= -3_600 else { d.removeObject(forKey: "snoozedUntil"); return nil }
+            return date
+        }
+        set { if let newValue { d.set(newValue.timeIntervalSinceReferenceDate, forKey: "snoozedUntil") } else { d.removeObject(forKey: "snoozedUntil") } }
+    }
+    var lastNotifyTestAt: Date? {
+        get {
+            guard d.object(forKey: "lastNotifyTestAt") != nil else { return nil }
+            let raw = d.double(forKey: "lastNotifyTestAt")
+            let date = Date(timeIntervalSinceReferenceDate: raw)
+            guard raw.isFinite, date.timeIntervalSinceNow <= 3_600, date.timeIntervalSinceNow >= -2_592_000 else { d.removeObject(forKey: "lastNotifyTestAt"); return nil }
+            return date
+        }
+        set { if let newValue { d.set(newValue.timeIntervalSinceReferenceDate, forKey: "lastNotifyTestAt") } else { d.removeObject(forKey: "lastNotifyTestAt") } }
+    }
+    var idleGuardMinutes: Int { get { typedInt("idleGuardMinutes", default: 5, range: 0...60) } set { d.set(min(60, max(0, newValue)), forKey: "idleGuardMinutes") } }
+    var confirmBeforeSiren: Bool { get { typedBool("confirmBeforeSiren", default: true) } set { d.set(newValue, forKey: "confirmBeforeSiren") } }
+    var checkOnPowerDisconnect: Bool { get { typedBool("checkOnPowerDisconnect", default: true) } set { d.set(newValue, forKey: "checkOnPowerDisconnect") } }
+    var lanProbeEnabled: Bool { get { typedBool("lanProbeEnabled", default: false) } set { d.set(newValue, forKey: "lanProbeEnabled") } }
+    var lanKnownIPs: String { get { d.string(forKey: "lanKnownIPs") ?? "" } set { d.set(newValue, forKey: "lanKnownIPs") } }
+    var usbProbeEnabled: Bool { get { typedBool("usbProbeEnabled", default: false) } set { d.set(newValue, forKey: "usbProbeEnabled") } }
 
     var alarmMode: AlarmMode { AlarmMode(rawValue: alarmModeRaw) ?? .chimeOnly }
-    var notifyMethod: NotifyMethod { NotifyMethod(rawValue: notifyMethodRaw) ?? .none }
+    var notifyMethod: NotifyMethod { notifyMethods.first ?? .none } // compat shim: first active channel
 
     var pageTimeoutSlots: UInt16 { let v = Int64(pageTimeoutSeconds) * 8000 / 5; return UInt16(min(Int64(UInt16.max), max(1, v))) } // 0.625 ms slots per spec §3
 }
@@ -118,56 +251,151 @@ enum Keychain {
     static let telegramAccount = "telegram-bot-token"
     static let ntfyTopicAccount = "ntfy-topic"
 
+    // Process-lifetime secret cache: SecItemCopyMatching against an item
+    // whose ACL does not yet trust this (ad-hoc) signature can raise a
+    // Keychain dialog — and the poll loop reads the token every cycle,
+    // which made dialogs erupt mid-episode. Cache after first read;
+    // setters update the cache. At most one dialog per launch remains
+    // (click "Always Allow"); afterwards none for this signature.
+    private static let cacheLock = NSRecursiveLock()
+    private static var cache: [String: String] = [:]
+    private static var cacheLoaded: Set<String> = []
+    private static var cacheLoadedAt: [String: TimeInterval] = [:] // systemUptime seconds (monotonic)
+    private static var cacheGeneration: [String: Int] = [:]
+    /// Bounded staleness (security audit M3): external rotation/deletion
+    /// is picked up within this window; dialog storms cannot recur inside it.
+    private static let cacheTTL: TimeInterval = 300
+
+    /// Cross-process generation: bumped in defaults on every store/delete
+    /// here, so another process's rotation/deletion invalidates our cache
+    /// instead of serving a revoked secret for up to the TTL (audit F4).
+    private static func secretGeneration(_ account: String) -> Int {
+        BATSettings.store.integer(forKey: "keychain.gen." + account)
+    }
+
+    private static func bumpGeneration(_ account: String) {
+        let key = "keychain.gen." + account
+        BATSettings.store.set(BATSettings.store.integer(forKey: key) + 1, forKey: key)
+    }
+
+    private static func cachedFetch(_ account: String, _ fetch: () -> (value: String?, status: OSStatus, cacheable: Bool)) -> String? {
+        cacheLock.lock(); defer { cacheLock.unlock() }
+        if cacheLoaded.contains(account), let at = cacheLoadedAt[account],
+           ProcessInfo.processInfo.systemUptime - at < cacheTTL,
+           cacheGeneration[account] == secretGeneration(account) { return cache[account] }
+        let result = fetch()
+        if result.status != errSecSuccess, result.status != errSecItemNotFound {
+            // Transient (locked keychain, ACL): serve uncached, retry next
+            // read, never negative-cache as "absent" (audit F5).
+            EventLog.log(event: "keychain_fetch_failed", fields: ["account": account, "status": Int(result.status)])
+            return result.value
+        }
+        guard result.cacheable else { return result.value }
+        cacheLoaded.insert(account)
+        cache[account] = result.value
+        cacheLoadedAt[account] = ProcessInfo.processInfo.systemUptime
+        cacheGeneration[account] = secretGeneration(account)
+        mirrorSecretFlag(account, result.value != nil)
+        return result.value
+    }
+
+    /// Non-secret presence flag for placeholder rendering, so opening
+    /// Settings never performs a Keychain read (audit H2).
+    static func secretPresent(_ account: String) -> Bool {
+        BATSettings.store.bool(forKey: "keychain.present." + account)
+    }
+
+    private static func mirrorSecretFlag(_ account: String, _ present: Bool) {
+        if present { BATSettings.store.set(true, forKey: "keychain.present." + account) }
+        else { BATSettings.store.removeObject(forKey: "keychain.present." + account) }
+    }
+
+    private static func cacheStore(_ account: String, _ value: String?) {
+        cacheLock.lock(); defer { cacheLock.unlock() }
+        cacheLoaded.insert(account)
+        cache[account] = value
+        cacheLoadedAt[account] = ProcessInfo.processInfo.systemUptime
+        bumpGeneration(account)
+        cacheGeneration[account] = secretGeneration(account)
+        mirrorSecretFlag(account, value != nil)
+    }
+
     @discardableResult
     static func setPassword(_ value: String) -> Bool {
-        setValue(value, account: account)
+        if value.isEmpty { return deleteSecret(account) } // uniform empty=delete (audit F6)
+        return setValue(value, account: account)
+    }
+
+    /// Shared delete path: success only on errSecSuccess/notFound; the
+    /// cache+flag clear only then, or the item resurrects at next fetch (audit F7).
+    @discardableResult
+    private static func deleteSecret(_ account: String) -> Bool {
+        cacheLock.lock(); defer { cacheLock.unlock() }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            EventLog.log(event: "keychain_delete_failed", fields: ["account": account, "status": Int(status)])
+            return false
+        }
+        cacheStore(account, nil)
+        return true
     }
 
     static func password() -> String? {
-        if let value = fetch(service: service, account: account) { return value }
-        guard let legacy = fetch(service: legacyService, account: account) else { return nil }
-        _ = setPassword(legacy) // best-effort copy to the new service; ignore failure
-        return legacy
+        cachedFetch(account) {
+            let (value, status) = fetchTyped(service: service, account: account)
+            if status == errSecSuccess { return (value, status, true) }
+            if status != errSecItemNotFound { return (nil, status, false) }
+            let (legacy, legacyStatus) = fetchTyped(service: legacyService, account: account)
+            guard legacyStatus == errSecSuccess, let legacy else { return (nil, legacyStatus, legacyStatus == errSecItemNotFound) }
+            let copied = setValue(legacy, account: account)
+            if copied {
+                // Purge the legacy-service copy once migrated (audit M2).
+                let purgeStatus = SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: legacyService, kSecAttrAccount as String: account] as CFDictionary)
+                if purgeStatus != errSecSuccess, purgeStatus != errSecItemNotFound {
+                    EventLog.log(event: "keychain_legacy_purge_failed", fields: ["status": Int(purgeStatus)])
+                }
+            }
+            // Copy failed: serve legacy uncached so the next read retries (audit F1).
+            return (legacy, errSecSuccess, copied)
+        }
     }
 
     static func telegramToken() -> String? {
-        fetch(service: service, account: telegramAccount)
+        cachedFetch(telegramAccount) {
+            let (value, status) = fetchTyped(service: service, account: telegramAccount)
+            return (value, status, status == errSecSuccess || status == errSecItemNotFound)
+        }
     }
 
     @discardableResult
     static func setTelegramToken(_ value: String) -> Bool {
-        if value.isEmpty {
-            let base: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: service,
-                kSecAttrAccount as String: telegramAccount,
-            ]
-            _ = SecItemDelete(base as CFDictionary)
-            return true
-        }
+        if value.isEmpty { return deleteSecret(telegramAccount) }
         return setValue(value, account: telegramAccount)
     }
 
     static func ntfyTopic() -> String? {
-        fetch(service: service, account: ntfyTopicAccount)
+        cachedFetch(ntfyTopicAccount) {
+            let (value, status) = fetchTyped(service: service, account: ntfyTopicAccount)
+            return (value, status, status == errSecSuccess || status == errSecItemNotFound)
+        }
     }
 
     @discardableResult
     static func setNtfyTopic(_ value: String) -> Bool {
-        if value.isEmpty {
-            let base: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: service,
-                kSecAttrAccount as String: ntfyTopicAccount,
-            ]
-            _ = SecItemDelete(base as CFDictionary)
-            return true
-        }
+        if value.isEmpty { return deleteSecret(ntfyTopicAccount) }
         return setValue(value, account: ntfyTopicAccount)
     }
 
     @discardableResult
     private static func setValue(_ value: String, account: String) -> Bool {
+        // Hold the cache lock across SecItem op + cacheStore so cache and
+        // Keychain can never disagree (security audit L2; lock is recursive).
+        cacheLock.lock(); defer { cacheLock.unlock() }
         let data = Data(value.utf8)
         let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -181,7 +409,7 @@ enum Keychain {
             kSecAttrSynchronizable as String: false,
         ]
         let updStatus = SecItemUpdate(base as CFDictionary, update as CFDictionary)
-        if updStatus == errSecSuccess { return true }
+        if updStatus == errSecSuccess { cacheStore(account, value); return true }
         if updStatus != errSecItemNotFound {
             EventLog.log(event: "keychain_update_failed", fields: ["status": Int(updStatus)])
         }
@@ -194,10 +422,13 @@ enum Keychain {
             EventLog.log(event: "keychain_add_failed", fields: ["status": Int(addStatus)])
             return false
         }
+        cacheStore(account, value)
         return true
     }
 
-    private static func fetch(service: String, account: String) -> String? {
+    /// Typed fetch: distinguishes absent from transient failure; an empty
+    /// stored string is normalized to absent (audit F5/F6).
+    private static func fetchTyped(service: String, account: String) -> (String?, OSStatus) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -206,9 +437,10 @@ enum Keychain {
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
         var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess, let data = item as? Data else { return (nil, status) }
+        guard let text = String(data: data, encoding: .utf8), !text.isEmpty else { return (nil, errSecItemNotFound) }
+        return (text, errSecSuccess)
     }
 }
 
@@ -217,7 +449,14 @@ enum Keychain {
 enum EventLog {
     private static let lock = NSLock()
     private static let maxBytes: UInt64 = 5 * 1024 * 1024
+    /// Test-only override (selftest hermeticity, audit H2); nil in the app.
+    static var fileURLOverride: URL?
+    private static var resolvedFileURL: URL?
+    private static var resolvedLockFD: Int32 = -1
+
     static var fileURL: URL {
+        if let fileURLOverride { return fileURLOverride }
+        if let resolvedFileURL { return resolvedFileURL }
 #if DEBUG
         if let dirPath = ProcessInfo.processInfo.environment["BAT_LOG_DIR"] {
             let dir = URL(fileURLWithPath: dirPath)
@@ -228,12 +467,15 @@ enum EventLog {
         let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
         let dir = library.appendingPathComponent("Logs/BAT", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path) // tighten pre-existing dirs too
         let bat = dir.appendingPathComponent("events.jsonl")
         // One-time move of the legacy Sentinel log (best-effort, never blocks).
         let legacy = library.appendingPathComponent("Logs/Sentinel/events.jsonl")
         if FileManager.default.fileExists(atPath: legacy.path), !FileManager.default.fileExists(atPath: bat.path) {
             try? FileManager.default.moveItem(at: legacy, to: bat)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: bat.path)
         }
+        resolvedFileURL = bat
         return bat
     }
 
@@ -244,33 +486,80 @@ enum EventLog {
         ]
         if let checkID { row["check"] = checkID }
         row.merge(fields) { _, new in new }
-        guard let data = try? JSONSerialization.data(withJSONObject: row),
-              var line = String(data: data, encoding: .utf8) else { return }
+        // Cap line size (audit #11-6): drop longest string fields until the
+        // serialized line fits; a split write can then only corrupt a
+        // bounded fragment, terminated below.
+        guard var data = try? JSONSerialization.data(withJSONObject: row) else { return }
+        if data.count > 8192 { row["truncated"] = true }
+        while data.count > 8192 {
+            let removable = row.keys.filter { !["ts", "event", "check", "truncated"].contains($0) }
+                .max(by: { (String(describing: row[$0] ?? "").count < String(describing: row[$1] ?? "").count) })
+            guard let victim = removable else { return }
+            row.removeValue(forKey: victim)
+            guard let shrunk = try? JSONSerialization.data(withJSONObject: row) else { return }
+            data = shrunk
+        }
+        var line = String(decoding: data, as: UTF8.self)
         line += "\n"
+        let url = fileURL // resolved+cached before locking (audit S2#4)
         lock.lock(); defer { lock.unlock() }
-        let url = fileURL
         let fm = FileManager.default
+        // Cross-process flock on a sidecar fd held across rotate+append, so
+        // two processes can never rotate-delete each other's segment (audit #11-5).
+        let lockFD = Self.lockFD(for: url)
+        if lockFD >= 0 {
+            while flock(lockFD, LOCK_EX) != 0, errno == EINTR {}
+        }
+        defer { if lockFD >= 0 { flock(lockFD, LOCK_UN) } }
         if let size = try? fm.attributesOfItem(atPath: url.path)[.size] as? NSNumber, size.uint64Value >= maxBytes {
             let backup = url.appendingPathExtension("1")
             try? fm.removeItem(at: backup)
             try? fm.moveItem(at: url, to: backup)
+            Self.fsyncDirectory(url.deletingLastPathComponent())
         }
         if !fm.fileExists(atPath: url.path) {
             _ = fm.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
+            Self.fsyncDirectory(url.deletingLastPathComponent())
         }
         // O_APPEND: kernel positions at EOF per write, so concurrent processes
         // cannot splice each other's line heads (chaos T4). Single write call
         // for the whole line; loop only absorbs partial writes.
-        let fd = Darwin.open(url.path, Darwin.O_WRONLY | Darwin.O_CREAT | Darwin.O_APPEND, 0o600)
+        let fd = Darwin.open(url.path, Darwin.O_WRONLY | Darwin.O_CREAT | Darwin.O_APPEND | Darwin.O_NOFOLLOW, 0o600)
         guard fd >= 0 else { return }
         defer { Darwin.close(fd) }
         let bytes = [UInt8](Data(line.utf8))
         var written = 0
         while written < bytes.count {
             let n = bytes.withUnsafeBufferPointer { Darwin.write(fd, UnsafeRawPointer($0.baseAddress!.advanced(by: written)), bytes.count - written) }
+            if n < 0, errno == EINTR { continue }
             if n <= 0 { break }
             written += n
         }
+        if written < bytes.count {
+            // Terminate the salvaged fragment so the next line starts clean.
+            var nl: UInt8 = 10
+            _ = Darwin.write(fd, &nl, 1)
+            return
+        }
+        // fsync the events that carry crash-recovery meaning (audit #11-8);
+        // routine lines stay writeback-only for speed.
+        if event == "check_result" || event.hasPrefix("episode_") || event == "siren_started" || event == "panic_started" {
+            while fsync(fd) != 0, errno == EINTR {}
+        }
+    }
+
+    private static func lockFD(for url: URL) -> Int32 {
+        if resolvedLockFD >= 0 { return resolvedLockFD }
+        let fd = Darwin.open(url.appendingPathExtension("lock").path, Darwin.O_CREAT | Darwin.O_RDWR | Darwin.O_NOFOLLOW, 0o600)
+        resolvedLockFD = fd
+        return fd
+    }
+
+    private static func fsyncDirectory(_ dir: URL) {
+        let fd = open(dir.path, O_RDONLY)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        while fsync(fd) != 0, errno == EINTR {}
     }
 
     static func recentLines(limit: Int = 200) -> [String] {
@@ -279,7 +568,9 @@ enum EventLog {
         defer { try? handle.close() }
         let tailBytes: UInt64 = 256 * 1024
         let size = (try? handle.seekToEnd()) ?? 0
-        if size > tailBytes { try? handle.seek(toOffset: size - tailBytes) }
+        // Always rewind: seekToEnd leaves offset at EOF (audit M1 — small
+        // logs previously read empty, "No checks yet" forever).
+        try? handle.seek(toOffset: size > tailBytes ? size - tailBytes : 0)
         guard let data = try? handle.readToEnd() else { return [] }
         let text = String(decoding: data, as: UTF8.self)
         return Array(text.split(separator: "\n").suffix(limit)).map(String.init)

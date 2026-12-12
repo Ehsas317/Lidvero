@@ -1,0 +1,807 @@
+import AppKit
+
+// MARK: - Dashboard popover (redesigned, brief §1/§2/§3/§5)
+//
+// Self-contained replacement for UI.swift's DashboardViewController.
+// Four things in read order: status pill, protection sentence, phone-evidence
+// line, alerts line (screen-lock fault demoted to a caption under the
+// protection sentence; RSSI-as-band-word only, raw dBm/counts/last-alarm
+// stay in the Log). All copy comes from UICopy except the few glue phrases
+// the brief fixes verbatim and UICopy has no string for (documented inline).
+// All visuals come from UITheme/UIMotion/UIAccessibility — this file adds
+// no tokens, colours, or animation curves of its own.
+//
+// Threading: the class is @MainActor; `refresh()` must be called on the
+// main thread. Engine is @MainActor and fires `onChange` on main, so the
+// caller (UI.swift) wires `engine.onChange` → `panel.refresh()` and hops
+// to main there if needed. No timers are started here.
+//
+// Panic safety (brief §5): "Sound siren" sits alone below a separator and
+// needs an NSAlert confirm (default button = Cancel). It is also disabled
+// while warning/alarming (the engine no-ops there anyway).
+
+@MainActor
+final class DashboardPanelViewController: NSViewController {
+
+    // Dependencies (callbacks keep window/popover ownership in UI.swift).
+    private let engine: Engine
+    private let onOpenSettings: () -> Void
+    private let onOpenLog: () -> Void
+
+    // MARK: Views (internal, not private, so the throwaway harness in the
+    // build report can read them; same-module access only in production)
+
+    let pillContainer = NSView()
+    let pillSymbolView = NSImageView()
+    let pillLabel = NSTextField(labelWithString: "")
+    let titleLabel = NSTextField(labelWithString: UICopy.Dashboard.title)
+    let shieldView = NSImageView()
+    let protectionLabel = NSTextField(wrappingLabelWithString: "")
+    let captionLabel = NSTextField(wrappingLabelWithString: "")
+    let phoneLabel = NSTextField(wrappingLabelWithString: "")
+    let alertsLabel = NSTextField(wrappingLabelWithString: "")
+    let armButton: NSButton
+    let snoozeButton: NSButton
+    let checkPhoneButton: NSButton
+    let testAlertButton: NSButton
+    let panicButton: NSButton
+    let settingsButton: NSButton
+    let logButton: NSButton
+
+    // MARK: Layout constants (brief §1 sizes; width fixed, height dynamic)
+
+    private let width: CGFloat = 320
+    private let pad: CGFloat = UITheme.spacingL // 16
+    private var storedContentSize = NSSize(width: 320, height: 252)
+
+    /// Popover content size. Width is fixed at 320; height grows/shrinks
+    /// with wrapped text and caption visibility (see `layout()`).
+    var contentSize: NSSize { storedContentSize }
+
+    // MARK: Transient / edge state
+
+    /// Result of a manual "Check phone" (engine.testPageNow does not write
+    /// lastResult, so the outcome is carried here until a real check —
+    /// identified by a changed `lastCheckAt` stamp — supersedes it).
+    private var transientPhoneText: String?
+    private var transientBaseStamp: String?
+    private var testAlertInFlight = false
+    private var alarmPulseRunning = false
+    private var currentPillSymbolName = ""
+
+    private struct Snapshot: Equatable {
+        let state: EngineState
+        let armed: Bool
+        let snoozed: Bool
+    }
+    private var lastSnapshot: Snapshot?
+
+    // MARK: Init
+
+    init(engine: Engine,
+         onOpenSettings: @escaping () -> Void,
+         onOpenLog: @escaping () -> Void) {
+        self.engine = engine
+        self.onOpenSettings = onOpenSettings
+        self.onOpenLog = onOpenLog
+        self.armButton = UITheme.primaryButton(UICopy.Dashboard.turnProtectionOn,
+                                               action: #selector(toggleArm),
+                                               target: nil)
+        armButton.keyEquivalent = "" // Return must activate the FOCUSED control, never toggle protection (audit #16-1)
+        self.snoozeButton = UITheme.secondaryButton(UICopy.Dashboard.snoozeButton,
+                                                    action: #selector(toggleSnooze),
+                                                    target: nil)
+        self.checkPhoneButton = UITheme.secondaryButton(UICopy.Dashboard.checkPhoneButton,
+                                                        action: #selector(checkPhone),
+                                                        target: nil)
+        self.testAlertButton = UITheme.secondaryButton(UICopy.Dashboard.sendTestAlertButton,
+                                                       action: #selector(sendTestAlert),
+                                                       target: nil)
+        self.panicButton = UITheme.secondaryButton(UICopy.Dashboard.soundSirenButton,
+                                                   action: #selector(confirmPanic),
+                                                   target: nil)
+        self.settingsButton = UITheme.secondaryButton(UICopy.Dashboard.settingsButton,
+                                                      action: #selector(openSettings),
+                                                      target: nil)
+        self.logButton = UITheme.secondaryButton(UICopy.Dashboard.logButton,
+                                                 action: #selector(openLog),
+                                                 target: nil)
+        super.init(nibName: nil, bundle: nil)
+        // Buttons need a live target; factory target is nil because `self`
+        // does not exist until super.init returns.
+        for button in allButtons { button.target = self }
+        preferredContentSize = storedContentSize
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    static func make(engine: Engine,
+                     onOpenSettings: @escaping () -> Void,
+                     onOpenLog: @escaping () -> Void) -> DashboardPanelViewController {
+        DashboardPanelViewController(engine: engine,
+                                     onOpenSettings: onOpenSettings,
+                                     onOpenLog: onOpenLog)
+    }
+
+    private var allButtons: [NSButton] {
+        [armButton, snoozeButton, checkPhoneButton, testAlertButton,
+         panicButton, settingsButton, logButton]
+    }
+
+    // MARK: - View hierarchy (code-only, built in loadView)
+
+    override func loadView() {
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: width, height: storedContentSize.height))
+        view = root
+
+        shieldView.image = NSImage(systemSymbolName: "shield.fill",
+                                   accessibilityDescription: UICopy.Dashboard.title)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
+        shieldView.contentTintColor = UITheme.labelColor
+        shieldView.imageScaling = .scaleNone
+        root.addSubview(shieldView)
+
+        titleLabel.font = UITheme.titleFont
+        titleLabel.textColor = UITheme.labelColor
+        root.addSubview(titleLabel)
+
+        // Pill: tinted rounded container + symbol + text label (brief §6#9:
+        // rounded pill ratified, isBezeled=false — an NSTextField pill field
+        // would have no place for the SF Symbol).
+        pillContainer.wantsLayer = true
+        pillContainer.layer?.cornerRadius = 10
+        pillContainer.layer?.masksToBounds = true
+        pillLabel.font = UITheme.pillFont
+        pillLabel.textColor = UITheme.labelColor
+        pillLabel.alignment = .left
+        pillLabel.isBezeled = false
+        pillLabel.drawsBackground = false
+        pillLabel.isEditable = false
+        pillLabel.isSelectable = false
+        pillSymbolView.imageScaling = .scaleProportionallyDown
+        pillContainer.addSubview(pillSymbolView)
+        pillContainer.addSubview(pillLabel)
+        root.addSubview(pillContainer)
+
+        protectionLabel.font = UITheme.valueFont
+        protectionLabel.textColor = UITheme.labelColor
+        root.addSubview(protectionLabel)
+
+        captionLabel.font = UITheme.captionFont
+        captionLabel.textColor = UITheme.secondaryLabel
+        root.addSubview(captionLabel)
+
+        phoneLabel.font = UITheme.valueFont
+        phoneLabel.textColor = UITheme.labelColor
+        root.addSubview(phoneLabel)
+
+        alertsLabel.font = UITheme.captionFont
+        alertsLabel.textColor = UITheme.secondaryLabel
+        root.addSubview(alertsLabel)
+
+        for button in allButtons {
+            button.font = UITheme.captionFont
+            root.addSubview(button)
+        }
+        armButton.font = UITheme.valueFont // the one prominent button
+
+        root.addSubview(UITheme.separatorLine())
+        root.addSubview(UITheme.separatorLine())
+
+        // Accessibility: roles, names, ≥28pt targets, focus rings, order.
+        A11y.role(pillContainer, .staticText)
+        for label in [protectionLabel, captionLabel, phoneLabel, alertsLabel] {
+            A11y.role(label, .staticText)
+        }
+        for button in allButtons {
+            A11y.focusRingFix(button)
+            _ = A11y.hitTarget(button, atLeast: 28)
+        }
+        A11y.order([pillContainer, protectionLabel, captionLabel, phoneLabel, alertsLabel,
+                    armButton, snoozeButton, checkPhoneButton, testAlertButton,
+                    panicButton, settingsButton, logButton])
+
+        refresh()
+    }
+
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        refresh() // re-syncs state and restarts the alarm pulse if alarming
+        Motion.presentDashboard(view)
+        if let window = view.window {
+            if engine.state == .warning {
+                A11y.announce(UICopy.StatusMenu.announcementWarning)
+            } else if engine.state == .alarming {
+                A11y.announce(UICopy.StatusMenu.announcementAlarming)
+            }
+            let focusTarget: NSButton = checkPhoneButton.isEnabled ? checkPhoneButton : snoozeButton
+            window.makeFirstResponder(focusTarget)
+            A11y.focusRingFix(focusTarget)
+        }
+    }
+
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        Motion.dismissDashboard(view)
+        stopAlarmPulseIfRunning()
+        transientPhoneText = nil // manual-check evidence never outlives the popover (audit #15-2)
+    }
+
+    // No viewDidChangeEffectiveAppearance override: that hook is NSView-only
+    // in the macOS 13 SDK. Semantic colours re-resolve automatically; the
+    // pill's layer tint (a CGColor snapshot) re-syncs on the next refresh()
+    // or viewDidAppear().
+
+    // MARK: - Refresh (main thread only; safe to call any time on main)
+
+    func refresh() {
+        guard isViewLoaded else { return }
+        let r = resolvedContent()
+
+        // Protection sentence + phone/alerts/caption text (plain sets; the
+        // pill is the only element that cross-fades, via Motion below).
+        let instantText = engine.state == .warning || engine.state == .alarming
+        if instantText {
+            protectionLabel.stringValue = r.protectionText
+        } else {
+            Motion.transitionState(to: r.protectionText, in: protectionLabel)
+        }
+        phoneLabel.stringValue = r.phoneText
+        phoneLabel.textColor = r.phoneIsDimmed ? UITheme.secondaryLabel : UITheme.labelColor
+        alertsLabel.stringValue = testAlertInFlight
+            ? UICopy.Dashboard.sendingTestAlert : r.alertsText
+        captionLabel.stringValue = r.captionTexts.joined(separator: "\n")
+        captionLabel.setAccessibilityElement(!r.captionTexts.isEmpty) // no blank VO stop (audit #16-5)
+
+        // Pill: text + symbol + tint (never colour alone).
+        let highContrast = A11y.isHighContrastEnabled
+        if pillLabel.stringValue != r.pillText {
+            if instantText {
+                pillLabel.stringValue = r.pillText
+            } else {
+                Motion.transitionState(to: r.pillText, in: pillLabel)
+            }
+        }
+        if currentPillSymbolName != r.pillSymbolName {
+            currentPillSymbolName = r.pillSymbolName
+            setPillSymbol(r.pillSymbolName, tint: r.pillTint, highContrast: highContrast)
+        } else {
+            pillSymbolView.contentTintColor = highContrast ? UITheme.labelColor : r.pillTint
+        }
+        let pillBackground = highContrast ? UITheme.controlBackground : r.pillTint.withAlphaComponent(0.18)
+        pillContainer.layer?.borderWidth = highContrast ? 1 : 0
+        pillContainer.layer?.borderColor = highContrast ? UITheme.separator.cgColor : nil
+        if instantText {
+            pillContainer.layer?.backgroundColor = pillBackground.cgColor
+        } else {
+            Motion.animate({ [weak self] in
+                self?.pillContainer.layer?.backgroundColor = pillBackground.cgColor
+            }, duration: .standard)
+        }
+        let pillA11y = A11y.statusPillAccessibility(state: engine.state, armed: engine.armed)
+        A11y.label(pillContainer, r.pillAccessibilityLabel, help: r.pillAccessibilityHelp.isEmpty ? pillA11y.help : r.pillAccessibilityHelp)
+
+        // Buttons.
+        if armButton.title != r.armTitle { armButton.title = r.armTitle }
+        if snoozeButton.title != r.snoozeTitle { snoozeButton.title = r.snoozeTitle }
+        panicButton.isEnabled = r.panicEnabled
+        let midEpisode = engine.state == .warning || engine.state == .alarming
+        checkPhoneButton.isEnabled = engine.state != .checking && !isCheckingPhoneManually && !midEpisode
+        testAlertButton.isEnabled = !testAlertInFlight && !midEpisode
+        armButton.isEnabled = engine.state != .checking && engine.state != .recovering
+        snoozeButton.isEnabled = !(engine.state == .checking || engine.state == .recovering) && (engine.armed || engine.snoozed || engine.state == .warning || engine.state == .alarming)
+        snoozeButton.isHidden = engine.snoozed // arm button owns snooze-state (audit #15-4)
+
+        updateAlarmPulse()
+        announceStateChanges()
+        layout(r)
+    }
+
+    // MARK: State resolution (brief §2 priority chain)
+
+    private struct Resolved {
+        var pillText: String
+        var pillTint: NSColor
+        var pillSymbolName: String
+        var pillAccessibilityLabel: String
+        var pillAccessibilityHelp: String
+        var protectionText: String
+        var phoneText: String
+        var phoneIsDimmed: Bool
+        var alertsText: String
+        var captionTexts: [String]
+        var armTitle: String
+        var snoozeTitle: String
+        var panicEnabled: Bool
+    }
+
+    private func resolvedContent() -> Resolved {
+        let state = engine.state
+        let armed = engine.armed
+        let snoozed = engine.snoozed
+        let enrolled = !engine.settings.phoneAddress.trimmingCharacters(in: .whitespaces).isEmpty
+        let neverChecked = engine.lastCheckAt == "never" || engine.lastResult == "—"
+        let unknown = engine.lastResult == "UNKNOWN"
+        let screenLockFault = !engine.screenLockImmediate
+        let chimeOnly = engine.settings.alarmMode == .chimeOnly
+
+        var r = Resolved(
+            pillText: "", pillTint: .clear, pillSymbolName: "",
+            pillAccessibilityLabel: "", pillAccessibilityHelp: "",
+            protectionText: "", phoneText: "", phoneIsDimmed: false,
+            alertsText: "", captionTexts: [],
+            armTitle: "", snoozeTitle: "", panicEnabled: true)
+
+        // Pill + protection sentence. Priority mirrors brief §2:
+        // alarming > warning > checking/recovering (engine overlays) >
+        // snoozed > not-enrolled > never-checked > unknown >
+        // screen-lock (tint only; sentence stays the protection sentence) >
+        // not-armed > armed.
+        switch state {
+        case .alarming:
+            r.pillText = UICopy.Dashboard.pillAlarming
+            r.pillTint = UITheme.statusStyle(for: .alarming).tint
+            r.pillSymbolName = A11y.statusPillAccessibility(state: .alarming).symbolName
+            r.pillAccessibilityLabel = A11y.statusPillAccessibility(state: .alarming).label
+            r.protectionText = UICopy.Dashboard.statusAlarming
+        case .warning:
+            r.pillText = UICopy.Dashboard.pillWarning
+            r.pillTint = UITheme.statusStyle(for: .warning).tint
+            r.pillSymbolName = A11y.statusPillAccessibility(state: .warning).symbolName
+            // Brief §6#2: UNKNOWN warning must not be announced/spoken as
+            // "phone did not answer" — the label follows the cause split.
+            if unknown {
+                r.pillAccessibilityLabel = UICopy.Dashboard.statusWarningCouldNotCheck
+            } else {
+                r.pillAccessibilityLabel = A11y.statusPillAccessibility(state: .warning).label
+            }
+            r.protectionText = unknown
+                ? UICopy.Dashboard.statusWarningCouldNotCheck
+                : UICopy.Dashboard.statusWarningPhoneDidNotAnswer
+        case .checking:
+            // Brief §2 checking row: pill keeps the arm word, sentence is
+            // "Checking phone…"; tint/symbol/label from the checking style.
+            r.pillText = armed ? UICopy.Dashboard.pillArmed : UICopy.Dashboard.pillNotArmed
+            r.pillTint = UITheme.statusStyle(for: .checking).tint
+            r.pillSymbolName = A11y.statusPillAccessibility(state: .checking).symbolName
+            r.pillAccessibilityLabel = A11y.statusPillAccessibility(state: .checking).label
+            r.protectionText = UICopy.Dashboard.stateCheckingPhone
+        case .recovering:
+            r.pillText = armed ? UICopy.Dashboard.pillArmed : UICopy.Dashboard.pillNotArmed
+            r.pillTint = UITheme.statusStyle(for: .recovering).tint
+            r.pillSymbolName = A11y.statusPillAccessibility(state: .recovering).symbolName
+            r.pillAccessibilityLabel = A11y.statusPillAccessibility(state: .recovering).label
+            r.protectionText = UICopy.Dashboard.stateWrappingUp
+        case .idle:
+            if snoozed {
+                r.pillText = UICopy.Dashboard.pillSnoozed
+                r.pillTint = .systemGray
+                r.pillSymbolName = "moon.zzz.fill"
+                r.pillAccessibilityLabel = snoozedUntilText().isEmpty
+                    ? "BAT, snoozed" : UICopy.StatusMenu.a11ySnoozed(until: snoozedUntilText())
+                r.pillAccessibilityHelp = UICopy.Dashboard.statusSnoozedNoTime
+                r.protectionText = snoozedUntilText().isEmpty
+                    ? UICopy.Dashboard.statusSnoozedNoTime
+                    : UICopy.Dashboard.statusSnoozed(until: snoozedUntilText())
+            } else if !enrolled {
+                r.pillText = UICopy.Dashboard.pillSetUp + (armed ? " \u{00B7} ARMED" : " \u{00B7} OFF")
+                r.pillTint = UITheme.warning
+                r.pillSymbolName = "gearshape.fill"
+                r.pillAccessibilityLabel = UICopy.StatusMenu.a11yPhoneNotSetUp
+                r.pillAccessibilityHelp = UICopy.Dashboard.statusNotSetUp
+                r.protectionText = UICopy.Dashboard.statusNotSetUp
+            } else if neverChecked {
+                r.pillText = UICopy.Dashboard.pillNotChecked + (armed ? " \u{00B7} ARMED" : " \u{00B7} OFF")
+                r.pillTint = UITheme.warning
+                r.pillSymbolName = A11y.statusPillAccessibility(state: .checking).symbolName
+                r.pillAccessibilityLabel = UICopy.StatusMenu.a11yNotCheckedYet
+                r.protectionText = UICopy.Dashboard.statusNotCheckedYet
+            } else if unknown {
+                r.pillText = UICopy.Dashboard.pillUnknown + (armed ? " \u{00B7} ARMED" : " \u{00B7} OFF")
+                r.pillTint = UITheme.warning
+                r.pillSymbolName = "questionmark.circle.fill"
+                r.pillAccessibilityLabel = UICopy.StatusMenu.a11yCouldNotCheckPhone
+                r.pillAccessibilityHelp = UICopy.Dashboard.statusCouldNotCheck
+                r.protectionText = UICopy.Dashboard.statusCouldNotCheck
+            } else if !armed {
+                r.pillText = UICopy.Dashboard.pillNotArmed
+                r.pillTint = .systemGray
+                r.pillSymbolName = A11y.statusPillAccessibility(state: .idle, armed: false).symbolName
+                r.pillAccessibilityLabel = A11y.statusPillAccessibility(state: .idle, armed: false).label
+                r.protectionText = UICopy.Dashboard.statusNotArmed
+            } else {
+                r.pillText = UICopy.Dashboard.pillArmed
+                r.pillTint = screenLockFault ? UITheme.warning : UITheme.statusStyle(for: .idle).tint
+                r.pillSymbolName = A11y.statusPillAccessibility(state: .idle, armed: true).symbolName
+                r.pillAccessibilityLabel = screenLockFault
+                    ? UICopy.StatusMenu.a11yScreenLockNotImmediate
+                    : A11y.statusPillAccessibility(state: .idle, armed: true).label
+                r.protectionText = chimeOnly
+                    ? UICopy.Dashboard.statusArmedChimeOnly
+                    : UICopy.Dashboard.statusArmedSirenOn
+            }
+        }
+
+        // Captions under the protection sentence: setup hint only while
+        // setup is incomplete (brief §1), screen-lock fault whenever present.
+        let setupIncomplete = !enrolled || neverChecked
+        if setupIncomplete, state == .idle {
+            r.captionTexts.append(UICopy.Dashboard.setupHint)
+        }
+        if screenLockFault, state == .idle {
+            r.captionTexts.append(UICopy.Dashboard.statusScreenLockNotImmediate)
+        }
+        if engine.holdUnverified, state == .idle {
+            r.captionTexts.append(UICopy.Dashboard.holdUnverifiedCaption)
+        }
+        if !engine.batteryInfoForUI.onAC, let pct = engine.batteryInfoForUI.percent,
+           pct <= engine.settings.batteryFloorPercent {
+            r.captionTexts.append(UICopy.Dashboard.batteryCriticalCaption(pct))
+        }
+        if engine.sirenDegraded, state == .alarming {
+            r.captionTexts.append(UICopy.Dashboard.sirenDegradedCaption)
+        }
+
+        r.phoneText = phoneEvidenceText(state: state, enrolled: enrolled,
+                                        neverChecked: neverChecked, unknown: unknown)
+        r.phoneIsDimmed = !armed || snoozed
+        r.alertsText = alertsText()
+        if state == .alarming {
+            r.armTitle = UICopy.Dashboard.stopSirenButton
+        } else if state == .warning {
+            r.armTitle = UICopy.Dashboard.cancelWarningButton
+        } else {
+            r.armTitle = snoozed
+                ? UICopy.Dashboard.snoozedArmButton
+                : (armed ? UICopy.Dashboard.turnProtectionOff : UICopy.Dashboard.turnProtectionOn)
+        }
+        r.snoozeTitle = snoozed ? "Cancel snooze" : UICopy.Dashboard.snoozeButton
+        r.panicEnabled = state != .alarming
+        return r
+    }
+
+    /// Line 3 — phone evidence, orthogonal to protection state (brief §2).
+    /// UNKNOWN is always "couldn't check", never absence (brief §2 rule).
+    private func phoneEvidenceText(state: EngineState, enrolled: Bool,
+                                   neverChecked: Bool, unknown: Bool) -> String {
+        if state == .checking { return UICopy.Dashboard.checkingPhone }
+        if let transientPhoneText, engine.lastCheckAt == transientBaseStamp,
+           state != .warning, state != .alarming {
+            return transientPhoneText
+        }
+        if !enrolled { return UICopy.StatusMenu.statusPhoneNotSetUp }
+        if neverChecked {
+            return "\(UICopy.EmptyStates.noChecksYet) — tap \(UICopy.Dashboard.checkPhoneButton)"
+        }
+        let stamp = engine.lastCheckAt
+        switch engine.lastResult {
+        case "FOUND":
+            var text = "Phone nearby — last check \(stamp), answered"
+            if let band = signalBandWord() { text += ", signal \(band)" }
+            return text
+        case "NOT_FOUND":
+            return "\(UICopy.TestResults.phoneDidNotAnswer) — last check \(stamp)"
+        case "UNKNOWN":
+            return "\(UICopy.TestResults.couldNotCheck) — last check \(stamp) (Bluetooth?)"
+        default:
+            return unknown
+                ? "\(UICopy.TestResults.couldNotCheck) — last check \(stamp) (Bluetooth?)"
+                : "\(UICopy.EmptyStates.noChecksYet) — tap \(UICopy.Dashboard.checkPhoneButton)"
+        }
+    }
+
+    /// RSSI band word only (brief §1/§7#4); raw dBm stays in the Log.
+    /// Thresholds: ≥ −60 dBm strong, ≥ −80 okay, below that weak.
+    private func signalBandWord() -> String? {
+        guard let dbm = Int(engine.lastRSSI.trimmingCharacters(in: .whitespaces)) else { return nil }
+        if dbm >= -60 { return "strong" }
+        if dbm >= -80 { return "okay" }
+        return "weak"
+    }
+
+    /// Line 4 — alerts from engine.notifyStatus + configured methods.
+    private func alertsText() -> String {
+        let queued = Notifier.queuedCount
+        if queued > 0 {
+            return "Phone alerts: \(queued) saved — will retry"
+        }
+        guard !engine.settings.notifyMethods.isEmpty else {
+            return engine.settings.alarmMode == .chimeOnly
+                ? "Phone alerts: Off — chime only on this Mac"
+                : "Phone alerts: Off — siren only"
+        }
+        let status = engine.notifyStatus.trimmingCharacters(in: .whitespaces)
+        if status == "queue empty" { return "Phone alerts: ready" }
+        if status == "sent" { return "Phone alerts: Sent" }
+        if status == "not sent" { return "Phone alerts: Not sent yet" }
+        if status == "not configured" {
+            return "Phone alerts: \(UICopy.Notifications.statusNotConfigured)"
+        }
+        if status.hasPrefix("queued:") {
+            return UICopy.Notifications.statusQueuedFlush(
+                String(status.dropFirst("queued:".count)).trimmingCharacters(in: .whitespaces))
+        }
+        if status.hasPrefix("queued send failed:") {
+            return UICopy.Notifications.statusFailed(
+                String(status.dropFirst("queued send failed:".count)).trimmingCharacters(in: .whitespaces))
+        }
+        if status.hasPrefix("failed:") {
+            return UICopy.Notifications.statusFailed(
+                String(status.dropFirst("failed:".count)).trimmingCharacters(in: .whitespaces))
+        }
+        return "Phone alerts: \(status)"
+    }
+
+    private func snoozedUntilText() -> String {
+        guard let until = engine.settings.snoozedUntil else { return "" }
+        let formatter = DateFormatter()
+        formatter.dateStyle = .none
+        formatter.timeStyle = .short
+        return formatter.string(from: until)
+    }
+
+    // MARK: Alarm pulse (task §2: one slow subtle pulse, alarming only)
+
+    private func updateAlarmPulse() {
+        if engine.state == .alarming {
+            if !alarmPulseRunning {
+                Motion.alarmPulse(pillContainer)
+                alarmPulseRunning = true
+            }
+        } else {
+            stopAlarmPulseIfRunning()
+        }
+    }
+
+    private func stopAlarmPulseIfRunning() {
+        guard alarmPulseRunning else { return }
+        Motion.stopAlarmPulse(pillContainer)
+        alarmPulseRunning = false
+    }
+
+    // MARK: Announcements (edge-triggered; first refresh records silently)
+
+    private func announceStateChanges() {
+        let now = Snapshot(state: engine.state, armed: engine.armed, snoozed: engine.snoozed)
+        defer { lastSnapshot = now }
+        guard let prev = lastSnapshot, prev != now else { return }
+
+        if engine.state != prev.state {
+            switch engine.state {
+            case .warning:
+                A11y.announce(engine.lastResult == "UNKNOWN"
+                    ? UICopy.Dashboard.statusWarningCouldNotCheck
+                    : UICopy.StatusMenu.announcementWarning)
+                return
+            case .alarming:
+                A11y.announce(UICopy.StatusMenu.announcementAlarming)
+                return
+            default:
+                break
+            }
+            if prev.state == .alarming {
+                A11y.announce("BAT siren stopped.") // no UICopy string exists
+                return
+            }
+            if prev.state == .warning, engine.state != .warning {
+                A11y.announce(UICopy.StatusMenu.announcementWarningCleared)
+                return
+            }
+        }
+        // Arm/snooze announcements are owned by UIController (single
+        // announcer, audit L1); the dashboard keeps warning/alarming/stopped.
+    }
+
+    // MARK: - Layout (manual frames, top-down; height follows content)
+
+    private func measuredHeight(_ text: String, font: NSFont, width: CGFloat) -> CGFloat {
+        guard !text.isEmpty else { return 0 }
+        let rect = (text as NSString).boundingRect(
+            with: NSSize(width: width, height: 2000),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font])
+        return ceil(rect.height)
+    }
+
+    private func setPillSymbol(_ name: String, tint: NSColor, highContrast: Bool) {
+        // UITheme.statusPill's fallback pattern: a missing glyph must never
+        // take the pill's text down with it.
+        for candidate in [name, "circle.fill"] {
+            if let image = NSImage(systemSymbolName: candidate, accessibilityDescription: pillLabel.stringValue) {
+                pillSymbolView.image = image.withSymbolConfiguration(
+                    NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
+                break
+            }
+        }
+        pillSymbolView.contentTintColor = highContrast ? UITheme.labelColor : tint
+    }
+
+    // Measurements come from the resolved strings, not the labels:
+    // Motion.transitionState swaps pill/protection text asynchronously
+    // (midpoint of the cross-fade), so label stringValues can still hold
+    // the previous state's text when layout runs.
+    private func layout(_ r: Resolved) {
+        let contentWidth = width - pad * 2
+        let headerHeight: CGFloat = 24
+        let pillHeight: CGFloat = 20
+        let pillTextWidth = ceil((r.pillText as NSString)
+            .size(withAttributes: [.font: UITheme.pillFont]).width)
+        let pillWidth = max(72, UITheme.spacingS * 2 + 12 + UITheme.spacingXS + pillTextWidth)
+
+        let protectionHeight = measuredHeight(r.protectionText,
+                                              font: UITheme.valueFont, width: contentWidth)
+        let captionHeight = measuredHeight(r.captionTexts.joined(separator: "\n"),
+                                           font: UITheme.captionFont, width: contentWidth)
+        let phoneHeight = measuredHeight(r.phoneText,
+                                         font: UITheme.valueFont, width: contentWidth)
+        let alertsHeight = measuredHeight(testAlertInFlight
+                                            ? UICopy.Dashboard.sendingTestAlert : r.alertsText,
+                                          font: UITheme.captionFont, width: contentWidth)
+
+        for button in allButtons {
+            button.sizeToFit()
+            var frame = button.frame
+            frame.size.height = 28
+            button.frame = frame
+            _ = A11y.hitTarget(button, atLeast: 28)
+        }
+
+        // Distance-from-top offsets, then one conversion at the end
+        // (AppKit frames are bottom-up; total height is known only after
+        // every wrapped text block has been measured).
+        var y = 12 + headerHeight + UITheme.spacingS
+        let protectionTop = y; y += protectionHeight + UITheme.spacingXS
+        let captionTop = y; y += captionHeight + (captionHeight > 0 ? UITheme.spacingXS : 0)
+        let phoneTop = y; y += phoneHeight + UITheme.spacingXS
+        let alertsTop = y; y += alertsHeight + UITheme.spacingM
+        let separator1Top = y; y += 1 + UITheme.spacingS
+        let row1Top = y; y += 28 + UITheme.spacingS
+        let row2Top = y; y += 28 + UITheme.spacingS
+        let separator2Top = y; y += 1 + UITheme.spacingS
+        let row3Top = y; y += 28
+        let totalHeight = y + 12
+
+        func rect(top: CGFloat, x: CGFloat, w: CGFloat, h: CGFloat) -> NSRect {
+            NSRect(x: x, y: totalHeight - top - h, width: w, height: h)
+        }
+
+        shieldView.frame = rect(top: 12, x: pad, w: 20, h: 20)
+        titleLabel.frame = rect(top: 12, x: pad + 26, w: 140, h: 20)
+        pillContainer.frame = rect(top: 12 + (headerHeight - pillHeight) / 2,
+                                   x: width - pad - pillWidth, w: pillWidth, h: pillHeight)
+        pillSymbolView.frame = NSRect(x: UITheme.spacingS, y: (pillHeight - 12) / 2, width: 12, height: 12)
+        pillLabel.frame = NSRect(x: UITheme.spacingS + 12 + UITheme.spacingXS, y: 2,
+                                 width: pillTextWidth + 2, height: pillHeight - 4)
+
+        protectionLabel.frame = rect(top: protectionTop, x: pad, w: contentWidth, h: protectionHeight)
+        captionLabel.frame = rect(top: captionTop, x: pad, w: contentWidth, h: captionHeight)
+        phoneLabel.frame = rect(top: phoneTop, x: pad, w: contentWidth, h: phoneHeight)
+        alertsLabel.frame = rect(top: alertsTop, x: pad, w: contentWidth, h: alertsHeight)
+
+        let separators = view.subviews.compactMap { $0 as? NSBox }
+        if separators.count > 0 {
+            separators[0].frame = rect(top: separator1Top, x: pad, w: contentWidth, h: 1)
+        }
+        if separators.count > 1 {
+            separators[1].frame = rect(top: separator2Top, x: pad, w: contentWidth, h: 1)
+        }
+
+        armButton.frame = rect(top: row1Top, x: pad, w: armButton.frame.width, h: 28)
+        snoozeButton.frame = rect(top: row1Top, x: pad + armButton.frame.width + UITheme.spacingS,
+                                  w: snoozeButton.frame.width, h: 28)
+        checkPhoneButton.frame = rect(top: row2Top, x: pad, w: checkPhoneButton.frame.width, h: 28)
+        testAlertButton.frame = rect(top: row2Top, x: pad + checkPhoneButton.frame.width + UITheme.spacingS,
+                                     w: testAlertButton.frame.width, h: 28)
+        panicButton.frame = rect(top: row3Top, x: pad, w: panicButton.frame.width, h: 28)
+        let logX = width - pad - logButton.frame.width
+        let settingsX = logX - UITheme.spacingS - settingsButton.frame.width
+        settingsButton.frame = rect(top: row3Top, x: settingsX, w: settingsButton.frame.width, h: 28)
+        logButton.frame = rect(top: row3Top, x: logX, w: logButton.frame.width, h: 28)
+
+        storedContentSize = NSSize(width: width, height: totalHeight)
+        preferredContentSize = storedContentSize
+        var rootFrame = view.frame
+        rootFrame.size = storedContentSize
+        view.frame = rootFrame
+    }
+
+    // MARK: - Actions (engine mutations only via buttons, then refresh)
+
+    private var isCheckingPhoneManually = false
+
+    @objc private func toggleArm() {
+        Motion.pressFeedback(armButton)
+        // No Engine.toggleArm exists; same toggle UI.swift uses today.
+        if engine.state == .warning || engine.state == .alarming || (engine.armed && !engine.snoozed) { engine.disarmNow() } else { engine.armNow() }
+        refresh()
+    }
+
+    @objc private func toggleSnooze() {
+        Motion.pressFeedback(snoozeButton)
+        // While snoozed the button is "Cancel snooze" and re-arms now
+        // (brief §5); calling snooze() again would only extend it silently.
+        if engine.snoozed { engine.armNow() } else { engine.snooze(minutes: 60) }
+        refresh()
+    }
+
+    /// Menu-bar manual check result lands here (transient phone line).
+    func showManualCheckResult(_ text: String) {
+        transientPhoneText = text
+        transientBaseStamp = engine.lastCheckAt
+        refresh()
+    }
+
+
+    @objc private func checkPhone() {
+        guard engine.state != .checking, !isCheckingPhoneManually else { return }
+        Motion.pressFeedback(checkPhoneButton)
+        isCheckingPhoneManually = true
+        transientPhoneText = UICopy.Dashboard.checkingPhone
+        transientBaseStamp = engine.lastCheckAt
+        checkPhoneButton.isEnabled = false
+        refresh()
+        engine.testPageNow { [weak self] outcome in
+            guard let self else { return }
+            self.isCheckingPhoneManually = false
+            self.checkPhoneButton.isEnabled = true
+            let word: String
+            switch outcome.result {
+            case .found: word = UICopy.TestResults.phoneFound
+            case .notFound: word = UICopy.TestResults.phoneDidNotAnswer
+            case .unknown: word = UICopy.TestResults.couldNotCheck
+            }
+            let detail = outcome.detail.trimmingCharacters(in: .whitespacesAndNewlines)
+            let stamp = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short)
+            let resultText = detail.isEmpty ? word : "\(word) — \(detail)"
+            transientPhoneText = "Manual check \(stamp) — \(resultText)"
+            transientBaseStamp = engine.lastCheckAt
+            self.refresh()
+            // announceStateChanges already spoke if this landed in WARNING.
+            if self.engine.state != .warning, self.engine.state != .alarming {
+                A11y.announce(resultText)
+            }
+            if self.view.window != nil { self.view.window?.makeFirstResponder(self.checkPhoneButton) }
+        }
+    }
+
+    @objc private func sendTestAlert() {
+        guard !testAlertInFlight else { return }
+        Motion.pressFeedback(testAlertButton)
+        testAlertInFlight = true
+        testAlertButton.isEnabled = false
+        refresh()
+        engine.sendTestNotification { [weak self] _, message in
+            guard let self else { return }
+            testAlertInFlight = false
+            testAlertButton.isEnabled = true
+            refresh()
+            if self.view.window != nil { self.view.window?.makeFirstResponder(self.testAlertButton) }
+            A11y.announce(message)
+        }
+    }
+
+    @objc private func confirmPanic() {
+        guard panicButton.isEnabled else { return }
+        Motion.pressFeedback(panicButton)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = UICopy.Dashboard.panicConfirmTitle
+        alert.informativeText = "\(UICopy.Notifications.panicBody) Sound the siren now?"
+        alert.addButton(withTitle: UICopy.Settings.cancelButton)
+        alert.addButton(withTitle: UICopy.Dashboard.soundSirenButton)
+        // Default button is Cancel (first added, Esc-safe per brief §5).
+        guard alert.runModal() == .alertSecondButtonReturn else { refresh(); return }
+        engine.panicNow()
+        refresh() // alarming edge in refresh() announces + starts the pulse
+    }
+
+    @objc private func openSettings() {
+        Motion.pressFeedback(settingsButton)
+        onOpenSettings()
+    }
+
+    @objc private func openLog() {
+        Motion.pressFeedback(logButton)
+        onOpenLog()
+    }
+}

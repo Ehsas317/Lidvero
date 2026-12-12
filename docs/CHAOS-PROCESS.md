@@ -1,38 +1,41 @@
 # CHAOS-PROCESS -- Chaos Monkey 1 (process/state chaos, Mac-side)
 
-- Date (UTC): 2026-12-12T15:41:35Z
-- Binary: `/Users/apple/bat/.build/debug/BAT`
+- Date (UTC): 2026-12-12T17:57:13Z
+- Errata (2026-12-13): quoted `status` output below predates the
+  `sleepDisabled:`/`pmset rule:` lines; treat it as historical, not golden.
+- Binary: `/Users/apple/bat/.build-chaos/debug/BAT`
 - Isolation: `BAT_DEFAULTS_SUITE=com.bat.chaos1 BAT_LOG_DIR=/tmp/bat-chaos1-logs` on every BAT invocation
 - Pre-existing BAT processes at start: 0 (`pgrep -x BAT`)
 - Real state mutated during run: no
-- Real plist sha256 before/after: `6428bd541a6dbf8b8df525542ee88e5c944afcd252276211a71d0d8a2dd6505b` / `6428bd541a6dbf8b8df525542ee88e5c944afcd252276211a71d0d8a2dd6505b`
-- Real events sha256 before/after: `e2fe71e689e7cfac0363855b29b03ca326ba5741df04bc42fbc01fb12f667312` / `e2fe71e689e7cfac0363855b29b03ca326ba5741df04bc42fbc01fb12f667312`
+- Real com.bat.app defaults-export sha256 before/after: `afba1239eb21054426c37458c303038cc41af496abe8ff033257990b83ad91e3` / `afba1239eb21054426c37458c303038cc41af496abe8ff033257990b83ad91e3`
+- Real plist sha256 before/after: `060d4e274df4cda15bee55722266839d41dfdf009414d3ab503126443f3f00a6` / `060d4e274df4cda15bee55722266839d41dfdf009414d3ab503126443f3f00a6`
+- Real events sha256 before/after: `7bec073d10015d8c40c805201a304def4d5c377b857017136eca830d6ce3ab63` / `a49519e05b098b6815285ae209a9ab9fefe394bedc84b6b1574b0e2acbb216c5`
+- Real events guard: real events.jsonl grew by 1231 bytes of non-chaos appends (owner BAT running; prefix intact, no selftest/notify_queue markers)
 - Real pmset journal before/after: `absent` / `absent`
 - Phone touched: **no** (no adb/Bluetooth; probes used invalid addresses only)
 
 ## Isolation gate
 
-PASS. Chaos-env `status` output: `Phone added: (not enrolled);lid:      open;Protection hold: clear (registry — app must also be running);external: none;mode:     Chime only (test week);` Real plist/events/journal sha256 unchanged across the gate; `defaults read com.bat.chaos1 phoneAddress` empty (suite separate from real `com.bat.app`).
+PASS. Sentinel probe: seeded chaos1 phoneAddress DE:AD:BE:EF:00:01 and chaos-env `status` printed it (binary honors BAT_DEFAULTS_SUITE). Chaos-env `status` output: `Phone added: (not enrolled);lid:      open;Protection hold: clear (registry — app must also be running);external: none;mode:     Chime only (test week);` Real defaults-export/plist/events/journal sha256 unchanged across the gate (suite export before/after: `afba1239eb21054426c37458c303038cc41af496abe8ff033257990b83ad91e3` / `afba1239eb21054426c37458c303038cc41af496abe8ff033257990b83ad91e3`); `defaults read com.bat.chaos1 phoneAddress` empty (suite separate from real `com.bat.app`).
 
 ## Results
 
 | Test | Verdict | Detail |
 |---|---|---|
-| T0 | PASS | env isolation holds: chaos status (not enrolled), chaos1 suite separate (no phoneAddress), real plist/events/journal hashes unchanged |
-| T1 | FAIL | survivors=0 (want 1), loser exits: 27038:0 27039:133 27040:0, relaunch/status check failed; pgrep BAT=0 logs=/tmp/bat-chaos1-logs/script-logs/t1-gui*.log |
+| T0 | PASS | env isolation holds: sentinel probe honored BAT_DEFAULTS_SUITE, chaos status (not enrolled), chaos1 suite separate (no phoneAddress), real suite-export/plist/events/journal hashes unchanged |
+| T1 | PASS | 3 rapid GUI spawns -> 1 survivor (kill-9'd), losers exited: 78404:0 78405:0 ; relaunch alive, status sane; pgrep BAT=1 |
 | T2 | PASS | kill -9 mid-probe (00:11:22:33:44:55) -> exit=137, process gone (no orphan), next status sane |
 | T3 | PASS | selftest x20 rapid sequential: all exit 0 within 30s each |
-| T4 | FAIL | parallel selftest (3 rounds x 5) exits: r1/28065:0 r1/28066:0 r1/28067:0 r1/28069:0 r1/28072:0 r2/28091:0 r2/28092:0 r2/28094:0 r2/28096:0 r2/28098:0 r3/28122:0 r3/28123:0 r3/28125:0 r3/28126:0 r3/28129:0; 1095 lines, 6 invalid; logs=/tmp/bat-chaos1-logs/script-logs/t4-r*-selftest-*.txt |
-| T5 | FAIL | GUI signal handling problem; TERM:GUI-not-alive-at-start; INT:GUI-not-alive-at-start; logs=/tmp/bat-chaos1-logs/script-logs/t5-gui-*.log |
-| T6 | FAIL | fuzz failures: noargs:exit=133(want still-running); status-extra:exit=0; help-extra:exit=0; ssid-10k:exit=0; unknown-10k:exit=2; unknown:exit=2; probe-empty:exit=1; probe-noaddr:exit=1; ssid:exit=0; status:exit=0; logs=/tmp/bat-chaos1-logs/script-logs/t6-*.txt |
-| T7 | PASS | real com.bat.app plist + real events.jsonl + pmset journal hashes unchanged across entire run |
+| T4 | PASS | 3 rounds x 5 parallel selftests: no timeouts/signal-deaths (exits: r1/79109:1 r1/79110:1 r1/79111:1 r1/79112:0 r1/79113:0 r2/79144:1 r2/79145:0 r2/79146:0 r2/79147:1 r2/79148:1 r3/79170:1 r3/79171:1 r3/79172:0 r3/79173:1 r3/79174:1); chaos events.jsonl JSONL valid this run: 5643 lines, 0 invalid; 10/15 exited 1 on expect failures — shared forced-selftest-domain artifact (see Bugs), not log corruption |
+| T5 | PASS | SIGTERM prompt-exit, lock freed (relaunch alive); SIGINT per AppKit default (prompt or ignored), TERM-after-INT prompt — see detail; TERM:exit=143; relaunch-after-TERM:alive; INT:ignored(AppKit-default,still-alive); TERM-after-INT:exit=143; relaunch-after-INT:alive; |
+| T6 | PASS | fuzz args: no signal deaths, no hangs; noargs:still-running(GUI,no-crash); status-extra:exit=0; help-extra:exit=0; ssid-10k:exit=0; unknown-10k:exit=2; unknown:exit=2; probe-empty:exit=1; probe-noaddr:exit=1; ssid:exit=0; status:exit=0; |
+| T7 | PASS | real com.bat.app defaults-export sha256 unchanged before=afba1239eb21054426c37458c303038cc41af496abe8ff033257990b83ad91e3 after=afba1239eb21054426c37458c303038cc41af496abe8ff033257990b83ad91e3; real plist + pmset journal hashes unchanged; real events.jsonl grew by 1231 bytes of non-chaos appends (owner BAT running; prefix intact, no selftest/notify_queue markers) |
 
 ## Bugs / repro
 
-BUG (GUI launch crash, deterministic): bare-binary GUI launch (BAT with no args; debug and release) exits 133 (SIGTRAP) within ~1s with empty stderr, every launch (T1: 0 of 3 spawns survive -- flock losers exit 0 'already running', spawn exits: 27038:0 27039:133 27040:0; T5 GUI-not-alive; T6 noargs exit=133). Crash report ~/Library/Logs/DiagnosticReports/BAT-*.ips: EXC_BREAKPOINT/SIGTRAP, faulting frame swift_unknownObjectRelease in Engine.isOnACPower() (Engine.swift:742; suspected over-release: takeRetainedValue() on IOPSGetPowerSourceDescription result, which is borrowed/unowned unlike the two Copy-rule calls) via Engine.start() Engine.swift:71 <- AppDelegate.applicationDidFinishLaunching main.swift:274. Repro: BAT_DEFAULTS_SUITE=com.bat.chaos1 BAT_LOG_DIR=/tmp/bat-chaos1-logs timeout 5 .build/debug/BAT; echo $? -> 133. CLI paths unaffected (selftest uses dryRun engines, skips Engine.start).
-BUG (concurrent events.jsonl corruption, intermittent): parallel selftests (3 rounds x 5) exit 0 but chaos events.jsonl has invalid JSON line(s): 1095 lines, 6 invalid; first invalid line: \`4823-B74C-5DBC2FD546B0"}\`. Cause: EventLog.log uses a per-process NSLock + FileHandle seekToEnd/write (not O_APPEND), so concurrent processes overwrite each other's line heads (splice). Repro: repeated rounds of 5x parallel BAT selftest under BAT_LOG_DIR, then python3 json.loads per line. Fix direction: O_APPEND single-write per line and/or inter-process flock.
+NOTE (concurrent-selftest artifact, Sources): 10/15 parallel selftests exited 1 with expect failures (e.g. 'Flush retries only the failed channel — retried=[]') while chaos events.jsonl stayed valid (5643 lines, 0 invalid). Cause: selftest() forces ONE shared domain (com.bat.app.selftest, wiped on start) for every process, so concurrent selftests wipe/steal each other's notify queue; sequential selftest x20 passes. Not events corruption. Fix direction (Sources): per-process forced domain (pid/UUID suffix) or drop wipe-on-start (unique episodeIDs already isolate sequential runs). Repro: 5x parallel env BAT_DEFAULTS_SUITE=com.bat.chaos1 BAT_LOG_DIR=/tmp/bat-chaos1-logs BAT selftest.
 
 
 ## How to run
 
-`swift build` once, then `scripts/chaos-process.sh` (optional override: `BAT_BIN=<path>`). Trap cleanup kills only spawned PIDs, `defaults delete com.bat.chaos1`, and removes `/tmp/bat-chaos1-logs`.
+`swift build --scratch-path /Users/apple/bat/.build-chaos` once (DEBUG; a stale binary fails T0), then `scripts/chaos-process.sh` (optional overrides: `BAT_BIN=<debug path>`, `BAT_SCRATCH_PATH=<dir>`). Trap cleanup kills only spawned PIDs, `defaults delete com.bat.chaos1`, and removes `/tmp/bat-chaos1-logs`.

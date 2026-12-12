@@ -14,6 +14,7 @@ enum CLI {
         case "selftest": selftest()
         case "status": status()
         case "ssid": ssid()
+        case "install-hold": installHold()
         case "-h", "--help", "help":
             print("""
             BAT — Mac-only lid-triggered anti-theft alarm (see README.md)
@@ -23,6 +24,7 @@ enum CLI {
               bat selftest                               simulated state-machine tests (§10)
               bat status                                 armed / lid / phone / last check
               bat ssid                                   current Wi-Fi SSID/BSSID probe (spike)
+              bat install-hold                             one-time admin prompt: sudoers rule for pmset disablesleep (lid-closed hold)
             """)
             exit(0)
         default:
@@ -35,13 +37,31 @@ enum CLI {
 
     private static func log(_ msg: String) { print(ISO8601DateFormatter().string(from: Date()), msg) }
 
+    private static var gateBSignalSources: [DispatchSourceSignal] = []
+
+    /// Mutating CLI commands (probe/selftest/install-hold) must not run
+    /// against a live GUI instance's holds/journal (audit M10). Fails open
+    /// like the GUI lock if the lock itself is unavailable.
+    private static func requireNoLiveInstance() {
+        let lockPath = NSHomeDirectory() + "/Library/Application Support/BAT/instance.lock"
+        let fd = Darwin.open(lockPath, Darwin.O_CREAT | Darwin.O_RDWR | Darwin.O_NOFOLLOW | Darwin.O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return }
+        if flock(fd, LOCK_EX | LOCK_NB) != 0, errno == EWOULDBLOCK {
+            fputs("BAT already running — quit it before running this command\n", stderr)
+            exit(2)
+        }
+        // fd intentionally never closed: flock held for process lifetime.
+    }
+
     private static func probe(_ args: [String]) -> Never {
+        requireNoLiveInstance()
         guard args.count > 1, let phone = IOBluetoothDevice(addressString: args[1]) else {
             print("usage: bat probe <phone-bluetooth-address> [name|lid]"); exit(1)
         }
         let mode = args.count > 2 ? args[2] : "page"
+        guard ["page", "name", "lid"].contains(mode) else { print("usage: bat probe <addr> [page|name|lid]"); exit(2) }
         func check() -> Bool {
-            if phone.isConnected() { log("FOUND (already connected; disconnect it for a fair test)"); return true }
+            if phone.isConnected() { log("FOUND (already connected; disconnect it for a fair test — not counted)"); return false }
             let start = Date()
             let result = mode == "name"
                 ? phone.remoteNameRequest(nil, withPageTimeout: 8000)
@@ -55,41 +75,31 @@ enum CLI {
         if mode != "lid" {
             var hits = 0
             for _ in 1...20 { if check() { hits += 1 }; Thread.sleep(forTimeInterval: 3) }
-            log("RESULT: \(hits)/20 found"); exit(0)
+            log("RESULT: \(hits)/20 found"); exit(hits > 0 ? 0 : 1)
         }
-        // Gate B
-        let pm = IOPMFindPowerManagement(kIOMainPortDefault)
-        let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
-        func setLidSleep(disabled: Bool) -> kern_return_t {
-            var v: UInt64 = disabled ? 1 : 0
-            return IOConnectCallScalarMethod(pm, 12, &v, 1, nil, nil)
-        }
-        func lidClosed() -> Bool {
-            IORegistryEntryCreateCFProperty(root, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Bool == true
-        }
-        var sources: [DispatchSourceSignal] = []
-        for sig in [SIGINT, SIGTERM, SIGHUP] {
+        // Gate B — exercises the REAL hold (LidController.applyHold:
+        // pmset-verified primary, selector-12 fallback), not selector 12 alone.
+        let lid = LidController(reconcileOwnedHold: false)
+        for sig in [SIGINT, SIGTERM, SIGHUP, SIGQUIT] {
             signal(sig, SIG_IGN)
             let src = DispatchSource.makeSignalSource(signal: sig, queue: .global())
-            src.setEventHandler { _ = setLidSleep(disabled: false); exit(1) }
-            src.resume(); sources.append(src)
+            src.setEventHandler { lid.releaseHold(); exit(1) }
+            src.resume(); gateBSignalSources.append(src)
         }
-        _ = sources
-        let status = setLidSleep(disabled: true)
-        guard status == KERN_SUCCESS else { log("Could not set the flag (code \(status)). Selector 12 failed — use the pmset disablesleep fallback."); exit(1) }
-        log("Flag set. Unplug power and displays, then close the lid.")
-        while !lidClosed() { Thread.sleep(forTimeInterval: 0.2) }
+        guard lid.applyHold() else { log("Hold failed (pmset unverified and selector 12 failed). Run: bat install-hold, then retry."); exit(1) }
+        log("Hold applied (\(lid.isArmed ? "pmset verified" : "selector-12 UNVERIFIED")). Unplug power and displays, then close the lid.")
+        while !lid.lidClosed() { Thread.sleep(forTimeInterval: 0.2) }
         log("LID CLOSED")
         Shell.run("/usr/bin/pmset", ["displaysleepnow"])
         for attempt in 1...3 { log("attempt \(attempt)"); if check() { break } }
         for second in 1...60 {
-            log("awake \(second)s  lidClosed=\(lidClosed())")
+            log("awake \(second)s  lidClosed=\(lid.lidClosed())")
             if second % 5 == 1 { Shell.run("/usr/bin/afplay", ["/System/Library/Sounds/Sosumi.aiff"]) }
             Thread.sleep(forTimeInterval: 1)
         }
-        _ = setLidSleep(disabled: false)
+        lid.releaseHold()
         log("Done. Lid sleep restored. PASS = no time gaps above and you heard the sounds.")
-        if lidClosed() { Shell.run("/usr/bin/pmset", ["sleepnow"]) }
+        if lid.lidClosed() { Shell.run("/usr/bin/pmset", ["sleepnow"]) }
         exit(0)
     }
 
@@ -115,13 +125,30 @@ enum CLI {
 
     private static func status() -> Never {
         let s = BATSettings()
-        let lid = LidController()
+        let lid = LidController(reconcileOwnedHold: false)
         print("Phone added: \(s.phoneAddress.isEmpty ? "(not enrolled)" : s.phoneAddress)")
         print("lid:      \(lid.lidClosed() ? "closed" : "open")")
         print("Protection hold: \(!lid.clamshellCausesSleep() ? "applied" : "clear (registry — app must also be running)")")
+        print("sleepDisabled: \(lid.sleepDisabledNow().map { $0 ? "1 (HELD)" : "0" } ?? "unreadable") (pmset bit)")
+        print("pmset rule:   \(lid.pmsetRuleInstalled() ? "installed (/etc/sudoers.d/bat)" : "NOT installed — run: bat install-hold")")
         print("external: \(lid.hasExternalDisplay() ? "connected (checks skipped)" : "none")")
         print("mode:     \(s.alarmMode.rawValue)")
-        exit(0)
+        exit(lid.sleepDisabledNow() == nil ? 1 : 0)
+    }
+
+    /// One-time: install the scoped sudoers rule so `sudo -n pmset -a
+    /// disablesleep 0|1` works with no runtime prompt (Insomnia/AlwaysOn
+    /// pattern). This is the ONLY password BAT ever asks for.
+    private static func installHold() -> Never {
+        requireNoLiveInstance()
+        let lid = LidController(reconcileOwnedHold: false)
+        if lid.installPmsetRule() {
+            print("OK — /etc/sudoers.d/bat installed and verified (sudo -n pmset works). BAT will never ask for a password again.")
+            print("Remove it any time with: sudo rm /etc/sudoers.d/bat && sudo pmset -a disablesleep 0")
+            exit(0)
+        }
+        print("FAILED — rule not installed or unverified (cancelled at the prompt?). Check with: bat status — the sudoers file may exist even when verification failed.")
+        exit(1)
     }
 
     // Spike: production use needs Location grant + stable signing (spike verdict pending owner run).
@@ -135,7 +162,7 @@ enum CLI {
         if let name = iface?.interfaceName, !name.isEmpty {
             print("Interface: \(name)")
         }
-        exit(0)
+        exit(iface?.ssid() != nil || iface?.bssid() != nil ? 0 : 1)
     }
 
     // MARK: Simulated state-machine tests (spec §10) — fake detector, no hardware touched
@@ -143,6 +170,18 @@ enum CLI {
     @MainActor
     private static func runSelftest() async -> Int32 {
         var failures = 0
+        // Whole-suite hermeticity (audit H1/H2): journal + event log point
+        // at per-run temp files for EVERY section, never the real ones.
+        let journalOverrideURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bat-selftest-\(UUID().uuidString)/episode.json")
+        let eventLogOverrideURL = journalOverrideURL.deletingLastPathComponent().appendingPathComponent("events.jsonl")
+        EpisodeJournalStore.fileURLOverride = journalOverrideURL
+        EventLog.fileURLOverride = eventLogOverrideURL
+        defer {
+            EpisodeJournalStore.fileURLOverride = journalOverrideURL
+            EventLog.fileURLOverride = nil
+            try? FileManager.default.removeItem(at: journalOverrideURL.deletingLastPathComponent())
+        }
         func expect(_ name: String, _ cond: Bool, _ detail: String = "") {
             print("\(cond ? "PASS" : "FAIL")  \(name)\(detail.isEmpty ? "" : " — \(detail)")")
             if !cond { failures += 1 }
@@ -155,7 +194,16 @@ enum CLI {
             s.warningSeconds = 1; s.alarmSeconds = 1; s.retries = 1
             s.phoneAddress = "AA:BB:CC:DD:EE:FF"
             s.notifyMethodRaw = NotifyMethod.none.rawValue
+            // Hermetic: the corroborating probes are hardware-dependent (the
+            // owner's plugged-in phone would otherwise upgrade a BT miss), so
+            // every engine starts with them OFF unless a test enables one.
+            s.lanProbeEnabled = false; s.usbProbeEnabled = false; s.lanKnownIPs = ""
+            s.snoozedUntil = nil // shared suite: an earlier test's snooze must not skip later episodes
             e.settings = s
+            // Hermetic lock state: tests must not depend on the host screen
+            // being locked/unlocked (2026-12-12 flake when run locked).
+            // Tests that care override lockStateProvider after makeEngine.
+            e.lockStateProvider = { false }
             return e
         }
         func poll(_ engine: Engine, until pred: @escaping (EngineState) -> Bool, timeout: Double = 5) async -> Bool {
@@ -170,7 +218,16 @@ enum CLI {
         // 1. FOUND -> sleeps (dry-run: back to idle), no warning.
         let e1 = makeEngine([outcome(.found)])
         e1.handleLidClosed()
-        expect("FOUND beside Mac, locked", await poll(e1) { $0 == .idle }, "state=\(e1.state.rawValue) result=\(e1.lastResult)")
+        var history1: [EngineState] = []
+        do {
+            let end1 = Date().addingTimeInterval(5)
+            while Date() < end1 {
+                if history1.last != e1.state { history1.append(e1.state) }
+                if e1.state == .idle { break }
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+        }
+        expect("FOUND beside Mac, locked, no WARNING", e1.state == .idle && !history1.contains(.warning), "state=\(e1.state.rawValue) result=\(e1.lastResult) history=\(history1.map { $0.rawValue })")
         expect("FOUND records RSSI", e1.lastRSSI != "—")
 
         // 2. NOT_FOUND -> WARNING -> (chime-only) suppressed -> idle.
@@ -193,32 +250,47 @@ enum CLI {
         // 3. UNKNOWN -> chime only, never reported absent.
         let e3 = makeEngine([outcome(.unknown)])
         e3.handleLidClosed()
-        expect("UNKNOWN stays UNKNOWN (no siren)", await poll(e3) { $0 == .idle } && e3.lastResult == "UNKNOWN")
+        var history3: [EngineState] = []
+        do {
+            let end3 = Date().addingTimeInterval(5)
+            while Date() < end3 {
+                if history3.last != e3.state { history3.append(e3.state) }
+                if e3.state == .idle { break }
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+        }
+        expect("UNKNOWN stays UNKNOWN (no siren, no warning)", e3.state == .idle && e3.lastResult == "UNKNOWN" && !history3.contains(.warning), "state=\(e3.state.rawValue) result=\(e3.lastResult) history=\(history3.map { $0.rawValue })")
 
         // 4. Unlock during WARNING cancels.
         let e4 = makeEngine([outcome(.notFound)])
         e4.handleLidClosed()
-        _ = await poll(e4) { $0 == .warning }
+        let sawWarning4 = await poll(e4) { $0 == .warning }
         e4.handleUnlock()
-        expect("Unlock during warning cancels", e4.state == .idle)
+        expect("Unlock during warning cancels", sawWarning4 && e4.state == .idle, "sawWarning=\(sawWarning4) state=\(e4.state.rawValue)")
 
         // 5. Lid reopened during CHECKING cancels; late result ignored.
         final class SlowFake: PhoneDetector, Sendable {
+            let done = DispatchSemaphore(value: 0)
             func checkOnce(address: String, timeoutSlots: UInt16, allowAlreadyConnected: Bool) -> CheckOutcome {
                 Thread.sleep(forTimeInterval: 0.8)
+                done.signal()
                 return .init(result: .found, rssi: -40, attempts: 1, elapsed: 0.8, detail: "slow fake")
             }
             func checkWithRetries(address: String, retries: Int, timeoutSlots: UInt16, allowAlreadyConnected: Bool) -> CheckOutcome {
                 checkOnce(address: address, timeoutSlots: timeoutSlots, allowAlreadyConnected: allowAlreadyConnected)
             }
         }
+        let slow5 = SlowFake()
         let e5 = makeEngine([])
-        e5.detector = SlowFake()
+        e5.lidClosedProvider = { false }
+        e5.detector = slow5
         e5.handleLidClosed()
         try? await Task.sleep(nanoseconds: 200_000_000)
+        let wasChecking5 = e5.state == .checking
         e5.handleLidOpened()
-        try? await Task.sleep(nanoseconds: 1_200_000_000)
-        expect("Lid reopen cancels check, late result ignored", e5.state == .idle && e5.lastResult == "—", "state=\(e5.state.rawValue) result=\(e5.lastResult)")
+        _ = slow5.done.wait(timeout: .now() + 3)
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        expect("Lid reopen cancels check, late result ignored", wasChecking5 && e5.state == .idle && e5.lastResult == "—", "wasChecking=\(wasChecking5) state=\(e5.state.rawValue) result=\(e5.lastResult)")
 
         // 6. Notification unavailable: siren path unaffected (warning still entered, failure queued).
         let queuedBefore = Notifier.queuedCount
@@ -240,17 +312,505 @@ enum CLI {
         expect("Notify failure is queued for retry", queuedAfter > queuedBefore, "queued \(queuedBefore)->\(queuedAfter)")
 
         // 7. Unlock during CHECKING cancels; the late result is ignored.
+        let slow7 = SlowFake()
         let e7 = makeEngine([])
-        e7.detector = SlowFake()
+        e7.detector = slow7
         e7.handleLidClosed()
         try? await Task.sleep(nanoseconds: 200_000_000)
+        let wasChecking7 = e7.state == .checking
         e7.handleUnlock()
         let idleAfterUnlock = e7.state == .idle
-        try? await Task.sleep(nanoseconds: 1_200_000_000)
-        expect("Unlock during check cancels, late result ignored", idleAfterUnlock && e7.state == .idle && e7.lastResult == "—", "state=\(e7.state.rawValue) result=\(e7.lastResult)")
+        _ = slow7.done.wait(timeout: .now() + 3)
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        expect("Unlock during check cancels, late result ignored", wasChecking7 && idleAfterUnlock && e7.state == .idle && e7.lastResult == "—", "wasChecking=\(wasChecking7) state=\(e7.state.rawValue) result=\(e7.lastResult)")
+
+        // 8. Presence fusion: a corroborating LAN/USB signal upgrades a
+        //    Bluetooth miss to FOUND. Probes are OFF by default, so a plain
+        //    Bluetooth miss must stay a miss (no behaviour change by default).
+        do {
+            let e8 = makeEngine([outcome(.notFound)])
+            e8.presenceProbe = { _, _, _ in (true, false) } // LAN says present
+            e8.handleLidClosed()
+            _ = await poll(e8) { $0 == .idle }
+            expect("Fusion off by default: BT miss stays NOT_FOUND", e8.lastResult == "NOT_FOUND", "result=\(e8.lastResult)")
+        }
+        do {
+            let e8b = makeEngine([outcome(.notFound)])
+            var s8 = e8b.settings
+            s8.lanProbeEnabled = true
+            e8b.settings = s8
+            e8b.presenceProbe = { _, _, _ in (true, false) }
+            e8b.handleLidClosed()
+            _ = await poll(e8b) { $0 == .idle }
+            expect("LAN corroboration upgrades BT miss to FOUND", e8b.lastResult == "FOUND", "result=\(e8b.lastResult)")
+        }
+        do {
+            let e8c = makeEngine([outcome(.unknown)])
+            var s8c = e8c.settings
+            s8c.usbProbeEnabled = true
+            e8c.settings = s8c
+            e8c.presenceProbe = { _, _, _ in (false, true) }
+            e8c.handleLidClosed()
+            _ = await poll(e8c) { $0 == .idle }
+            expect("USB corroboration upgrades UNKNOWN to FOUND", e8c.lastResult == "FOUND", "result=\(e8c.lastResult)")
+        }
+
+        // 9. Multi-channel: a partial outage queues ONLY the failed channel, so
+        //    the healthy leg is never re-sent on retry.
+        do {
+            var s9 = BATSettings()
+            s9.notifyMethods = [.ntfy, .telegram]
+            // Unique per run: a fixed ID would merge into a previous run's
+            // leftover queue entry (backoff included) and flush as "not due".
+            let episodeID = "selftest-partial-\(UUID().uuidString)"
+            let payload = Notifier.Payload(title: "BAT selftest partial", body: "partial outage", episodeID: episodeID)
+            let lock = NSLock()
+            var sent: [NotifyMethod] = []
+            let sender: Notifier.Sender = { method, payload, done in
+                if payload.episodeID == episodeID {
+                    lock.lock(); sent.append(method); lock.unlock()
+                }
+                done(method == .telegram, method == .telegram ? "sent" : "ntfy down")
+            }
+            var failed: [NotifyMethod] = []
+            let fanSem = DispatchSemaphore(value: 0)
+            Notifier.fanOut(settings: s9, payload: payload, methods: [.ntfy, .telegram], sender: sender) { outcomes in
+                failed = outcomes.filter { !$0.ok }.map(\.method)
+                fanSem.signal()
+            }
+            let fanOK = await Task.detached { fanSem.wait(timeout: .now() + 5) == .success }.value
+            expect("fanOut completes within timeout", fanOK)
+            expect("Partial failure identifies the failed channel", failed == [.ntfy], "failed=\(failed)")
+            Notifier.enqueue(payload, pendingMethods: failed)
+            lock.lock(); sent.removeAll(); lock.unlock()
+            let flushSem = DispatchSemaphore(value: 0)
+            Notifier.flush(settings: s9, sender: sender) { _, _ in flushSem.signal() }
+            let flushOK = await Task.detached { flushSem.wait(timeout: .now() + 5) == .success }.value
+            expect("flush completes within timeout", flushOK)
+            lock.lock(); let retried = sent; lock.unlock()
+            expect("Flush retries only the failed channel", retried == [.ntfy], "retried=\(retried)")
+        }
+
+        // MARK: Wave A — assertions / journal / lock fallback (temp journal override, no real defaults beyond isolated suite)
+
+        let waveFM = FileManager.default
+        let waveDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("bat-selftest-waveA-\(UUID().uuidString)", isDirectory: true)
+        let waveFile = waveDir.appendingPathComponent("episode.json")
+        let waveTmp = waveDir.appendingPathComponent("episode.json.tmp")
+        defer {
+            EpisodeJournalStore.fileURLOverride = journalOverrideURL
+            try? waveFM.removeItem(at: waveDir)
+        }
+        func resetWaveJournal() {
+            try? waveFM.removeItem(at: waveFile)
+            try? waveFM.removeItem(at: waveTmp)
+            if let items = try? waveFM.contentsOfDirectory(atPath: waveDir.path) {
+                for name in items where name.hasPrefix("episode.json.corrupt-") {
+                    try? waveFM.removeItem(at: waveDir.appendingPathComponent(name))
+                }
+            }
+        }
+
+        // A1. Assertion refcount (real LidController; disabled mode counts but holds nothing).
+        do {
+            let lid = LidController(reconcileOwnedHold: false)
+            lid.assertionsEnabled = true
+            lid.forceReleaseIdleAssertions()
+            let ok1 = lid.acquireIdleAssertion(reason: "selftest WaveA")
+            let ok2 = lid.acquireIdleAssertion(reason: "selftest WaveA")
+            expect("WaveA assertion acquire x2 held refCount==2",
+                   ok1 && ok2 && lid.idleAssertionHeld && lid.idleAssertionRefCount == 2,
+                   "ok=\(ok1),\(ok2) held=\(lid.idleAssertionHeld) refCount=\(lid.idleAssertionRefCount)")
+            lid.releaseIdleAssertion()
+            lid.releaseIdleAssertion()
+            expect("WaveA assertion release x2 not held",
+                   !lid.idleAssertionHeld && lid.idleAssertionRefCount == 0,
+                   "held=\(lid.idleAssertionHeld) refCount=\(lid.idleAssertionRefCount)")
+            lid.releaseIdleAssertion() // extra release: documented no-op at 0
+            expect("WaveA assertion extra release no-op refCount stays 0",
+                   !lid.idleAssertionHeld && lid.idleAssertionRefCount == 0,
+                   "held=\(lid.idleAssertionHeld) refCount=\(lid.idleAssertionRefCount)")
+            lid.forceReleaseIdleAssertions()
+            expect("WaveA assertion cleanup leaves none held",
+                   !lid.idleAssertionHeld && lid.idleAssertionRefCount == 0)
+
+            // Actual disabled-mode behaviour (LidSleep.swift): acquire returns true,
+            // refcount still increments, but no IOPM assertion is created (held stays false).
+            let dlid = LidController(reconcileOwnedHold: false)
+            dlid.assertionsEnabled = false
+            dlid.forceReleaseIdleAssertions()
+            let dok = dlid.acquireIdleAssertion(reason: "selftest WaveA disabled")
+            expect("WaveA assertion disabled counts refcount, holds nothing (no IOPM)",
+                   dok && dlid.idleAssertionRefCount == 1 && !dlid.idleAssertionHeld,
+                   "ok=\(dok) held=\(dlid.idleAssertionHeld) refCount=\(dlid.idleAssertionRefCount)")
+            dlid.releaseIdleAssertion()
+            expect("WaveA assertion disabled release symmetric to 0, still not held",
+                   dlid.idleAssertionRefCount == 0 && !dlid.idleAssertionHeld,
+                   "held=\(dlid.idleAssertionHeld) refCount=\(dlid.idleAssertionRefCount)")
+            dlid.forceReleaseIdleAssertions()
+        }
+
+        // A2. Journal round-trip via fileURLOverride.
+        do {
+            EpisodeJournalStore.fileURLOverride = waveFile
+            resetWaveJournal()
+            let journal = EpisodeJournal(
+                version: 1, episodeID: "waveA-episode-1", state: "WARNING", trigger: "lid_close",
+                startedWall: Date(timeIntervalSince1970: 1_700_000_000),
+                deadlineWall: Date(timeIntervalSince1970: 1_700_000_060),
+                durationSeconds: 60, deadlineContinuousSeconds: 12345,
+                lockConfirmed: nil, lockFallbackArmed: true,
+                savedAudio: JournalSavedAudio(deviceID: 123, deviceName: "Built-in Output", volume: 0.5, muted: false),
+                lidClosedAtStart: true)
+            let wrote = EpisodeJournalStore.write(journal)
+            let readBack = EpisodeJournalStore.read()
+            expect("WaveA journal write/read round-trip equals",
+                   wrote && readBack == journal,
+                   "wrote=\(wrote) readID=\(readBack?.episodeID ?? "nil") state=\(readBack?.state ?? "nil")")
+            let wrongClear = EpisodeJournalStore.clear(episodeID: "wrong-episode-id")
+            let afterWrong = EpisodeJournalStore.read()
+            expect("WaveA journal clear wrong ID leaves file intact",
+                   !wrongClear && waveFM.fileExists(atPath: waveFile.path) && afterWrong == journal,
+                   "clear=\(wrongClear) exists=\(waveFM.fileExists(atPath: waveFile.path))")
+            let rightClear = EpisodeJournalStore.clear(episodeID: journal.episodeID)
+            expect("WaveA journal clear right ID removes file",
+                   rightClear && !waveFM.fileExists(atPath: waveFile.path) && EpisodeJournalStore.read() == nil,
+                   "clear=\(rightClear) exists=\(waveFM.fileExists(atPath: waveFile.path))")
+            _ = EpisodeJournalStore.write(journal)
+            try? Data("not json".utf8).write(to: waveFile)
+            try? Data("stale tmp".utf8).write(to: waveTmp)
+            let corruptRead = EpisodeJournalStore.read()
+            let quarantine = (try? waveFM.contentsOfDirectory(atPath: waveDir.path))?
+                .filter { $0.hasPrefix("episode.json.corrupt-") } ?? []
+            expect("WaveA journal corrupt read nil, quarantined, no .tmp left",
+                   corruptRead == nil && !waveFM.fileExists(atPath: waveFile.path)
+                       && quarantine.count == 1 && !waveFM.fileExists(atPath: waveTmp.path),
+                   "quarantine=\(quarantine) tmpExists=\(waveFM.fileExists(atPath: waveTmp.path)) fileExists=\(waveFM.fileExists(atPath: waveFile.path))")
+            EpisodeJournalStore.fileURLOverride = journalOverrideURL
+        }
+
+        // A3. dryRun terminals leave NO journal (FOUND terminal, then NOT_FOUND→WARNING terminal).
+        do {
+            EpisodeJournalStore.fileURLOverride = waveFile
+            resetWaveJournal()
+            let eA3 = makeEngine([outcome(.found)])
+            eA3.handleLidClosed()
+            let idleFound = await poll(eA3) { $0 == .idle }
+            expect("WaveA dryRun FOUND terminal leaves no journal",
+                   idleFound && EpisodeJournalStore.read() == nil && !waveFM.fileExists(atPath: waveFile.path),
+                   "state=\(eA3.state.rawValue) result=\(eA3.lastResult) journalExists=\(waveFM.fileExists(atPath: waveFile.path))")
+            resetWaveJournal()
+            let eA3b = makeEngine([outcome(.notFound)])
+            eA3b.handleLidClosed()
+            let idleNotFound = await poll(eA3b) { $0 == .idle }
+            expect("WaveA dryRun NOT_FOUND warning terminal leaves no journal",
+                   idleNotFound && EpisodeJournalStore.read() == nil && !waveFM.fileExists(atPath: waveFile.path),
+                   "state=\(eA3b.state.rawValue) result=\(eA3b.lastResult) journalExists=\(waveFM.fileExists(atPath: waveFile.path))")
+            EpisodeJournalStore.fileURLOverride = journalOverrideURL
+        }
+
+        // A4. Lock fallback: nil provider arms at WARNING and lid-open cancels;
+        // true provider does not arm, lid-open ignored, unlock cancels.
+        do {
+            EpisodeJournalStore.fileURLOverride = waveFile
+            resetWaveJournal()
+            let eA4 = makeEngine([outcome(.notFound)])
+            var sA4 = eA4.settings
+            sA4.checkOnLidOpen = false
+            sA4.warningSeconds = 30
+            eA4.settings = sA4
+            eA4.lockStateProvider = { () -> Bool? in nil }
+            eA4.lidClosedProvider = { false }
+            eA4.handleLidClosed()
+            let sawWarningNil = await poll(eA4, until: { $0 == .warning }, timeout: 3)
+            let jNil = EpisodeJournalStore.read()
+            expect("WaveA lock fallback nil provider arms lockFallbackArmed at WARNING",
+                   sawWarningNil && eA4.state == .warning && jNil?.state == "WARNING" && jNil?.lockFallbackArmed == true,
+                   "state=\(eA4.state.rawValue) journalState=\(jNil?.state ?? "nil") armed=\(String(describing: jNil?.lockFallbackArmed)) lockConfirmed=\(String(describing: jNil?.lockConfirmed))")
+            eA4.handleLidOpened()
+            expect("WaveA lock fallback nil lid-open cancels to terminal idle",
+                   eA4.state == .idle && EpisodeJournalStore.read() == nil,
+                   "state=\(eA4.state.rawValue) journalExists=\(waveFM.fileExists(atPath: waveFile.path))")
+
+            resetWaveJournal()
+            let eA4b = makeEngine([outcome(.notFound)])
+            var sA4b = eA4b.settings
+            sA4b.checkOnLidOpen = false
+            sA4b.warningSeconds = 30
+            eA4b.settings = sA4b
+            eA4b.lockStateProvider = { true }
+            eA4b.lidClosedProvider = { false }
+            eA4b.handleLidClosed()
+            let sawWarningTrue = await poll(eA4b, until: { $0 == .warning }, timeout: 3)
+            let jTrue = EpisodeJournalStore.read()
+            expect("WaveA lock confirmed true provider not fallback-armed at WARNING",
+                   sawWarningTrue && eA4b.state == .warning && jTrue?.lockFallbackArmed == false && jTrue?.lockConfirmed == true,
+                   "state=\(eA4b.state.rawValue) journalState=\(jTrue?.state ?? "nil") armed=\(String(describing: jTrue?.lockFallbackArmed)) lockConfirmed=\(String(describing: jTrue?.lockConfirmed))")
+            eA4b.handleLidOpened()
+            let stateAfterOpen = eA4b.state
+            let journalAfterOpen = EpisodeJournalStore.read()
+            expect("WaveA lock confirmed lid-open does not cancel",
+                   stateAfterOpen == .warning && journalAfterOpen != nil,
+                   "state=\(stateAfterOpen.rawValue) journalExists=\(waveFM.fileExists(atPath: waveFile.path))")
+            eA4b.handleUnlock()
+            expect("WaveA lock confirmed unlock then cancels to idle",
+                   eA4b.state == .idle && EpisodeJournalStore.read() == nil,
+                   "state=\(eA4b.state.rawValue) journalExists=\(waveFM.fileExists(atPath: waveFile.path))")
+            EpisodeJournalStore.fileURLOverride = journalOverrideURL
+        }
+
+        // A6. SleepDisabled parser (Insomnia read-back semantics).
+        expect("parseSleepDisabled reads 1", LidController.parseSleepDisabled(" SleepDisabled\t\t1\n sleep 0") == true)
+        expect("parseSleepDisabled reads 0", LidController.parseSleepDisabled("SleepDisabled 0") == false)
+        expect("parseSleepDisabled unreadable is nil", LidController.parseSleepDisabled("nothing here") == nil)
+        expect("parseSleepDisabled first line wins", LidController.parseSleepDisabled("SleepDisabled 0\nSleepDisabled 1") == false)
+
+        // A7. Spurious lid-open: a fresh read still saying "closed" must
+        // never cancel a live episode (production 2026-12-12 siren kill).
+        do {
+            EpisodeJournalStore.fileURLOverride = waveFile
+            resetWaveJournal()
+            let eA7 = makeEngine([outcome(.notFound)])
+            var sA7 = eA7.settings
+            sA7.checkOnLidOpen = false
+            sA7.warningSeconds = 30
+            eA7.settings = sA7
+            eA7.lockStateProvider = { () -> Bool? in nil } // fallback-armed: the cancel path that bit
+            eA7.lidClosedProvider = { true } // lid physically still closed
+            eA7.handleLidClosed()
+            let sawWarningA7 = await poll(eA7, until: { $0 == .warning }, timeout: 3)
+            eA7.handleLidOpened()
+            expect("Spurious lid-open ignored while lid still closed",
+                   sawWarningA7 && eA7.state == .warning && EpisodeJournalStore.read() != nil,
+                   "state=\(eA7.state.rawValue)")
+            eA7.lidClosedProvider = { false }
+            eA7.handleLidOpened()
+            expect("Verified lid-open cancels fallback episode",
+                   eA7.state == .idle && EpisodeJournalStore.read() == nil,
+                   "state=\(eA7.state.rawValue)")
+            EpisodeJournalStore.fileURLOverride = journalOverrideURL
+        }
+
+        // A8. Remote commands: codeless accepted from the whitelisted chat
+        // (pollOnce filters), wrong supplied code rejected.
+        do {
+            let eR = makeEngine([outcome(.notFound)])
+            var sR = eR.settings
+            sR.warningSeconds = 30
+            eR.settings = sR
+            eR.lockStateProvider = { true }
+            eR.lidClosedProvider = { true }
+            eR.handleLidClosed()
+            _ = await poll(eR, until: { $0 == .warning }, timeout: 3)
+            eR.handleRemoteCommand("/silence wrongcode")
+            expect("Remote wrong-code /silence rejected, still warning", eR.state == .warning, "state=\(eR.state.rawValue)")
+            eR.handleRemoteCommand("/silence")
+            expect("Remote codeless /silence cancels warning", eR.state == .idle, "state=\(eR.state.rawValue)")
+        }
+        do {
+            let eR2 = makeEngine([])
+            eR2.handleRemoteCommand("/disarm wrongcode")
+            expect("Remote wrong-code /disarm rejected (no snooze)", eR2.settings.snoozedUntil == nil)
+            eR2.handleRemoteCommand("/disarm")
+            expect("Remote codeless /disarm snoozes", eR2.settings.snoozedUntil != nil)
+            eR2.handleRemoteCommand("/arm")
+            expect("Remote codeless /arm clears snooze", eR2.settings.snoozedUntil == nil)
+            eR2.handleRemoteCommand("/disarm@bat_alerts_374228_bot")
+            expect("Remote /disarm@botname suffix understood", eR2.settings.snoozedUntil != nil)
+            expect("Whitelist: private+exact ID passes", Notifier.chatIsWhitelisted(chatID: "1742332316", configuredChatID: "1742332316", type: "private"))
+            expect("Whitelist: wrong ID rejected", !Notifier.chatIsWhitelisted(chatID: "999", configuredChatID: "1742332316", type: "private"))
+            expect("Whitelist: group chat rejected", !Notifier.chatIsWhitelisted(chatID: "1742332316", configuredChatID: "1742332316", type: "group"))
+            expect("Whitelist: empty configured ID rejected", !Notifier.chatIsWhitelisted(chatID: "1742332316", configuredChatID: "", type: "private"))
+        }
+
+        // A9. Launch reconcile branches (pr-test audit): CHECKING is
+        // terminal UNKNOWN (never a siren, never a fresh page); an expired
+        // WARNING goes straight to the alarm/chime end (never restarts the
+        // warning); ALARMING with an unlocked screen terminates at once.
+        func makeJournal(state: String, startedAgo: TimeInterval, deadlineAgo: TimeInterval,
+                         lockConfirmed: Bool?, fallback: Bool) -> EpisodeJournal {
+            EpisodeJournal(
+                version: 1, episodeID: "waveA-rec-\(state)-\(UUID().uuidString)", state: state,
+                trigger: "lid_close",
+                startedWall: Date().addingTimeInterval(-startedAgo),
+                deadlineWall: Date().addingTimeInterval(-deadlineAgo),
+                durationSeconds: 60, deadlineContinuousSeconds: 0,
+                lockConfirmed: lockConfirmed, lockFallbackArmed: fallback,
+                savedAudio: nil, lidClosedAtStart: true)
+        }
+        do {
+            EpisodeJournalStore.fileURLOverride = waveFile
+            resetWaveJournal()
+            let eC = makeEngine([])
+            _ = EpisodeJournalStore.write(makeJournal(state: "CHECKING", startedAgo: 1, deadlineAgo: -60, lockConfirmed: nil, fallback: false))
+            let handledC = eC.reconcilePersistedEpisodeAtLaunch()
+            expect("WaveA reconcile CHECKING terminal UNKNOWN, journal cleared",
+                   handledC && eC.state == .idle && eC.lastResult == "UNKNOWN" && EpisodeJournalStore.read() == nil,
+                   "handled=\(handledC) state=\(eC.state.rawValue) result=\(eC.lastResult)")
+
+            resetWaveJournal()
+            let eW = makeEngine([])
+            var sW = eW.settings; sW.confirmBeforeSiren = false; eW.settings = sW
+            eW.lockStateProvider = { true }
+            _ = EpisodeJournalStore.write(makeJournal(state: "WARNING", startedAgo: 120, deadlineAgo: 10, lockConfirmed: true, fallback: false))
+            let handledW = eW.reconcilePersistedEpisodeAtLaunch()
+            expect("WaveA reconcile expired WARNING does not restart warning",
+                   handledW && eW.state == .idle && EpisodeJournalStore.read() == nil,
+                   "handled=\(handledW) state=\(eW.state.rawValue)")
+
+            resetWaveJournal()
+            let eA = makeEngine([])
+            eA.lockStateProvider = { false }
+            _ = EpisodeJournalStore.write(makeJournal(state: "ALARMING", startedAgo: 120, deadlineAgo: -60, lockConfirmed: true, fallback: false))
+            let handledA = eA.reconcilePersistedEpisodeAtLaunch()
+            expect("WaveA reconcile ALARMING unlocked terminates, journal cleared",
+                   handledA && eA.state == .idle && EpisodeJournalStore.read() == nil,
+                   "handled=\(handledA) state=\(eA.state.rawValue)")
+            EpisodeJournalStore.fileURLOverride = journalOverrideURL
+        }
+
+        // A10. Confirm-before-siren (pr-test audit): a FOUND on the confirm
+        // page cancels without alarming; an UNKNOWN confirm with
+        // unknownSirens OFF is suppressed (never siren on inconclusive).
+        func eventLogText() -> String {
+            (try? Data(contentsOf: eventLogOverrideURL)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        }
+        do {
+            EpisodeJournalStore.fileURLOverride = waveFile
+            resetWaveJournal()
+            let eCF = makeEngine([outcome(.notFound), outcome(.found)])
+            var sCF = eCF.settings; sCF.confirmBeforeSiren = true; sCF.warningSeconds = 1; eCF.settings = sCF
+            let detCF = eCF.detector as? FakeDetector
+            eCF.handleLidClosed()
+            _ = await poll(eCF, until: { $0 == .warning }, timeout: 3)
+            let idleCF = await poll(eCF, until: { $0 == .idle }, timeout: 5)
+            expect("Confirm FOUND cancels episode, no alarm",
+                   idleCF && EpisodeJournalStore.read() == nil && (detCF?.calls ?? 0) >= 2 && eventLogText().contains("confirm_found"),
+                   "state=\(eCF.state.rawValue) calls=\(detCF?.calls ?? -1)")
+
+            resetWaveJournal()
+            let eCU = makeEngine([outcome(.notFound), outcome(.unknown)])
+            var sCU = eCU.settings; sCU.confirmBeforeSiren = true; sCU.warningSeconds = 1; sCU.unknownSirens = false; eCU.settings = sCU
+            let detCU = eCU.detector as? FakeDetector
+            eCU.handleLidClosed()
+            _ = await poll(eCU, until: { $0 == .warning }, timeout: 3)
+            let idleCU = await poll(eCU, until: { $0 == .idle }, timeout: 5)
+            expect("Confirm UNKNOWN suppressed when unknownSirens off",
+                   idleCU && EpisodeJournalStore.read() == nil && (detCU?.calls ?? 0) >= 2 && eventLogText().contains("confirm_unknown_suppressed"),
+                   "state=\(eCU.state.rawValue) calls=\(detCU?.calls ?? -1)")
+            EpisodeJournalStore.fileURLOverride = journalOverrideURL
+        }
+
+        // A11. Correct record code: validated + consumed pre-dispatch, so a
+        // replay in the next episode is rejected; five wrong guesses lock
+        // the code out entirely (codeless owner command still works).
+        do {
+            var lidPhysicallyClosed = true
+            let eCode = makeEngine([outcome(.notFound), outcome(.notFound)])
+            var sCode = eCode.settings; sCode.warningSeconds = 30; sCode.checkOnLidOpen = false; eCode.settings = sCode
+            eCode.lockStateProvider = { true }
+            eCode.lidClosedProvider = { lidPhysicallyClosed }
+            eCode.handleLidClosed()
+            _ = await poll(eCode, until: { $0 == .warning }, timeout: 3)
+            eCode.plantRecordCodeForTesting("123456")
+            eCode.handleRemoteCommand("/silence 123456")
+            expect("Correct code /silence accepted, ends warning", eCode.state == .idle, "state=\(eCode.state.rawValue)")
+            lidPhysicallyClosed = false
+            eCode.handleLidOpened() // clear the one-episode latch (verified open)
+            lidPhysicallyClosed = true
+            eCode.handleLidClosed()
+            let warning2 = await poll(eCode, until: { $0 == .warning }, timeout: 3)
+            eCode.handleRemoteCommand("/silence 123456")
+            expect("Consumed code replay rejected in next episode", warning2 && eCode.state == .warning, "state=\(eCode.state.rawValue)")
+            eCode.handleRemoteCommand("/silence")
+            expect("Codeless /silence still works after replay rejection", eCode.state == .idle, "state=\(eCode.state.rawValue)")
+        }
+        do {
+            let eLock = makeEngine([outcome(.notFound)])
+            var sLock = eLock.settings; sLock.warningSeconds = 30; eLock.settings = sLock
+            eLock.lockStateProvider = { true }
+            eLock.lidClosedProvider = { true }
+            eLock.handleLidClosed()
+            _ = await poll(eLock, until: { $0 == .warning }, timeout: 3)
+            eLock.plantRecordCodeForTesting("654321")
+            for _ in 0..<5 { eLock.handleRemoteCommand("/silence 000000") }
+            eLock.handleRemoteCommand("/silence 654321")
+            expect("Five wrong codes lock out even the correct code", eLock.state == .warning, "state=\(eLock.state.rawValue)")
+            eLock.handleRemoteCommand("/silence")
+            expect("Codeless /silence still works after lockout", eLock.state == .idle, "state=\(eLock.state.rawValue)")
+        }
+
+        // A12. Locked lid-peek during CHECKING must not cancel (only unlock
+        // does); the in-flight check completes normally.
+        do {
+            let slow12 = SlowFake()
+            let e12 = makeEngine([])
+            e12.detector = slow12
+            e12.lockStateProvider = { true }
+            e12.lidClosedProvider = { false } // lid physically open (peek), screen locked
+            e12.handleLidClosed()
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            let wasChecking12 = e12.state == .checking
+            e12.handleLidOpened()
+            let stillChecking12 = e12.state == .checking
+            _ = slow12.done.wait(timeout: .now() + 3)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            expect("Locked lid-peek during CHECKING ignored, check completes",
+                   wasChecking12 && stillChecking12 && e12.state == .idle && e12.lastResult == "FOUND",
+                   "wasChecking=\(wasChecking12) stillChecking=\(stillChecking12) state=\(e12.state.rawValue) result=\(e12.lastResult)")
+        }
+
+        // A13. Wake during WARNING: an unlocked read right after wake is
+        // treated as unconfirmed NOW (episode kept, fallback armed) and
+        // only a second unlocked read after the grace window cancels.
+        do {
+            EpisodeJournalStore.fileURLOverride = waveFile
+            resetWaveJournal()
+            var lockedNow: Bool? = true
+            let e13 = makeEngine([outcome(.notFound)])
+            var s13 = e13.settings; s13.warningSeconds = 30; e13.settings = s13
+            e13.lockStateProvider = { lockedNow }
+            e13.lidClosedProvider = { true }
+            e13.handleLidClosed()
+            let sawWarning13 = await poll(e13, until: { $0 == .warning }, timeout: 3)
+            lockedNow = false // post-wake flap read
+            e13.handleWake()
+            let keptAfterWake = e13.state == .warning && EpisodeJournalStore.read()?.lockFallbackArmed == true
+            let idle13 = await poll(e13, until: { $0 == .idle }, timeout: 10)
+            expect("Wake WARNING flap kept, deferred recheck cancels",
+                   sawWarning13 && keptAfterWake && idle13 && EpisodeJournalStore.read() == nil,
+                   "sawWarning=\(sawWarning13) kept=\(keptAfterWake) finalIdle=\(idle13) state=\(e13.state.rawValue)")
+            EpisodeJournalStore.fileURLOverride = journalOverrideURL
+        }
+
+        // A14. Check watchdog via the override seam: a hung page times out
+        // to a terminal cleanup and the late result is ignored.
+        do {
+            let slow14 = SlowFake()
+            let e14 = makeEngine([])
+            e14.detector = slow14
+            e14.watchdogSecondsOverride = 0.3
+            e14.handleLidClosed()
+            let idle14 = await poll(e14, until: { $0 == .idle }, timeout: 4)
+            _ = slow14.done.wait(timeout: .now() + 3)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            expect("Watchdog override times out hung check, late result ignored",
+                   idle14 && e14.state == .idle && e14.lastResult != "FOUND",
+                   "idle=\(idle14) state=\(e14.state.rawValue) result=\(e14.lastResult)")
+        }
+
+        print("SKIP  Recording approval latch — seam missing: approveIncidentRecording latches pendingRecordingUploadApproved (private) and capture requires a live recorder (mic); needs a recorder fake seam")
+        print("SKIP  Telegram update-ID replay dedupe — pollOnce layer (network); command-layer consume/replay covered in A11")
+
+        // A5. Cleanup idempotence / stale-ID: literal cleanup(episodeID:...) is private in
+        // Engine.swift (no internal/testing seam), and every internal caller guards on the
+        // current episodeID before calling it, so a second/stale call cannot be issued from
+        // main.swift. SKIP rather than fake a PASS via a different (generation) guard path.
+        print("SKIP  WaveA cleanup double-call same episodeID — seam missing: Engine.cleanup(episodeID:reason:destination:) is private (Engine.swift); need an internal/testing cleanup seam")
+        print("SKIP  WaveA cleanup stale-ID during live episode — seam missing: Engine.cleanup(episodeID:reason:destination:) is private (Engine.swift); need an internal/testing cleanup seam exposing the stale-ID guard")
 
         print("SKIP  Battery-floor siren stop — manual/hardware test (§10)")
-        print("SKIP  Watchdog timeout during a hung page — manual test (would stall the suite)")
         print("SKIP  External display connected — hardware test (no external display attached now)")
         print("SKIP  Muted / headphones siren — hardware test on built-in speakers")
         print("SKIP  App killed mid-check / restart recovery — manual test (§10)")
@@ -259,7 +819,25 @@ enum CLI {
     }
 
     private static func selftest() -> Never {
-        Task { @MainActor in exit(await runSelftest()) }
+        // No live-instance flock: the suite is fully hermetic (forced
+        // suite, temp journal/log overrides, dryRun), so it may run
+        // alongside the GUI app safely (audit M10 scopes the lock to
+        // kernel-mutating commands: probe lid, install-hold).
+        // Safe + hermetic: a dedicated domain that ALWAYS wins (over the DEBUG
+        // BAT_DEFAULTS_SUITE env var and the release default), wiped before
+        // the first BATSettings access and again on exit, so the suite — and
+        // the notify queue inside it — starts empty and stays empty.
+        let domain = "com.bat.app.selftest"
+        BATSettings.forcedSuiteName = domain
+        UserDefaults.standard.removePersistentDomain(forName: domain)
+        if UserDefaults(suiteName: domain)?.object(forKey: "snoozedUntil") != nil {
+            fputs("SELFTEST ABORT: forced suite wipe failed\n", stderr); exit(1)
+        }
+        Task { @MainActor in
+            let code = await runSelftest()
+            UserDefaults.standard.removePersistentDomain(forName: domain)
+            exit(code)
+        }
         dispatchMain()
     }
 }
@@ -295,14 +873,18 @@ if instanceLockFD < 0 {
     fputs("BAT instance lock open failed (errno \(err)); continuing unlocked\n", stderr)
 } else {
     var st = stat()
-    let trusted = fstat(instanceLockFD, &st) == 0
+    var trusted = fstat(instanceLockFD, &st) == 0
         && (st.st_mode & Darwin.S_IFMT) == Darwin.S_IFREG
         && st.st_uid == getuid()
-        && (st.st_mode & 0o077) == 0
+    if trusted, (st.st_mode & 0o077) != 0 {
+        // Repair mode on our held fd instead of failing open forever (audit S9#6).
+        _ = fchmod(instanceLockFD, 0o600)
+        trusted = fstat(instanceLockFD, &st) == 0 && (st.st_mode & 0o077) == 0
+    }
     if !trusted {
-        // Keep fd open and never unlink a file we cannot trust; a duplicate
-        // risk beats silently running without protection. Proceed unlocked.
-        fputs("BAT instance lock untrusted; continuing unlocked\n", stderr)
+        // A live holder is likelier than corruption: refuse a second instance.
+        fputs("BAT instance lock untrusted; refusing second instance\n", stderr)
+        exit(0)
     } else if flock(instanceLockFD, LOCK_EX | LOCK_NB) != 0 {
         let err = errno
         if err == EWOULDBLOCK {
@@ -316,4 +898,20 @@ let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let delegate = AppDelegate()
 app.delegate = delegate
+// SIGTERM/SIGINT/SIGHUP → orderly shutdown (restore audio/hold), then
+// re-raise so launchd sees the original termination (audit S9#5).
+var heldSignalSources: [DispatchSourceSignal] = []
+for sig in [SIGTERM, SIGINT, SIGHUP] {
+    signal(sig, SIG_IGN)
+    let source = DispatchSource.makeSignalSource(signal: sig, queue: .global())
+    source.setEventHandler {
+        Task { @MainActor in
+            delegate.engine?.shutdown()
+            signal(sig, SIG_DFL)
+            raise(sig)
+        }
+    }
+    source.resume()
+    heldSignalSources.append(source)
+}
 app.run()

@@ -24,6 +24,8 @@
 	<true/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>BAT checks the phone you add in Settings, using Bluetooth nearby, when you close this Mac's lid. It does not scan continuously or connect permanently.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>BAT records audio around an incident only if you turn recording on in Settings. Audio is kept on this Mac and sent to your Telegram only after a confirmed incident.</string>
 	<!-- No ATS exception: SMTP uses Network.framework TLS directly, ntfy defaults to HTTPS.
 	     For a self-hosted HTTP ntfy server on localhost, add a scoped NSExceptionDomains entry. -->
 </dict>
