@@ -1,6 +1,7 @@
 import Foundation
 import IOKit
 import IOKit.pwr_mgt
+import IOKit.hid
 import CoreGraphics
 
 /// Lid state + clamshell-sleep hold (spec §4).
@@ -24,11 +25,16 @@ final class LidController {
     var onHoldLost: (() -> Void)?
     var onLidOpened: (() -> Void)?
     var onExternalDisplayRemovedWhileClosed: (() -> Void)?
+    var onDisplayAdded: (() -> Void)?
 
     private var lastClosed: Bool?
     private var pollTimer: Timer?
     private var displayCallback: CGDisplayReconfigurationCallBack?
     private var lidStateReadFailureLogged = false
+    // Lid-angle HID sensor (undocumented; additive peek signal only).
+    private var lidAngleManager: IOHIDManager?
+    private var lidAngleDevice: IOHIDDevice?
+    private let lidAngleLock = NSLock()
     private var stopped = false
 
     init(reconcileOwnedHold: Bool = true) {
@@ -67,6 +73,63 @@ final class LidController {
     /// Documented: unreadable lid state is treated as open (false) for
     /// steady-state queries; event delivery uses `lidClosedIfKnown()`.
     func lidClosed() -> Bool { lidClosedIfKnown() ?? false }
+
+    /// Lid angle in degrees (0 = shut, ~130 = fully open) from the hinge
+    /// magnetometer HID device (VID 0x05AC, PID 0x8104, page 0x20 usage
+    /// 0x8A; Feature Report 1 = little-endian degrees at bytes 1-2).
+    /// Undocumented format reverse-engineered by LidAngleSensor/pybooklid;
+    /// nil on any failure — callers must treat nil as "no sensor" and fall
+    /// back to the binary clamshell state. Serialized: concurrent readers
+    /// starve each other, so one poller at a time under this lock.
+    func lidAngleDegrees() -> Int? {
+        lidAngleLock.lock(); defer { lidAngleLock.unlock() }
+        if lidAngleDevice == nil { openLidAngleDeviceLocked() }
+        guard let device = lidAngleDevice else { return nil }
+        if let deg = readLidAngleLocked(device) { return deg }
+        // Stale handle: reset so the next call re-scans.
+        IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone))
+        lidAngleDevice = nil
+        if let manager = lidAngleManager {
+            IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
+            lidAngleManager = nil
+        }
+        return nil
+    }
+
+    private func readLidAngleLocked(_ device: IOHIDDevice) -> Int? {
+        var bytes = [UInt8](repeating: 0, count: 8)
+        var length = bytes.count
+        guard IOHIDDeviceGetReport(device, kIOHIDReportTypeFeature, 1, &bytes, &length) == kIOReturnSuccess,
+              length >= 3 else { return nil }
+        let degrees = Int(bytes[1]) | Int(bytes[2]) << 8
+        guard (0...200).contains(degrees) else { return nil }
+        return degrees
+    }
+
+    /// Scan matching HID devices; only a successful validated read proves
+    /// the readable interface (vendor-page siblings open but never answer).
+    private func openLidAngleDeviceLocked() {
+        let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+        let match: [String: Any] = [
+            kIOHIDVendorIDKey as String: 0x05AC,
+            kIOHIDProductIDKey as String: 0x8104,
+            kIOHIDPrimaryUsagePageKey as String: 0x20,
+            kIOHIDPrimaryUsageKey as String: 0x8A,
+        ]
+        IOHIDManagerSetDeviceMatching(manager, match as CFDictionary)
+        guard IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone)) == kIOReturnSuccess,
+              let devices = IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice> else {
+            IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone)); return
+        }
+        for device in devices {
+            guard IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeNone)) == kIOReturnSuccess else { continue }
+            if readLidAngleLocked(device) != nil {
+                lidAngleManager = manager; lidAngleDevice = device; return
+            }
+            IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone))
+        }
+        IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
+    }
 
     /// True when clamshell close currently causes sleep (normal state).
     func clamshellCausesSleep() -> Bool {
@@ -396,6 +459,21 @@ final class LidController {
         return external
     }
 
+    /// Widened display-reconfiguration delivery (Wave A): every add/remove
+    /// is journaled; removal-while-closed keeps its latched delivery, adds
+    /// notify Engine (plug-in while locked is physical interaction).
+    func handleDisplayReconfiguration(flags: CGDisplayChangeSummaryFlags) {
+        if flags.contains(.addFlag) {
+            EventLog.log(event: "display_added")
+            onDisplayAdded?()
+        } else if flags.contains(.removeFlag) {
+            EventLog.log(event: "display_removed")
+            deliverExternalDisplayRemoved()
+        } else if flags.contains(.mirrorFlag) || flags.contains(.unMirrorFlag) || flags.contains(.setModeFlag) {
+            EventLog.log(event: "display_reconfigured", fields: ["flags": Int(flags.rawValue)])
+        }
+    }
+
     /// Display-removal delivery with recheck + latch (audit F4/F5).
     func deliverExternalDisplayRemoved() {
         guard !stopped, lidClosedIfKnown() == true, !hasExternalDisplay(), !externalRemovalDelivered else { return }
@@ -586,9 +664,8 @@ final class LidController {
 
 
 /// @convention(c) display reconfiguration handler (captures nothing).
-private func batDisplayReconfiguration(_: CGDirectDisplayID, _: CGDisplayChangeSummaryFlags, userInfo: UnsafeMutableRawPointer?) {
+private func batDisplayReconfiguration(_: CGDirectDisplayID, flags: CGDisplayChangeSummaryFlags, userInfo: UnsafeMutableRawPointer?) {
     guard let userInfo else { return }
     let controller = Unmanaged<LidController>.fromOpaque(userInfo).takeUnretainedValue()
-    guard controller.lidClosedIfKnown() == true, !controller.hasExternalDisplay() else { return }
-    DispatchQueue.main.async { [weak controller] in controller?.deliverExternalDisplayRemoved() }
+    DispatchQueue.main.async { [weak controller] in controller?.handleDisplayReconfiguration(flags: flags) }
 }

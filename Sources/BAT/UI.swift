@@ -91,6 +91,7 @@ final class UIController: NSObject {
             onOpenLog: { [weak self] in self?.openLog(); self?.popover.performClose(nil) }
         )
         popover.contentViewController = dashboard
+        _ = dashboard.view // force-load: announceStateChanges must run before first open (a11y critical)
         popover.behavior = .transient
         engine.onChange = { [weak self] in self?.refresh() }
         engine.onRecordingChange = { recording in
@@ -143,7 +144,7 @@ final class UIController: NSObject {
         case .snoozed: return "BAT zzz"
         case .notEnrolled: return "BAT setup"
         case .neverChecked: return "BAT ?"
-        case .unknown: return "BAT ?"
+        case .unknown: return "BAT ?!"
         case .screenLock: return "BAT lock"
         case .notArmed: return "BAT off"
         case .armedChime: return "BAT chime"
@@ -153,15 +154,16 @@ final class UIController: NSObject {
 
     private func statusItemAccessibilityLabel(for ds: DisplayState) -> String {
         switch ds {
-        case .alarming: return "BAT, alarming"
-        case .warning: return "BAT, warning"
-        case .snoozed: return "BAT, snoozed until \(snoozedUntilText(for: engine))"
-        case .notEnrolled: return "BAT, phone not set up"
-        case .neverChecked: return "BAT, not checked yet"
-        case .unknown: return "BAT, couldn't check phone"
-        case .screenLock: return "BAT, screen lock not immediate"
-        case .notArmed: return "BAT, not armed"
-        case .armedChime, .armedSiren: return "BAT, armed and watching"
+        case .alarming: return "BAT!!, alarming"
+        case .warning: return "BAT!, warning"
+        case .snoozed: return "BAT zzz, snoozed until \(snoozedUntilText(for: engine))"
+        case .notEnrolled: return "BAT setup, phone not set up"
+        case .neverChecked: return "BAT ?, not checked yet"
+        case .unknown: return "BAT ?!, couldn't check phone"
+        case .screenLock: return "BAT lock, screen lock not immediate"
+        case .notArmed: return "BAT off, not armed"
+        case .armedChime: return "BAT chime, armed and watching (chime only)"
+        case .armedSiren: return "BAT on, armed and watching"
         }
     }
 
@@ -191,9 +193,15 @@ final class UIController: NSObject {
         if !enrolled {
             menu.addItem(withTitle: UICopy.StatusMenu.setUpPhoneItem, action: #selector(openSettings), keyEquivalent: "").target = self
         }
-        let armTitle = ds == .snoozed ? "Cancel snooze (protection on)"
-            : (engine.armed ? UICopy.StatusMenu.turnProtectionOffItem : UICopy.StatusMenu.turnProtectionOnItem)
-        menu.addItem(withTitle: armTitle, action: #selector(toggleArm), keyEquivalent: "").target = self
+        if ds == .alarming {
+            menu.addItem(withTitle: UICopy.Dashboard.stopSirenButton, action: #selector(toggleArm), keyEquivalent: "").target = self
+        } else if ds == .warning {
+            menu.addItem(withTitle: UICopy.Dashboard.cancelWarningButton, action: #selector(toggleArm), keyEquivalent: "").target = self
+        } else {
+            let armTitle = ds == .snoozed ? "Cancel snooze (protection on)"
+                : (engine.armed ? UICopy.StatusMenu.turnProtectionOffItem : UICopy.StatusMenu.turnProtectionOnItem)
+            menu.addItem(withTitle: armTitle, action: #selector(toggleArm), keyEquivalent: "").target = self
+        }
         let checkItem = menu.addItem(withTitle: menuCheckInFlight ? "Checking…" : UICopy.StatusMenu.checkPhoneItem, action: #selector(testPage), keyEquivalent: "")
         checkItem.target = self
         checkItem.isEnabled = !menuCheckInFlight

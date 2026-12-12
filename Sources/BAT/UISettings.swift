@@ -166,14 +166,11 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         UITheme.applyDefaults(to: window)
         window.setFrameAutosaveName("BATSettings")
         window.delegate = self
-        window.setFrameAutosaveName("BATSettings")
-        window.delegate = self
         buildUI()
         window.center()
         window.initialFirstResponder = addressField
         loadValues()
         testDirtyObserver = NotificationCenter.default.addObserver(forName: NSTextField.textDidChangeNotification, object: nil, queue: .main) { [weak self] _ in self?.refreshTestButtonsEnabled() }
-        NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in self?.layoutFooter() }
         NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in self?.layoutFooter() }
     }
 
@@ -190,6 +187,11 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         if pendingSirenURL != nil || pendingSirenCleared { return true }
         let textDirty = testSensitiveFields.contains { $0.stringValue != (loadedFieldSnapshot[ObjectIdentifier($0)] ?? "") }
         if textDirty { return true }
+        let numericDirty = [retriesField, timeoutField, warningField, batteryField, idleGuardField]
+            .contains { $0.stringValue != (loadedNumericSnapshot[ObjectIdentifier($0)] ?? "") }
+        if numericDirty { return true }
+        if modePopup.indexOfSelectedItem != loadedModeIndex { return true }
+        if recordingPopup.indexOfSelectedItem != loadedRecordingIndex { return true }
         let toggleStates: [(Bool, Bool)] = [
             (loginSwitch.state == .on, loginEnabledAtLoad),
             (lidSwitch.state == .on, settings.checkOnLidOpen),
@@ -259,7 +261,9 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         updateScreenLockRow()
         updateMicAccessUI()
         updateLastNotifyTestLabel()
-        loginSwitch.state = (SMAppService.mainApp.status == .enabled) ? .on : .off
+        if !settingsDirty { // never revert an unsaved toggle (interaction #16)
+            loginSwitch.state = (SMAppService.mainApp.status == .enabled) ? .on : .off
+        }
         for pair in switchValuePairs { updateSwitchValueLabel(pair) }
     }
 
@@ -728,6 +732,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         stack.addArrangedSubview(sirenValueRow)
 
         let chooseButton = button(UICopy.Settings.chooseSirenButton, action: #selector(chooseSiren))
+        chooseSirenButton = chooseButton
         let builtInButton = button(UICopy.Settings.useBuiltInSirenButton, action: #selector(useBuiltInSiren))
         let sirenButtonsRow = horizontalStack()
         sirenButtonsRow.addArrangedSubview(chooseButton)
@@ -802,7 +807,12 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         let w = root.bounds.width
         let buttonsWidth: CGFloat = 16 + 84 + UITheme.spacingS + 84 + 16 // margins + both buttons
         let avail = max(120, w - buttonsWidth)
-        let text = errorLabel.stringValue
+        let text = currentErrorMessage.isEmpty
+            ? (settingsDirty ? "Unsaved changes — Save applies them. Enrolling a phone applies immediately." : "")
+            : currentErrorMessage
+        errorLabel.stringValue = text
+        errorLabel.setAccessibilityElement(!text.isEmpty)
+        errorLabel.textColor = currentErrorMessage.isEmpty ? UITheme.secondaryLabel : UITheme.labelColor
         var footerHeight: CGFloat = 56
         if !text.isEmpty {
             let measured = (text as NSString).boundingRect(
@@ -828,12 +838,14 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
     }
 
     private func showError(_ message: String) {
+        currentErrorMessage = message
         errorLabel.stringValue = message
         layoutFooter()
         A11y.announce(message)
     }
 
     private func clearError() {
+        currentErrorMessage = ""
         errorLabel.stringValue = ""
         layoutFooter()
     }
@@ -842,7 +854,12 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
 
     private var loginEnabledAtLoad = false
     private var holdApproveButtonStorage: NSButton?
+    private var chooseSirenButton: NSButton!
     private var loadedFieldSnapshot: [ObjectIdentifier: String] = [:]
+    private var loadedNumericSnapshot: [ObjectIdentifier: String] = [:]
+    private var loadedModeIndex = -1
+    private var loadedRecordingIndex = -1
+    private var currentErrorMessage = ""
     private var testDirtyObserver: NSObjectProtocol?
     private var lastGuidanceAnnounced = ""
     private var lanHintAnnounced = false
@@ -934,6 +951,9 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         // Dirty tracking (audit M3): test buttons exercise SAVED config,
         // so field edits disable them until Save.
         loadedFieldSnapshot = Dictionary(uniqueKeysWithValues: testSensitiveFields.map { (ObjectIdentifier($0), $0.stringValue) })
+        loadedNumericSnapshot = Dictionary(uniqueKeysWithValues: [retriesField, timeoutField, warningField, batteryField, idleGuardField].map { (ObjectIdentifier($0), $0.stringValue) })
+        loadedModeIndex = modePopup.indexOfSelectedItem
+        loadedRecordingIndex = recordingPopup.indexOfSelectedItem
         refreshTestButtonsEnabled()
     }
 
@@ -942,7 +962,11 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         checkPhoneButton.isEnabled = !dirty
         testNotifyButton.isEnabled = !dirty
         testNotifyResultLabel.textColor = UITheme.labelColor
-        testNotifyResultLabel.stringValue = dirty ? UICopy.Settings.saveFirstToTest : testNotifyResultLabel.stringValue
+        if dirty {
+            testNotifyResultLabel.stringValue = UICopy.Settings.saveFirstToTest
+        } else if testNotifyResultLabel.stringValue == UICopy.Settings.saveFirstToTest {
+            testNotifyResultLabel.stringValue = ""
+        }
     }
 
     private func updateScreenLockRow() {
@@ -965,21 +989,30 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
     }
 
     private func updatePasswordPlaceholder() {
-        passwordField.placeholderString = Keychain.secretPresent(Keychain.account)
+        let saved = Keychain.secretPresent(Keychain.account)
+        passwordField.placeholderString = saved
             ? UICopy.Settings.appPasswordSavedPlaceholder
             : UICopy.Settings.appPasswordPlaceholder
+        A11y.label(passwordField, saved ? "App password, saved" : UICopy.Settings.appPasswordAccessibility,
+                   help: saved ? "Leave blank to keep the saved app password." : nil)
     }
 
     private func updateTelegramPlaceholder() {
-        telegramTokenField.placeholderString = Keychain.secretPresent(Keychain.telegramAccount)
+        let saved = Keychain.secretPresent(Keychain.telegramAccount)
+        telegramTokenField.placeholderString = saved
             ? UICopy.Settings.telegramTokenSavedPlaceholder
             : UICopy.Settings.telegramTokenPlaceholder
+        A11y.label(telegramTokenField, saved ? "Telegram bot token, saved" : "Telegram bot token",
+                   help: saved ? "Leave blank to keep the saved bot token." : nil)
     }
 
     private func updateNtfyPlaceholder() {
-        ntfyTopicField.placeholderString = Keychain.secretPresent(Keychain.ntfyTopicAccount)
+        let saved = Keychain.secretPresent(Keychain.ntfyTopicAccount)
+        ntfyTopicField.placeholderString = saved
             ? UICopy.Settings.ntfyTopicSavedPlaceholder
             : UICopy.Settings.ntfyTopicPlaceholder
+        A11y.label(ntfyTopicField, saved ? "ntfy topic, saved" : "ntfy topic",
+                   help: saved ? "Leave blank to keep the saved ntfy topic." : nil)
     }
 
     private func updateMicAccessUI() {
@@ -1017,6 +1050,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         enrollButton.isEnabled = false
         addressField.isEnabled = false
         setPhoneStatus(UICopy.Errors.enrollChecking)
+        A11y.announce(UICopy.Errors.enrollChecking)
         engine.enroll(address: address) { [weak self] found, _ in
             guard let self, self.enrollGeneration == gen else { return }
             let msg = found >= 4
@@ -1026,7 +1060,9 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
             A11y.announce(msg)
             self.enrollButton.isEnabled = true
             self.addressField.isEnabled = true
-            self.focusField(self.enrollButton)
+            if self.window?.firstResponder == nil || self.window?.firstResponder === self.enrollButton {
+                self.focusField(self.enrollButton)
+            }
             if found >= 4 {
                 self.addressField.stringValue = self.engine.settings.phoneAddress
                 self.lastVerifiedAddress = self.addressField.stringValue
@@ -1041,13 +1077,16 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         let gen = checkGeneration
         checkPhoneButton.isEnabled = false
         setPhoneStatus(UICopy.Dashboard.checkingPhone)
+        A11y.announce(UICopy.Dashboard.checkingPhone)
         engine.testPageNow { [weak self] out in
             guard let self, self.checkGeneration == gen else { return }
             let s = "\(settingsPhoneCheckWord(out.result.rawValue)) — \(out.detail) (\(String(format: "%.1f", out.elapsed))s)"
             self.setPhoneStatus(s)
             A11y.announce(s)
             self.checkPhoneButton.isEnabled = true
-            if self.window?.isVisible == true { self.focusField(self.checkPhoneButton) }
+            if self.window?.isVisible == true, (self.window?.firstResponder == nil || self.window?.firstResponder === self.checkPhoneButton) {
+                self.focusField(self.checkPhoneButton)
+            }
         }
     }
 
@@ -1074,7 +1113,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
             parts.append(UICopy.Guidance.activeMethods(activeNames.joined(separator: ", ")))
             guidanceLabel.stringValue = parts.joined(separator: "\n")
         }
-        if guidanceLabel.stringValue != lastGuidanceAnnounced {
+        if window?.isVisible == true, guidanceLabel.stringValue != lastGuidanceAnnounced {
             lastGuidanceAnnounced = guidanceLabel.stringValue
             A11y.announce(guidanceLabel.stringValue)
         }
@@ -1084,6 +1123,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         testNotifyButton.isEnabled = false
         testNotifyResultLabel.textColor = UITheme.labelColor
         testNotifyResultLabel.stringValue = UICopy.Dashboard.sendingTestAlert
+        A11y.announce(UICopy.Dashboard.sendingTestAlert)
         testGeneration += 1
         let gen = testGeneration
         engine.sendTestNotification { [weak self] ok, msg in
@@ -1092,7 +1132,9 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
             self.testNotifyResultLabel.textColor = ok ? UITheme.labelColor : UITheme.danger
             self.testNotifyButton.isEnabled = true
             self.updateLastNotifyTestLabel()
-            if self.window?.isVisible == true { self.focusField(self.testNotifyButton) }
+            if self.window?.isVisible == true, (self.window?.firstResponder == nil || self.window?.firstResponder === self.testNotifyButton) {
+                self.focusField(self.testNotifyButton)
+            }
             A11y.announce(msg)
         }
     }
@@ -1111,6 +1153,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
             topic.append(alphabet[Int(byte) % alphabet.count])
         }
         ntfyTopicField.stringValue = topic
+        A11y.announce("New ntfy topic generated. Save to keep it.")
         focusField(ntfyTopicField)
     }
 
@@ -1118,8 +1161,11 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
 
     @objc private func requestMicrophoneAccess() {
         requestMicButton.isEnabled = false
-        AudioRecorder().requestPermission { [weak self] _ in
-            DispatchQueue.main.async { self?.updateMicAccessUI() }
+        AudioRecorder().requestPermission { [weak self] granted in
+            DispatchQueue.main.async {
+                self?.updateMicAccessUI()
+                A11y.announce(granted ? "Microphone access granted." : "Microphone access denied.")
+            }
         }
     }
 
@@ -1154,6 +1200,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
             pendingSirenURL = url
             pendingSirenCleared = false
             sirenValueLabel.stringValue = url.lastPathComponent
+            A11y.announce("Custom siren: \(url.lastPathComponent)")
         }
     }
 
@@ -1161,6 +1208,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         pendingSirenURL = nil
         pendingSirenCleared = true
         sirenValueLabel.stringValue = UICopy.Settings.builtInSiren
+        A11y.announce("Using built-in siren")
     }
 
     // MARK: - Save / cancel
@@ -1174,7 +1222,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         engine.approveLidHold { [weak self] ok in
             guard let self else { return }
             self.holdApproveInFlight = false
-            self.engine.armNow()
+            if ok { self.engine.armNow() } // failed auth must never arm (planner P0)
             self.refresh()
             if ok {
                 A11y.announce("Sleep hold approved — protection is on.")
@@ -1221,11 +1269,6 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
             focusField(addressField)
             return
         }
-        if !address.isEmpty, address.caseInsensitiveCompare(lastVerifiedAddress) != .orderedSame {
-            showError(UICopy.Errors.addressNotVerified)
-            focusField(addressField)
-            return
-        }
 
         let ntfyTopicToSave: String? = !ntfyTopicField.stringValue.isEmpty ? ntfyTopicField.stringValue : nil
         var ntfyShortWarning: String?
@@ -1259,12 +1302,12 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         } else if let url = pendingSirenURL {
             let ext = url.pathExtension.lowercased()
             guard !ext.isEmpty else {
-                showError(UICopy.Errors.sirenNoExtension); focusField(sirenValueLabel); focusField(sirenValueLabel)
+                showError(UICopy.Errors.sirenNoExtension); focusField(chooseSirenButton)
                 return
             }
             guard let audioFile = try? AVAudioFile(forReading: url), audioFile.fileFormat.sampleRate > 0,
                   Double(audioFile.length) / audioFile.fileFormat.sampleRate >= 1.0 else {
-                showError(UICopy.Errors.sirenCopyFailed); focusField(sirenValueLabel); focusField(sirenValueLabel)
+                showError(UICopy.Errors.sirenCopyFailed); focusField(chooseSirenButton)
                 return
             }
             do {
@@ -1287,7 +1330,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
                 try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dest.path)
                 newCustomSirenPath = dest.path
             } catch {
-                showError(UICopy.Errors.sirenCopyFailed); focusField(sirenValueLabel); focusField(sirenValueLabel)
+                showError(UICopy.Errors.sirenCopyFailed); focusField(chooseSirenButton)
                 return
             }
         }

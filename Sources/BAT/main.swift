@@ -14,6 +14,7 @@ enum CLI {
         case "selftest": selftest()
         case "status": status()
         case "ssid": ssid()
+        case "lidangle": lidAngleCLI()
         case "install-hold": installHold()
         case "-h", "--help", "help":
             print("""
@@ -25,6 +26,7 @@ enum CLI {
               bat status                                 armed / lid / phone / last check
               bat ssid                                   current Wi-Fi SSID/BSSID probe (spike)
               bat install-hold                             one-time admin prompt: sudoers rule for pmset disablesleep (lid-closed hold)
+              bat lidangle                               print lid angle in degrees (sensor probe)
             """)
             exit(0)
         default:
@@ -163,6 +165,18 @@ enum CLI {
             print("Interface: \(name)")
         }
         exit(iface?.ssid() != nil || iface?.bssid() != nil ? 0 : 1)
+    }
+
+    private static func lidAngleCLI() -> Never {
+        let lid = LidController(reconcileOwnedHold: false)
+        let angle = lid.lidAngleDegrees()
+        let closed = lid.lidClosed()
+        if let angle {
+            print("Lid angle: \(angle)°  clamshell: \(closed ? "closed" : "open")")
+            exit(0)
+        }
+        print("Lid angle sensor unavailable on this Mac (clamshell: \(closed ? "closed" : "open"))")
+        exit(1)
     }
 
     // MARK: Simulated state-machine tests (spec §10) — fake detector, no hardware touched
@@ -802,6 +816,185 @@ enum CLI {
 
         print("SKIP  Recording approval latch — seam missing: approveIncidentRecording latches pendingRecordingUploadApproved (private) and capture requires a live recorder (mic); needs a recorder fake seam")
         print("SKIP  Telegram update-ID replay dedupe — pollOnce layer (network); command-layer consume/replay covered in A11")
+
+        // A15. Lid-angle peek signal (additive; binary clamshell stays
+        // authoritative). Angle refines the spurious-open guard at the
+        // edges; a locked peek at idle checks early; a locked peek during
+        // WARNING escalates now; an unlocked peek never escalates.
+        do {
+            EpisodeJournalStore.fileURLOverride = waveFile
+            resetWaveJournal()
+            // Angle says shut (1°) while binary says open: still spurious.
+            let e15 = makeEngine([outcome(.notFound)])
+            var s15 = e15.settings; s15.checkOnLidOpen = false; s15.warningSeconds = 30; e15.settings = s15
+            e15.lockStateProvider = { () -> Bool? in nil }
+            e15.lidAngleProvider = { 1 }
+            e15.lidClosedProvider = { false }
+            e15.handleLidClosed()
+            let sawW15 = await poll(e15, until: { $0 == .warning }, timeout: 3)
+            e15.handleLidOpened()
+            expect("Angle shut overrides binary-open spurious guard",
+                   sawW15 && e15.state == .warning && EpisodeJournalStore.read() != nil,
+                   "state=\(e15.state.rawValue)")
+            // Angle says opening (45°) while binary says shut: genuine open cancels fallback.
+            e15.lidAngleProvider = { 45 }
+            e15.lidClosedProvider = { true }
+            e15.handleLidOpened()
+            expect("Angle opening overrides binary-shut guard, fallback cancels",
+                   e15.state == .idle && EpisodeJournalStore.read() == nil,
+                   "state=\(e15.state.rawValue)")
+            EpisodeJournalStore.fileURLOverride = journalOverrideURL
+        }
+        do {
+            // Idle peek via sampled crossing (locked, check-on-open on)
+            // starts a check right away.
+            let e15b = makeEngine([outcome(.notFound)])
+            var s15b = e15b.settings; s15b.warningSeconds = 30; s15b.checkOnLidOpen = true; e15b.settings = s15b
+            e15b.lockStateProvider = { true }
+            e15b.handleLidAngleSample(0)
+            e15b.handleLidAngleSample(5) // still below threshold: no peek
+            let noEarlyCheck = e15b.state == .idle
+            e15b.handleLidAngleSample(25) // crossing: peek
+            let sawW15b = await poll(e15b, until: { $0 == .warning }, timeout: 3)
+            expect("Idle locked peek crossing starts check early -> WARNING",
+                   noEarlyCheck && sawW15b && e15b.lastResult == "NOT_FOUND",
+                   "state=\(e15b.state.rawValue) result=\(e15b.lastResult)")
+            e15b.handleUnlock()
+            // Locked peek during WARNING escalates now (confirm off -> terminal).
+            let e15c = makeEngine([outcome(.notFound)])
+            var s15c = e15c.settings; s15c.warningSeconds = 30; s15c.confirmBeforeSiren = false; e15c.settings = s15c
+            e15c.lockStateProvider = { true }
+            e15c.lidClosedProvider = { true }
+            e15c.handleLidClosed()
+            _ = await poll(e15c, until: { $0 == .warning }, timeout: 3)
+            e15c.handleLidAnglePeek(degrees: 40)
+            expect("Locked peek during WARNING escalates to terminal now",
+                   e15c.state == .idle,
+                   "state=\(e15c.state.rawValue)")
+            // Unlocked peek during WARNING never escalates.
+            let e15d = makeEngine([outcome(.notFound)])
+            var s15d = e15d.settings; s15d.warningSeconds = 30; e15d.settings = s15d
+            e15d.lockStateProvider = { false }
+            e15d.handleLidClosed()
+            _ = await poll(e15d, until: { $0 == .warning }, timeout: 3)
+            e15d.handleLidAnglePeek(degrees: 40)
+            expect("Unlocked peek during WARNING does not escalate",
+                   e15d.state == .warning,
+                   "state=\(e15d.state.rawValue)")
+            e15d.handleUnlock()
+        }
+
+        // A16. Wave-A signals: login-screen poke counters (CGEventSource),
+        // screen-lock push corroborated by CGSession, clock-change tamper.
+        do {
+            let eP = makeEngine([outcome(.notFound)])
+            var sP = eP.settings; sP.warningSeconds = 30; sP.checkOnLidOpen = true; eP.settings = sP
+            eP.lockStateProvider = { true }
+            eP.handleInputCounters(["key": 10, "click": 5, "scroll": 0])
+            let noPokeYet = eP.state == .idle
+            eP.handleInputCounters(["key": 11, "click": 5, "scroll": 0])
+            let pokeWarning = await poll(eP, until: { $0 == .warning }, timeout: 3)
+            expect("Locked input poke at idle starts check -> WARNING",
+                   noPokeYet && pokeWarning && eP.lastResult == "NOT_FOUND",
+                   "state=\(eP.state.rawValue) result=\(eP.lastResult)")
+            eP.handleUnlock()
+        }
+        do {
+            let eL = makeEngine([outcome(.notFound)])
+            var sL = eL.settings; sL.warningSeconds = 30; eL.settings = sL
+            eL.lockStateProvider = { true }
+            eL.screenLockCheckDelay = 0.2
+            eL.handleScreenLockPush()
+            let lockWarning = await poll(eL, until: { $0 == .warning }, timeout: 3)
+            expect("Screen-lock push (confirmed, still locked) checks -> WARNING",
+                   lockWarning && eL.lastResult == "NOT_FOUND",
+                   "state=\(eL.state.rawValue) result=\(eL.lastResult)")
+            eL.handleUnlock()
+            // Unconfirmed push: CGSession says unlocked -> nothing scheduled.
+            let eL2 = makeEngine([outcome(.notFound)])
+            eL2.lockStateProvider = { false }
+            eL2.screenLockCheckDelay = 0.2
+            eL2.handleScreenLockPush()
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            expect("Unconfirmed lock push does nothing",
+                   eL2.state == .idle,
+                   "state=\(eL2.state.rawValue)")
+        }
+        do {
+            let eC16 = makeEngine([outcome(.notFound)])
+            var sC16 = eC16.settings; sC16.warningSeconds = 30; eC16.settings = sC16
+            eC16.lockStateProvider = { true }
+            let t0 = Date()
+            eC16.handleClockChange(now: t0)
+            eC16.handleClockChange(now: t0.addingTimeInterval(30)) // NTP-scale: ignored
+            let noSmallJump = eC16.state == .idle
+            eC16.handleClockChange(now: t0.addingTimeInterval(3600))
+            let clockWarning = await poll(eC16, until: { $0 == .warning }, timeout: 3)
+            expect("Large clock jump while locked checks -> WARNING",
+                   noSmallJump && clockWarning,
+                   "state=\(eC16.state.rawValue)")
+            eC16.handleUnlock()
+        }
+
+        // A17. Wave A batch 2: audio route change, network tuple change,
+        // paired-BT diff, display-added — locked+idle checks, else evidence.
+        do {
+            let eA = makeEngine([outcome(.notFound)])
+            var sA = eA.settings; sA.warningSeconds = 30; eA.settings = sA
+            eA.lockStateProvider = { true }
+            eA.handleAudioRouteChange(kind: "output")
+            let audioWarning = await poll(eA, until: { $0 == .warning }, timeout: 3)
+            expect("Locked audio route change at idle checks -> WARNING",
+                   audioWarning && eA.lastResult == "NOT_FOUND",
+                   "state=\(eA.state.rawValue) result=\(eA.lastResult)")
+            eA.handleUnlock()
+        }
+        do {
+            let eN = makeEngine([outcome(.notFound)])
+            var sN = eN.settings; sN.warningSeconds = 30; eN.settings = sN
+            eN.lockStateProvider = { true }
+            let home = Engine.NetworkTuple(iface: "en0", gateway: "192.168.1.1", subnet: "255.255.255.0", dhcpServer: "192.168.1.1")
+            eN.handleNetworkTuple(home)
+            let baselineIdle = eN.state == .idle
+            eN.handleNetworkTuple(Engine.NetworkTuple(iface: "en0", gateway: "10.0.0.1", subnet: "255.255.255.0", dhcpServer: "10.0.0.1"))
+            let netWarning = await poll(eN, until: { $0 == .warning }, timeout: 3)
+            expect("Network tuple change while locked checks -> WARNING",
+                   baselineIdle && netWarning,
+                   "state=\(eN.state.rawValue)")
+            eN.handleUnlock()
+        }
+        do {
+            let eB = makeEngine([outcome(.notFound)])
+            var sB = eB.settings; sB.warningSeconds = 30; eB.settings = sB
+            eB.lockStateProvider = { true }
+            eB.handlePairedBTSample(paired: ["AA:BB"], connected: ["AA:BB"])
+            let baselineIdleB = eB.state == .idle
+            eB.handlePairedBTSample(paired: ["AA:BB", "CC:DD"], connected: ["AA:BB"])
+            let btWarning = await poll(eB, until: { $0 == .warning }, timeout: 3)
+            expect("New paired BT device while locked checks -> WARNING",
+                   baselineIdleB && btWarning,
+                   "state=\(eB.state.rawValue)")
+            eB.handleUnlock()
+            // Disconnect-only churn: logged, never a check by itself.
+            let eB2 = makeEngine([])
+            eB2.lockStateProvider = { true }
+            eB2.handlePairedBTSample(paired: ["AA:BB"], connected: ["AA:BB"])
+            eB2.handlePairedBTSample(paired: ["AA:BB"], connected: [])
+            expect("BT disconnect-only churn does not check",
+                   eB2.state == .idle,
+                   "state=\(eB2.state.rawValue)")
+        }
+        do {
+            let eD = makeEngine([outcome(.notFound)])
+            var sD = eD.settings; sD.warningSeconds = 30; eD.settings = sD
+            eD.lockStateProvider = { true }
+            eD.handleDisplayAdded()
+            let dispWarning = await poll(eD, until: { $0 == .warning }, timeout: 3)
+            expect("Display added while locked checks -> WARNING",
+                   dispWarning && eD.lastResult == "NOT_FOUND",
+                   "state=\(eD.state.rawValue) result=\(eD.lastResult)")
+            eD.handleUnlock()
+        }
 
         // A5. Cleanup idempotence / stale-ID: literal cleanup(episodeID:...) is private in
         // Engine.swift (no internal/testing seam), and every internal caller guards on the

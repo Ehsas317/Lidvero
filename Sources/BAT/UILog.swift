@@ -118,7 +118,7 @@ enum LogEventMapper {
                              + suffix(stringValue(fields["msg"])))
         case "notify_not_configured":
             return .init(category: .alerts,
-                         plainText: "No alert method is set up — the siren still works")
+                         plainText: "No alert method is set up — only the Mac's chime or siren (in siren mode) can sound")
         case "notify_dropped":
             return .init(category: .alerts, plainText: "Alert was not sent" + suffix(detailOf(fields)))
         case "notify_dropped_disabled":
@@ -149,7 +149,8 @@ enum LogEventMapper {
 
         // MARK: Siren + warning episode
         case "warning_started":
-            return .init(category: .siren, plainText: "Warning started — the phone didn't answer")
+            let couldNotCheck = stringValue(fields["result"]) == "UNKNOWN"
+            return .init(category: .siren, plainText: "Warning started — \(couldNotCheck ? "BAT couldn't check the phone" : "the phone didn't answer")")
         case "panic_started":
             return .init(category: .siren, plainText: "Siren sounded manually")
         case "siren_started":
@@ -236,6 +237,47 @@ enum LogEventMapper {
             return .init(category: .system, plainText: "Screen lock is not set to Immediately")
         case "episode_cancelled_lid_open_lock_unconfirmed":
             return .init(category: .system, plainText: "Episode ended — lid opened without a confirmed unlock")
+
+        case "lid_peek_check":
+            return .init(category: .checks, plainText: "Lid started opening — checking the phone right away")
+        case "lid_peek_escalate":
+            return .init(category: .siren, plainText: "Lid started opening during the warning — acting now instead of waiting")
+        case "lid_peek_ignored":
+            return .init(category: .system, plainText: "Lid moved a little — no new check")
+
+        case "input_poke_check":
+            return .init(category: .checks, plainText: "Keyboard or mouse used while the screen was locked — checking the phone")
+        case "input_poke_ignored":
+            return .init(category: .system, plainText: "Keyboard or mouse used while locked — recorded")
+        case "screen_lock_check":
+            return .init(category: .checks, plainText: "Screen stayed locked — checking the phone")
+        case "clock_changed":
+            return .init(category: .system, plainText: "System clock changed")
+        case "timezone_changed":
+            return .init(category: .system, plainText: "System time zone changed")
+        case "system_will_sleep":
+            return .init(category: .system, plainText: "Mac is about to sleep")
+        case "system_will_power_off":
+            return .init(category: .system, plainText: "Mac is shutting down or restarting")
+        case "display_sleep":
+            return .init(category: .system, plainText: "Display turned off")
+        case "display_wake":
+            return .init(category: .system, plainText: "Display turned on")
+
+        case "audio_route_changed":
+            return .init(category: .system, plainText: "Audio device or volume changed")
+        case "network_changed":
+            return .init(category: .system, plainText: "Network changed while BAT was watching")
+        case "bt_new_paired":
+            return .init(category: .checks, plainText: "A new Bluetooth device was paired")
+        case "bt_connected_changed":
+            return .init(category: .system, plainText: "Bluetooth device connection changed")
+        case "display_added":
+            return .init(category: .checks, plainText: "A display was connected")
+        case "display_removed":
+            return .init(category: .system, plainText: "A display was disconnected")
+        case "display_reconfigured":
+            return .init(category: .system, plainText: "Display configuration changed")
 
         default:
             // Known-but-internal events get a short sentence by prefix; truly
@@ -468,7 +510,7 @@ final class StateCardView: NSView {
         titleLabel.textColor = UITheme.secondaryLabel
         titleLabel.lineBreakMode = .byTruncatingTail
 
-        valueLabel.font = UITheme.sectionTitleFont
+        valueLabel.font = UITheme.cardValueFont
         valueLabel.textColor = UITheme.labelColor
         valueLabel.lineBreakMode = .byWordWrapping
         valueLabel.maximumNumberOfLines = 2
@@ -510,6 +552,11 @@ final class StateCardView: NSView {
             stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -UITheme.spacingM),
         ])
         A11y.role(self, .staticText)
+        // Container speaks the composed label once (see update()).
+        titleLabel.setAccessibilityElement(false)
+        valueLabel.setAccessibilityElement(false)
+        captionLabel.setAccessibilityElement(false)
+        iconView.setAccessibilityElement(false)
     }
 
     /// Sets all three texts and the spoken label ("Title: value, caption").
@@ -571,6 +618,7 @@ final class LogPanelWindowController: NSWindowController {
 
     private let readQueue = DispatchQueue(label: "bat.uilog.read", qos: .utility)
     private var generation = 0
+    private var announceOnApply = false
 
     // MARK: Rendered state (internal getters for tests/harnesses)
 
@@ -595,10 +643,11 @@ final class LogPanelWindowController: NSWindowController {
                                backing: .buffered, defer: false)
         window.title = UICopy.LogWindow.title
         window.isReleasedWhenClosed = false
-        UITheme.applyDefaults(to: window)
+        UITheme.applyDefaults(to: window, minSize: NSSize(width: 680, height: 480))
         window.center()
         super.init(window: window)
         buildContent()
+        NotificationCenter.default.addObserver(forName: NSTextField.textDidChangeNotification, object: searchField, queue: .main) { [weak self] _ in self?.searchChanged() }
         window.initialFirstResponder = segmentedFilter
     }
 
@@ -717,7 +766,8 @@ final class LogPanelWindowController: NSWindowController {
         separator.translatesAutoresizingMaskIntoConstraints = false
 
         // Explicit keyboard / VoiceOver order: filter → table → buttons.
-        segmentedFilter.nextKeyView = eventsTableView
+        segmentedFilter.nextKeyView = searchField
+        searchField.nextKeyView = eventsTableView
         eventsTableView.nextKeyView = refreshButton
         refreshButton.nextKeyView = revealButton
         revealButton.nextKeyView = copyButton
@@ -777,7 +827,8 @@ final class LogPanelWindowController: NSWindowController {
 
     /// Reloads the header/cards from the engine and re-reads the log file
     /// on a background queue, then re-renders on the main thread.
-    func refresh() {
+    func refresh(announce: Bool = false) {
+        announceOnApply = announce
         refreshHeader()
         generation += 1
         let gen = generation
@@ -799,6 +850,10 @@ final class LogPanelWindowController: NSWindowController {
         fileMissing = result.fileMissing
         rebuildVisible()
         updateCounts()
+        if announceOnApply {
+            announceOnApply = false
+            A11y.announce("Log refreshed, \(visibleRows.count) events shown.")
+        }
     }
 
     private func rebuildVisible() {
@@ -821,7 +876,7 @@ final class LogPanelWindowController: NSWindowController {
         rebuildVisible()
         updateCounts()
         if !searchField.stringValue.isEmpty {
-            A11y.announce("\(visibleRows.count) matching events")
+            Interaction.announce("\(visibleRows.count) matching events")
         }
     }
 
@@ -873,12 +928,12 @@ final class LogPanelWindowController: NSWindowController {
         } else if totalValidEvents == 0 {
             text = UICopy.LogWindow.emptyText
         } else {
-            text = "Last 2 MB window · \(rows.count) in window · showing \(visibleRows.count)"
+            text = "Showing \(visibleRows.count) of \(rows.count) recent events"
         }
         if malformedLineCount > 0 {
             text += " · \(malformedLineCount) line\(malformedLineCount == 1 ? "" : "s") couldn't be read"
         }
-        text += " · older not loaded"
+        text += ". Older events are not loaded."
         countLabel.stringValue = text
         A11y.label(countLabel, text)
     }
@@ -926,13 +981,15 @@ final class LogPanelWindowController: NSWindowController {
             parts.append(engine.armed ? "Protection on" : "Protection off")
         }
         if engine.lastCheckAt != "never", engine.lastResult != "—" {
-            parts.append("Last check \(engine.lastCheckAt) (\(engine.lastResult))")
+            parts.append("Last check \(engine.lastCheckAt) (\(plainResultCaption(engine.lastResult)))")
         }
         if engine.lastAlarmAt != "never" {
             parts.append("Last alarm \(engine.lastAlarmAt)")
         }
-        if engine.notifyStatus != "not sent" {
-            parts.append("Alerts: \(engine.notifyStatus)")
+        if Notifier.queuedCount > 0 {
+            parts.append("Alerts: \(Notifier.queuedCount) saved to send again")
+        } else if engine.settings.notifyMethods.isEmpty {
+            parts.append("Alerts: not set up")
         }
         let summary = parts.joined(separator: " · ")
         summaryLabel.stringValue = summary
@@ -973,7 +1030,7 @@ final class LogPanelWindowController: NSWindowController {
 
     // MARK: Actions
 
-    @objc private func refreshButtonClicked() { refresh() }
+    @objc private func refreshButtonClicked() { refresh(announce: true) }
 
     @objc private func filterChanged(_ sender: NSSegmentedControl) {
         let segment = sender.selectedSegment
@@ -1070,7 +1127,7 @@ extension LogPanelWindowController: NSTableViewDataSource, NSTableViewDelegate {
 
         let timeLabel = NSTextField(labelWithString: "")
         timeLabel.identifier = NSUserInterfaceItemIdentifier("timeLabel")
-        timeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        timeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: UITheme.captionFont.pointSize, weight: .regular)
         timeLabel.textColor = UITheme.secondaryLabel
         timeLabel.lineBreakMode = .byTruncatingMiddle
         timeLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -1085,7 +1142,7 @@ extension LogPanelWindowController: NSTableViewDataSource, NSTableViewDelegate {
         let detailLabel = NSTextField(wrappingLabelWithString: "")
         detailLabel.identifier = NSUserInterfaceItemIdentifier("detailLabel")
         detailLabel.font = UITheme.captionFont
-        detailLabel.textColor = UITheme.tertiaryLabel
+        detailLabel.textColor = UITheme.secondaryLabel
         detailLabel.lineBreakMode = .byWordWrapping
         detailLabel.maximumNumberOfLines = 2
         detailLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -1130,7 +1187,9 @@ extension LogPanelWindowController: NSTableViewDataSource, NSTableViewDelegate {
         }
         // One spoken label per row on the cell only; sublabels excluded
         // so VoiceOver reads each row once (audit #19-7).
-        let spoken = "\(item.accessibilityTime). \(item.plainText). \(item.detailText)"
+        // Time column speaks only the time; event column the sentence —
+        // each row read once across both cells (audit #29).
+        let spoken = timeColumn ? item.accessibilityTime : "\(item.plainText). \(item.detailText)"
         cell.setAccessibilityLabel(spoken)
         timeLabel.setAccessibilityElement(false)
         plainLabel.setAccessibilityElement(false)

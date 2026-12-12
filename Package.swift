@@ -18,6 +18,7 @@ let package = Package(
                 .linkedFramework("CoreGraphics"),
                 .linkedFramework("ServiceManagement"),
                 .linkedFramework("CoreWLAN"),
+                .linkedFramework("SystemConfiguration"),
             ]
         )
     ]

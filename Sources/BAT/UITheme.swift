@@ -41,10 +41,12 @@ enum UITheme {
         return NSFont.systemFont(ofSize: size, weight: weight)
     }
     static var titleFont: NSFont { scaledFont(.title3, weight: .semibold) }
-    static var sectionTitleFont: NSFont { scaledFont(.headline) }
+    static var sectionTitleFont: NSFont { scaledFont(.headline, weight: .semibold) }
+    /// Log diagnostic-card values (body semibold; cards are not sections).
+    static var cardValueFont: NSFont { scaledFont(.body, weight: .semibold) }
     static var rowLabelFont: NSFont { scaledFont(.body) }
     static var valueFont: NSFont { scaledFont(.callout, weight: .medium) }
-    static var captionFont: NSFont { scaledFont(.caption1) }
+    static var captionFont: NSFont { scaledFont(.subheadline) }
     static var pillFont: NSFont { scaledFont(.caption1, weight: .semibold) }
     static var buttonFont: NSFont { scaledFont(.callout, weight: .medium) }
 
@@ -60,6 +62,7 @@ enum UITheme {
     static var success: NSColor { .systemGreen }
     static var warning: NSColor { .systemOrange }
     static var danger: NSColor { .systemRed }
+    static var neutral: NSColor { .systemGray }
 
     // MARK: Engine-state palette
 
@@ -108,12 +111,12 @@ enum UITheme {
     /// Sets sensible behaviour for the BAT settings window without fighting
     /// the caller: style bits are only added (never removed), and the minimum
     /// size only ever grows to the current settings floor (470×520).
-    static func applyDefaults(to window: NSWindow) {
+    static func applyDefaults(to window: NSWindow, minSize: NSSize = NSSize(width: 470, height: 520)) {
         window.styleMask.formUnion([.titled, .closable, .resizable])
         // Explicit default: opaque titlebar, title stays visible (current look).
         window.titlebarAppearsTransparent = false
         window.isMovableByWindowBackground = true
-        let floor = NSSize(width: 470, height: 520)
+        let floor = minSize
         window.minSize = NSSize(width: max(window.minSize.width, floor.width),
                                   height: max(window.minSize.height, floor.height))
     }
@@ -173,6 +176,7 @@ enum UITheme {
     static func primaryButton(_ title: String, action: Selector, target: AnyObject?) -> NSButton {
         let button = NSButton(title: title, target: target, action: action)
         button.bezelStyle = .rounded
+        button.font = buttonFont
         button.keyEquivalent = "\r"
         return button
     }
@@ -181,6 +185,7 @@ enum UITheme {
     static func secondaryButton(_ title: String, action: Selector, target: AnyObject?) -> NSButton {
         let button = NSButton(title: title, target: target, action: action)
         button.bezelStyle = .rounded
+        button.font = buttonFont
         return button
     }
 
@@ -233,8 +238,7 @@ enum UITheme {
         }
         imageView.contentTintColor = style.tint
         imageView.imageScaling = .scaleProportionallyDown
-        imageView.setAccessibilityElement(false) // label speaks once (audit M9)
-        imageView.setAccessibilityElement(false) // label speaks once (audit M9)
+        imageView.setAccessibilityElement(false) // container speaks once
 
         let stack = NSStackView()
         stack.orientation = .horizontal
@@ -257,6 +261,9 @@ enum UITheme {
         stack.frame = pill.bounds.insetBy(dx: spacingS, dy: 0)
         stack.autoresizingMask = [.width, .height]
         pill.addSubview(stack)
+        label.setAccessibilityElement(false) // container carries the label
+        A11y.role(pill, .staticText)
+        A11y.label(pill, labelText)
         return pill
     }
 }

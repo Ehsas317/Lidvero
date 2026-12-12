@@ -27,24 +27,24 @@ enum UICopy {
         static let pillSnoozed = "SNOOZED"
         static let pillSetUp = "NOT SET UP"
         static let pillNotChecked = "UNCHECKED"
-        static let pillUnknown = "UNKNOWN"
+        static let pillUnknown = "COULDN'T CHECK"
 
         // Status line under the title
         static let statusAlarming = "Alarming. Tap Stop siren, unlock the Mac, or send /silence to your bot."
-        static let statusWarningPhoneDidNotAnswer = "Warning. The phone didn't answer. Tap Cancel warning, unlock the Mac, or send /silence to your bot."
-        static let statusWarningCouldNotCheck = "Warning. BAT couldn't check the phone. Tap Cancel warning, unlock the Mac, or send /silence to your bot."
+        static let statusWarningPhoneDidNotAnswer = "Warning. The phone didn't answer. Unlock the Mac to cancel — or tap Cancel warning. If neither happens, the siren may sound after the warning."
+        static let statusWarningCouldNotCheck = "Warning. BAT couldn't check the phone. Unlock the Mac to cancel — or tap Cancel warning. If neither happens, the siren may sound after the warning."
         static let statusSnoozedNoTime = "Snoozed. Protection is off."
         static func statusSnoozed(until: String) -> String { "Snoozed until \(until). Protection is off." }
         static let statusNotSetUp = "Phone not set up. Open Settings and set up your phone."
         static let statusNotCheckedYet = "The phone has not been checked yet. Keep it nearby and tap Check phone."
-        static let statusCouldNotCheck = "BAT couldn't check the phone. Turn Bluetooth on, pair the phone, then tap Check phone."
+        static let statusCouldNotCheck = "BAT couldn't check the phone. Make sure Bluetooth is on and the phone is paired, then tap Check phone."
         static let statusScreenLockNotImmediate = "Screen lock is not immediate. Set Require password to Immediately in System Settings."
         static let statusNotArmed = "Not armed. Protection is off."
         static let holdUnverifiedCaption = "Sleep hold is unverified — the Mac may sleep when the lid closes. Open Settings → Protection to approve it."
         static func batteryCriticalCaption(_ percent: Int) -> String { "Battery critical (\(percent)%) — plug in. BAT sleeps at the floor." }
         static let sirenDegradedCaption = "Siren may not be audible — retrying."
-        static let statusArmedChimeOnly = "Armed. Chime only — the siren is off."
-        static let statusArmedSirenOn = "Armed. The siren is on."
+        static let statusArmedChimeOnly = "Armed. Chime only for automatic warnings — the siren sounds only if you sound it yourself."
+        static let statusArmedSirenOn = "Armed. Siren mode is on — the siren sounds only if a warning isn't cancelled."
 
         // Row keys
         static let rowState = "State"
@@ -54,7 +54,7 @@ enum UICopy {
         static let rowResult = "Result"
         static let rowSignal = "Signal"
         static let rowLastAlarm = "Last alarm"
-        static let rowNotification = "Notification"
+        static let rowNotification = "Phone alerts"
         static let rowMode = "Mode"
 
         // Row values
@@ -62,7 +62,7 @@ enum UICopy {
         static let stateCheckingPhone = "Checking phone…"
         static let stateUnlockToCancel = "Unlock to cancel"
         static let stateUnlockToStop = "Unlock to stop"
-        static let stateWrappingUp = "Wrapping up…"
+        static let stateWrappingUp = "BAT is finishing the current episode…"
         static let lidOpen = "open"
         static let lidClosed = "closed"
         static let phoneSetUp = "Set up"
@@ -78,7 +78,7 @@ enum UICopy {
         static let modeSirenOn = "Siren on"
 
         // Setup hint (shown until the phone is set up and checked)
-        static let setupHint = "To set up: pair your phone over Bluetooth, then open Settings and set up the phone. Follow the setup guide before turning the siren on."
+        static let setupHint = "To set up: 1) Pair your phone over Bluetooth. 2) Open Settings → Your phone and tap Set up phone. 3) Tap Check phone, then turn protection on. How BAT works: close the lid and BAT locks the Mac and checks your phone. If it doesn't answer, BAT warns first — unlock to cancel. If no one unlocks, the siren may then sound (in siren mode)."
 
         // Buttons
         static let checkPhoneButton = "Check phone"
@@ -155,7 +155,7 @@ enum UICopy {
         // Phone section
         static let bluetoothAddressPlaceholder = "Bluetooth address, like aa-bb-cc-dd-ee-ff"
         static let setUpPhoneButton = "Set up phone"
-        static let pairPhoneHint = "First pair the phone over Bluetooth. On Android: Settings, then About phone, then Status information. On iPhone: Settings, then Bluetooth."
+        static let pairPhoneHint = "First pair the phone over Bluetooth. On Android, copy the Bluetooth address under Settings → About phone → Status information, paste it above, then tap Set up phone. On iPhone, pair under Settings → Bluetooth first, then enter the address shown for your phone."
         static let appliesOnSaveHint = "Setting up the phone applies right away. Other settings apply when you tap Save."
 
         // Protection section
@@ -165,20 +165,20 @@ enum UICopy {
         static let chooseSirenButton = "Choose…"
         static let useBuiltInSirenButton = "Use built-in"
         static let sirenOnCouldNotCheckToggle = "Also sound the siren if the phone can't be checked (default: chime only)"
-        static let checkOnLidOpenToggle = "Also check the phone when the lid opens"
+        static let checkOnLidOpenToggle = "Also check the phone when the lid opens (warns if the phone is away and the Mac stays locked)"
         static let launchAtLoginToggle = "Launch at login"
-        static let confirmBeforeSirenToggle = "Check the phone again before the siren"
+        static let confirmBeforeSirenToggle = "Check the phone again before the siren (on = a re-check can cancel the siren)"
         static let checkOnUnplugToggle = "Check the phone when power is unplugged"
 
         // Numeric fields
         static let triesPerCheckLabel = "Tries per check (1–5)"
         static let waitPerTryLabel = "Wait per try, seconds"
-        static let warningChimeLabel = "Warning chime before siren, seconds"
-        static let stopSirenBelowBatteryLabel = "Stop the siren below this battery, %"
-        static let idleCheckLabel = "Check after idle, minutes (0 = off)"
+        static let warningChimeLabel = "Warning chime length before the siren, seconds"
+        static let stopSirenBelowBatteryLabel = "Battery % where BAT stops the siren and sleeps the Mac"
+        static let idleCheckLabel = "Check the phone after this many idle minutes (0 = off)"
 
         // Recording
-        static let recordingToggle = "Record sound while protection is on (sent by Telegram after an incident)"
+        static let recordingToggle = "Record sound while protection is on (sent to Telegram after a warning or alarm, if Telegram is set up)"
         static let keepLastLabel = "Keep the last:"
         static let keepOneMinute = "1 minute"
         static func keepMinutes(_ minutes: Int) -> String { "\(minutes) minutes" }
@@ -186,11 +186,11 @@ enum UICopy {
         static let microphoneGranted = "Microphone access: allowed"
         static let microphoneNotAskedYet = "Microphone access: not asked yet. Recording stays off until you allow it."
         static let microphoneDenied = "Microphone access: not allowed. Recording stays off. To allow it, open System Settings, then Privacy and Security, then Microphone."
-        static let recordingPrivacy = "BAT keeps the last few minutes of microphone sound on this Mac only. If the phone doesn't answer or can't be checked, BAT sends that recording to your Telegram chat. Recording is off unless you turn it on. macOS shows an orange dot while recording."
+        static let recordingPrivacy = "BAT keeps the last few minutes of microphone sound on this Mac. If the phone doesn't answer or can't be checked, BAT sends that recording to your Telegram chat if Telegram is set up. Recording is off unless you turn it on. macOS shows an orange dot while recording."
 
         // Phone alerts section
         static let alertMeByLabel = "Alert my phone by"
-        static let requiredCaption = "Required for protection: a set-up phone and Siren enabled mode. Alerts and recording are optional."
+        static let requiredCaption = "Protection needs a phone set up in Your phone above. Siren mode is needed for the siren itself; chime-only still warns. Phone alerts and recording are optional."
         static let holdApproveCaption = "Sleep hold (lid-closed protection):"
         static let holdApproveButton = "Approve lid hold…"
         static let ntfyCheckbox = "ntfy"
@@ -200,12 +200,12 @@ enum UICopy {
         static let generateTopicAccessibility = "Generate a random ntfy topic"
 
         static let ntfyServerPlaceholder = "ntfy server, like https://ntfy.sh"
-        static let ntfyTopicPlaceholder = "A long random topic (32 or more characters)"
+        static let ntfyTopicPlaceholder = "ntfy topic — tap Generate for a safe one"
         static let ntfyTopicSavedPlaceholder = "ntfy topic saved — leave blank to keep it"
         static let ntfyTopicAccessibility = "ntfy topic"
 
-        static let smtpUserPlaceholder = "Your Gmail address (the sender)"
-        static let smtpRecipientPlaceholder = "Email to alert"
+        static let smtpUserPlaceholder = "Gmail address to send alerts from"
+        static let smtpRecipientPlaceholder = "Address to receive alerts"
         static let smtpHostPlaceholder = "Mail server (smtp.gmail.com)"
         static let smtpPortPlaceholder = "465"
         static let smtpPortAccessibility = "Mail server port"
@@ -240,8 +240,8 @@ enum UICopy {
 
     enum Guidance {
         static let ntfy = "In the ntfy app or at https://ntfy.sh/<topic> on your phone, tap Subscribe. Anyone who knows the topic can read alerts, so keep it secret. BAT saves it in your Keychain and does not show it again."
-        static let email = "Use a separate sender address and a Gmail app password (Google Account, then Security, then App passwords). Email to yourself may arrive without a phone alert."
-        static let telegram = "Create a bot with @BotFather (/newbot). Paste its token above. Then send your bot /start once, and put your chat ID in the field below. Find the chat ID at https://api.telegram.org/bot<TOKEN>/getUpdates in a browser."
+        static let email = "BAT sends email only through Gmail. Enter your Gmail address as the sender, a Gmail app password for that address (Google Account → Security → App passwords), and the address that should receive alerts. Emailing your own Gmail may not trigger a phone alert."
+        static let telegram = "Create a bot with @BotFather (/newbot) and paste its token in the Telegram token field. Send your bot /start once, then enter your chat ID. To find the chat ID, open the getUpdates address for your token — it contains your token, so use a private browser window, close it afterwards, and never share that link."
         static let noPhoneAlerts = "No phone alerts. The chime or siren still sounds on this Mac."
         static func activeMethods(_ names: String) -> String {
             "Sending alerts by: \(names). If every method fails, BAT saves the alert and tries again after the Mac wakes."
@@ -263,7 +263,7 @@ enum UICopy {
         }
 
         static let bluetoothAddress = "Enter the phone's Bluetooth address like aa-bb-cc-dd-ee-ff, or leave the field blank."
-        static let addressNotVerified = "That phone address has not passed Set up phone yet. Tap Set up phone first, or clear the field to remove the phone."
+        static let addressNotVerified = "BAT hasn't confirmed this address yet. Tap Set up phone to confirm it, or clear the field to remove the phone."
         static let ntfyTopicCharacters = "Use only letters, numbers, - and _ in the ntfy topic, up to 64 characters."
         static let ntfyTopicTooShort = "That ntfy topic is too short. Use at least 16 characters. Tap Generate for a safe 32-character topic."
         static let ntfyTopicWeakWarning = "That topic is short and easy to guess. Replace it with a generated 32-character topic soon."
@@ -282,10 +282,10 @@ enum UICopy {
         // Phone enrolment result (Engine.enroll)
         static let enrollChecking = "Checking the phone 5 times…"
         static func enrollAccepted(_ found: Int) -> String {
-            "Phone set up. BAT reached the phone \(found) of 5 times."
+            "Phone set up. It answered \(found) of 5 checks."
         }
         static func enrollRejected(_ found: Int) -> String {
-            "BAT reached the phone only \(found) of 5 times. Keep the phone nearby, check it is paired over Bluetooth, then tap Set up phone again."
+            "Phone didn't answer enough — BAT reached it \(found) of 5 times. Keep the phone nearby and paired over Bluetooth, then tap Set up phone again."
         }
 
         // Channel failures (shown in the dashboard result line / notification row)
@@ -373,12 +373,13 @@ enum UICopy {
 
     enum Notifications {
         // Incident alert (phone didn't answer, or couldn't check)
-        static let alertTitle = "BAT: the Mac may be unattended"
-        static func alertBodyPhoneDidNotAnswer(time: String, sirenWillSound: Bool, recent: String) -> String {
-            "BAT checked the phone at \(time) and it didn't answer. The siren \(sirenWillSound ? "is expected to sound after the warning period, unless the phone answers the check before the siren" : "is off (chime only)"). If this is you, unlock the Mac to cancel.\(recent)"
+        static let alertTitlePhoneDidNotAnswer = "BAT: your phone didn't answer"
+        static let alertTitleCouldNotCheck = "BAT: BAT couldn't check your phone"
+        static func alertBodyPhoneDidNotAnswer(time: String, sirenWillSound: Bool, confirmReCheck: Bool, recent: String) -> String {
+            "BAT checked the phone at \(time) and it didn't answer. The siren \(sirenWillSound ? "is expected to sound after the warning period, unless you unlock the Mac\(confirmReCheck ? " or the phone answers the re-check before the siren" : "")" : "is off (chime only)"). If this is you, unlock the Mac to cancel.\(recent)"
         }
-        static func alertBodyCouldNotCheck(time: String, sirenWillSound: Bool) -> String {
-            "BAT couldn't check the phone at \(time). Bluetooth may be off, or the phone may be out of range. This does not mean the phone is away. The siren \(sirenWillSound ? "is expected to sound after the warning period, unless the phone answers the check before the siren" : "is off (chime only)"). If this is you, unlock the Mac to cancel."
+        static func alertBodyCouldNotCheck(time: String, sirenWillSound: Bool, confirmReCheck: Bool) -> String {
+            "BAT couldn't check the phone at \(time). Bluetooth may be off, or the phone may be out of range. This does not mean the phone is away. The siren \(sirenWillSound ? "is expected to sound after the warning period, unless you unlock the Mac\(confirmReCheck ? " or the phone answers the re-check before the siren" : "")" : "is off (chime only)"). If this is you, unlock the Mac to cancel."
         }
         static func recentChecksSuffix(_ summary: String) -> String { " Recent checks: \(summary)." }
 
@@ -389,7 +390,7 @@ enum UICopy {
         // Remote-control code (Telegram only, never queued)
         static let controlCodeTitle = "BAT: remote control code"
         static func controlCodeBody(code: String, validUntil: String) -> String {
-            "Send one of these to your BAT bot: /silence, /siren, /disarm, /arm. No code is needed from this chat. The code \(code) works for one command, until \(validUntil)."
+            "From this chat, no code is needed. Stop the siren: /silence · Start the siren: /siren · Protection off: /disarm · Protection on: /arm. If you are asked for a code in another chat, use \(code) — one use, until \(validUntil)."
         }
 
         // Test alert
@@ -399,7 +400,7 @@ enum UICopy {
         // Startup heartbeat
         static let startedTitle = "BAT started"
         static func startedBody(armed: Bool, battery: String, pluggedIn: Bool, phoneSetUp: Bool, alertMethods: String) -> String {
-            "BAT started. Armed: \(armed ? "yes" : "no"). Battery: \(battery) (\(pluggedIn ? "plugged in" : "on battery")). Phone set up: \(phoneSetUp ? "yes" : "no"). Alerts: \(alertMethods)."
+            "BAT started. Protection is \(armed ? "on" : "off"). Battery: \(battery) (\(pluggedIn ? "plugged in" : "on battery")). Phone set up: \(phoneSetUp ? "yes" : "no"). Alerts by: \(alertMethods)."
         }
         static let noAlertMethods = "none set up"
         static let batteryUnknown = "unknown"
@@ -442,8 +443,9 @@ enum UICopy {
         static func recordingOnBufferedSeconds(_ seconds: Int) -> String { "on (\(seconds) \(seconds == 1 ? "second" : "seconds") saved)" }
         static let recordingOnNotRecording = "on (not recording)"
         static let recordingOff = "off"
-        static let remoteInvalidCode = "BAT: that code is wrong or has expired. Send the command again without a code from this chat, or unlock the Mac."
+        static let remoteInvalidCode = "BAT: that code is wrong or has expired. In the chat where BAT alerts you, send the command with no code. Elsewhere, use a fresh code from an alert, or unlock the Mac. Repeated wrong codes lock remote control for a while."
         static let remoteSilenced = "BAT: the siren was stopped from Telegram."
+        static let remoteWarningSilenced = "BAT: warning stopped. Protection is still on."
         static let remoteNoSiren = "BAT: the siren is not sounding."
         static let remoteSirenStarted = "BAT: the siren started."
         static let remoteDisarmed = "BAT: protection is off."

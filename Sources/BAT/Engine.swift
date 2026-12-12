@@ -2,6 +2,10 @@ import Foundation
 import CryptoKit
 import AppKit
 import IOKit.ps
+import CoreAudio
+import Network
+import SystemConfiguration
+import IOBluetooth
 
 enum EngineState: String {
     case idle = "IDLE"
@@ -60,6 +64,28 @@ final class Engine {
     private var watchdogWork: DispatchWorkItem?
     private var reapplyTimer: Timer?
     private var batteryTimer: Timer?
+    private var lidAngleTimer: Timer?
+    private var lastLidAngle: Int?
+    private var lockCheckWork: DispatchWorkItem?
+    /// Delay after a lock push before the corroborated lock check fires
+    /// (filters lock/unlock flicker). Internal var so selftest can shrink it.
+    var screenLockCheckDelay: TimeInterval = 15
+    private var lastInputCounters: [String: UInt64]?
+    private var lastPokeAt = Date.distantPast
+    private var lastClockSample: Date?
+    private var audioListenerBlocks: [AudioObjectPropertyListenerBlock] = []
+    private var volumeListenerBlocks: [(device: AudioDeviceID, kind: String, block: AudioObjectPropertyListenerBlock)] = []
+    private var lastAudioCheckAt = Date.distantPast
+    private var pathMonitor: NWPathMonitor?
+    private(set) var homeNetworkTuple: NetworkTuple?
+    private var lastNetworkCheckAt = Date.distantPast
+    /// Injectable network-tuple seam for selftests.
+    var networkTupleProvider: (() -> NetworkTuple?)?
+    private var pairedBaseline: Set<String>?
+    private var connectedBaseline: Set<String>?
+    private var lastBTSampleAt = Date.distantPast
+    /// Injectable paired-BT seam for selftests.
+    var pairedBTProvider: (() -> (paired: Set<String>, connected: Set<String>))?
     private var idleTimer: Timer?
     private var confirmWork: DispatchWorkItem?
     private var sleepVerifyWork: DispatchWorkItem?
@@ -128,6 +154,15 @@ final class Engine {
 
     private func lidIsClosed() -> Bool { lidClosedProvider?() ?? lid.lidClosed() }
 
+    /// Injectable lid-angle seam for selftests; nil provider ⇒ live HID
+    /// sensor in real runs, unavailable under dryRun (hermetic suite).
+    var lidAngleProvider: (() -> Int?)?
+
+    private func currentLidAngle() -> Int? {
+        if let lidAngleProvider { return lidAngleProvider() }
+        return dryRun ? nil : lid.lidAngleDegrees()
+    }
+
     private func currentLockState() -> Bool? {
         // A SET provider is authoritative (nil return = unknown); unset
         // provider falls through to the live probe. (Tests rely on this.)
@@ -151,7 +186,7 @@ final class Engine {
     /// Wake-transition guard: lock reads flap (absent key) for seconds
     /// after a wake — battery lid-close / AC-unplug forced sleeps hit this
     /// (production 2026-12-12: siren cancelled as "unlocked" 2 s in).
-    private var lastWakeAt: Date = .distantPast
+    private var lastWakeAt: Date = Date.distantPast
     private var wakeRecheckWork: DispatchWorkItem?
     private var confirmWatchdogWork: DispatchWorkItem?
     private var alarmTimerEpisodeID: String?
@@ -210,7 +245,7 @@ final class Engine {
             Task { @MainActor in
                 guard let self else { return }
                 self.refreshArmed()
-                self.notifyNow(title: "BAT: sleep hold lost", body: "BAT can no longer verify its sleep hold — lid-close protection may fail. Run: bat install-hold, then re-arm.")
+                self.notifyNow(title: "BAT: sleep hold lost", body: "BAT couldn't verify its sleep hold, so closing the lid may sleep the Mac before BAT can check the phone. Open Settings → Protection to approve the lid hold.")
             }
         }
         // FIRST in start(): unconditionally clear the selector-12 bit. The
@@ -234,6 +269,7 @@ final class Engine {
         }
         lid.onLidClosed = { [weak self] in Task { @MainActor in self?.handleLidClosed() } }
         lid.onLidOpened = { [weak self] in Task { @MainActor in self?.handleLidOpened() } }
+        lid.onDisplayAdded = { [weak self] in Task { @MainActor in self?.handleDisplayAdded() } }
         lid.onExternalDisplayRemovedWhileClosed = { [weak self] in Task { @MainActor in self?.handleLidClosed() } }
         lid.startObserving()
         lidClosedNow = lid.lidClosed()
@@ -242,6 +278,19 @@ final class Engine {
         observerTokens.append(DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.handleUnlock() }
         })
+        // Lock push (see handleScreenLockPush): schedules only; CGSession decides.
+        observerTokens.append(DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleScreenLockPush() }
+        })
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        observerTokens.append(wsCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in EventLog.log(event: "system_will_sleep") })
+        observerTokens.append(wsCenter.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main) { _ in EventLog.log(event: "system_will_power_off") })
+        observerTokens.append(wsCenter.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { _ in EventLog.log(event: "display_sleep") })
+        observerTokens.append(wsCenter.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { _ in EventLog.log(event: "display_wake") })
+        observerTokens.append(NotificationCenter.default.addObserver(forName: NSNotification.Name("NSSystemClockDidChangeNotification"), object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleClockChange(now: Date()) }
+        })
+        observerTokens.append(NotificationCenter.default.addObserver(forName: NSNotification.Name("NSSystemTimeZoneDidChangeNotification"), object: nil, queue: .main) { _ in EventLog.log(event: "timezone_changed") })
         // Re-arm + flush queued notifications after wake / power changes.
         observerTokens.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.handleWake() }
@@ -264,6 +313,16 @@ final class Engine {
         idle.tolerance = 10
         RunLoop.main.add(idle, forMode: .common)
         idleTimer = idle
+        // Lid-angle peek poll (additive): sampled only while armed with the
+        // lid shut or an episode live (see pollLidAngle).
+        let angleTick = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.pollLidAngle() }
+        }
+        angleTick.tolerance = 0.05
+        RunLoop.main.add(angleTick, forMode: .common)
+        lidAngleTimer = angleTick
+        installAudioListeners()
+        startNetworkMonitor()
         if let monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown, .scrollWheel], handler: { [weak self] _ in
             Task { @MainActor in self?.lastInputAt = Date() }
         }) { inputMonitors.append(monitor) }
@@ -300,10 +359,8 @@ final class Engine {
         // Startup heartbeat (owner info, fire-and-forget): once per launch.
         if !dryRun {
             let pctStr = Self.batteryPercent().map { "\($0)%" } ?? "unknown"
-            let powerStr = Self.isOnACPower() ? "AC power" : "battery power"
-            let enrolledStr = settings.phoneAddress.isEmpty ? "no" : "yes"
             let activeChannels = settings.notifyMethods.map(\.rawValue).joined(separator: ", ")
-            notifyNow(title: "BAT started", body: "BAT started. Armed: \(armed ? "yes" : "no"). Battery: \(pctStr) (\(powerStr)). Phone enrolled: \(enrolledStr). Notify: \(activeChannels.isEmpty ? "none" : activeChannels).")
+            notifyNow(title: "BAT started", body: UICopy.Notifications.startedBody(armed: armed, battery: pctStr, pluggedIn: Self.isOnACPower(), phoneSetUp: !settings.phoneAddress.isEmpty, alertMethods: activeChannels.isEmpty ? "none" : activeChannels))
         }
     }
 
@@ -373,6 +430,7 @@ final class Engine {
         idleTimer?.invalidate(); idleTimer = nil
         reapplyTimer?.invalidate(); reapplyTimer = nil
         batteryTimer?.invalidate(); batteryTimer = nil
+        lidAngleTimer?.invalidate(); lidAngleTimer = nil
         for token in observerTokens {
             DistributedNotificationCenter.default().removeObserver(token)
             NSWorkspace.shared.notificationCenter.removeObserver(token)
@@ -418,9 +476,9 @@ final class Engine {
                         let threshold = isCritical ? floor : 20
                         EventLog.log(event: "battery_low_notified", fields: ["percent": pct, "threshold": threshold, "critical": isCritical])
                         if isCritical {
-                            notifyNow(title: "BAT: Mac battery critical", body: "Mac battery is at \(pct)% (unplugged), at or below the \(floor)% floor. BAT protection will sleep at floor; plug in soon.")
+                            notifyNow(title: "BAT: Mac battery critical", body: UICopy.Notifications.batteryCriticalBody(percent: pct, floorPercent: floor))
                         } else {
-                            notifyNow(title: "BAT: Mac battery low", body: "Mac battery is at \(pct)% (unplugged). BAT protection continues; plug in soon.")
+                            notifyNow(title: "BAT: Mac battery low", body: UICopy.Notifications.batteryLowBody(percent: pct))
                         }
                     }
                 }
@@ -605,9 +663,15 @@ final class Engine {
         // display transitions, and a notification claiming "opened" while a
         // fresh read still says closed must never tear down an episode
         // (production 2026-12-12: siren cancelled ~9 s in this way).
-        if lidIsClosed() {
+        // Angle refines the binary read at the edges: <=2° is shut even if
+        // the binary flipped open; >=10° is genuinely opening even if the
+        // binary still reads shut. Between them, the binary decides.
+        let angle = currentLidAngle()
+        let stillClosed = angle.map { $0 <= 2 } ?? lidIsClosed()
+        let genuinelyOpen = angle.map { $0 >= 10 } ?? false
+        if stillClosed || (!genuinelyOpen && lidIsClosed()) {
             lidClosedNow = true
-            EventLog.log(event: "lid_open_spurious_ignored", fields: ["state": state.rawValue])
+            EventLog.log(event: "lid_open_spurious_ignored", fields: ["state": state.rawValue, "angle": angle ?? NSNull()])
             return
         }
         lidClosedNow = false
@@ -648,8 +712,309 @@ final class Engine {
         else { EventLog.log(event: "lid_opened") }
     }
 
+    /// Lid-angle peek poll (additive signal; binary clamshell stays
+    /// authoritative). Samples only while armed with the lid shut or an
+    /// episode live; the read runs off-main under LidController's lock.
+    private func pollLidAngle() {
+        guard armed, !snoozed else { return }
+        // Paired-BT baseline tracks continuously while armed (pairing
+        // happens unlocked); the action is lock-gated in the handler.
+        if Date().timeIntervalSince(lastBTSampleAt) > 5 {
+            lastBTSampleAt = Date()
+            let sample = pairedBTProvider?() ?? currentPairedBT()
+            handlePairedBTSample(paired: sample.paired, connected: sample.connected)
+        }
+        // Angle only matters with the lid shut / episode live; input-poke
+        // counters also matter at idle+lid-open+locked (login screen).
+        let pokeRelevant = lidClosedNow || state != .idle || currentLockState() == true
+        guard pokeRelevant else { return }
+        sampleInputCounters()
+        guard lidClosedNow || state != .idle else { return }
+        let lid = self.lid
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let angle = lid.lidAngleDegrees()
+            Task { @MainActor in self?.handleLidAngleSample(angle) }
+        }
+    }
+
+    /// Per-type HID input counters (work below session routing, so they
+    /// still increment for loginwindow-bound events while locked — unlike
+    /// NSEvent global monitors, whose keyDown silently needs Accessibility).
+    private func inputCounters() -> [String: UInt64] {
+        var out: [String: UInt64] = [:]
+        for (name, type) in [("key", CGEventType.keyDown), ("click", CGEventType.leftMouseDown), ("scroll", CGEventType.scrollWheel)] {
+            out[name] = UInt64(CGEventSource.counterForEventType(.combinedSessionState, eventType: type))
+        }
+        return out
+    }
+
+    private func sampleInputCounters() { handleInputCounters(inputCounters()) }
+
+    /// Any counter increase while the screen is confirmed locked = someone
+    /// poking the login screen. Idle starts a check (same gate as lid
+    /// peek); mid-episode is log evidence only. 10 s cooldown.
+    func handleInputCounters(_ counters: [String: UInt64]) { // internal: selftest drives it
+        let prev = lastInputCounters
+        lastInputCounters = counters
+        guard let prev else { return }
+        let poked = counters.contains { (k, v) in v > (prev[k] ?? 0) }
+        guard poked, currentLockState() == true else { return }
+        guard Date().timeIntervalSince(lastPokeAt) > 10 else { return }
+        lastPokeAt = Date()
+        switch state {
+        case .idle:
+            guard settings.checkOnLidOpen, !snoozed else {
+                EventLog.log(event: "input_poke_ignored", fields: ["state": state.rawValue])
+                return
+            }
+            EventLog.log(event: "input_poke_check", fields: ["detail": "locked input activity"])
+            runCheck(trigger: "input_poke")
+        default:
+            EventLog.log(checkID: episodeID, event: "input_poke_ignored", fields: ["state": state.rawValue])
+        }
+    }
+
+    /// Screen-lock push (distributed name, privately defined and forgeable
+    /// by any local process): never trusted alone. Schedules a corroborated
+    /// re-check — still locked after the delay + CGSession confirms — then
+    /// runs the phone check. Lock-with-lid-open is otherwise invisible to
+    /// BAT until the next trigger.
+    func handleScreenLockPush() { // internal: selftest drives it
+        guard currentLockState() == true, state == .idle, !snoozed else { return }
+        lockCheckWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor in
+                guard let self, self.currentLockState() == true, self.state == .idle, !self.snoozed else { return }
+                EventLog.log(event: "screen_lock_check", fields: ["detail": "still locked after delay"])
+                self.runCheck(trigger: "screen_lock")
+            }
+        }
+        lockCheckWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + screenLockCheckDelay, execute: work)
+    }
+
+    /// System-clock jumps defeat BAT's Date-based maths (snooze, code
+    /// expiry, deadlines). Small NTP slews are ignored; a >120 s jump
+    /// while locked+idle runs a check, elsewhere it is logged evidence.
+    func handleClockChange(now: Date) { // internal: selftest drives it
+        defer { lastClockSample = now }
+        guard let prev = lastClockSample else { return }
+        let delta = abs(now.timeIntervalSince(prev))
+        guard delta > 120 else { return }
+        EventLog.log(checkID: episodeID, event: "clock_changed", fields: ["deltaSeconds": delta])
+        if !snoozed, state == .idle, currentLockState() == true {
+            runCheck(trigger: "clock_change")
+        }
+    }
+
+    // MARK: - Wave A batch 2 signals (audio route, network tuple, paired BT, display)
+
+    struct NetworkTuple: Equatable {
+        var iface: String
+        var gateway: String
+        var subnet: String
+        var dhcpServer: String
+    }
+
+    private func readNetworkTuple() -> NetworkTuple? {
+        networkTupleProvider?() ?? currentNetworkTuple()
+    }
+
+    /// Home tuple via SystemConfiguration (permission-free reads): primary
+    /// interface + DHCP router/subnet/server. No SSID (Location-gated).
+    private func currentNetworkTuple() -> NetworkTuple? {
+        guard let store = SCDynamicStoreCreate(nil, "BAT" as CFString, nil, nil),
+              let global = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any],
+              let iface = global["PrimaryInterface"] as? String else { return nil }
+        let gateway = global["Router"] as? String ?? ""
+        var subnet = ""
+        if let ifaceInfo = SCDynamicStoreCopyValue(store, "State:/Network/Interface/\(iface)/IPv4" as CFString) as? [String: Any],
+           let masks = ifaceInfo["SubnetMasks"] as? [String], let first = masks.first {
+            subnet = first
+        }
+        // DHCP server is usually the router on home networks; gateway is
+        // the stable half of the tuple either way.
+        return NetworkTuple(iface: iface, gateway: gateway, subnet: subnet, dhcpServer: gateway)
+    }
+
+    /// Owner-present evidence (unlock / phone FOUND): current network is home.
+    private func learnHomeNetworkTuple() {
+        if let tuple = readNetworkTuple() { homeNetworkTuple = tuple }
+    }
+
+    /// First tuple sets the baseline. A different tuple while locked at
+    /// idle = the Mac's network path changed under lock (dock, VPN, new
+    /// Wi-Fi = possible relocation) — check; mid-episode is evidence only.
+    /// A change alone never re-baselines (owner-present paths do that).
+    func handleNetworkTuple(_ tuple: NetworkTuple?) { // internal: selftest drives it
+        guard let tuple else { return }
+        if homeNetworkTuple == nil { homeNetworkTuple = tuple; return }
+        guard let home = homeNetworkTuple, tuple != home else { return }
+        EventLog.log(checkID: episodeID, event: "network_changed", fields: [
+            "from": "\(home.iface)/\(home.gateway)", "to": "\(tuple.iface)/\(tuple.gateway)",
+        ])
+        guard !snoozed, state == .idle, currentLockState() == true else { return }
+        guard Date().timeIntervalSince(lastNetworkCheckAt) > 60 else { return }
+        lastNetworkCheckAt = Date()
+        runCheck(trigger: "network_change")
+    }
+
+    private func startNetworkMonitor() {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.handleNetworkTuple(self.readNetworkTuple())
+            }
+        }
+        monitor.start(queue: DispatchQueue.global(qos: .utility))
+        pathMonitor = monitor
+        learnHomeNetworkTuple()
+    }
+
+    /// CoreAudio route/volume listeners (HAL, permission-free). Output
+    /// device switches also re-register the volume/mute listeners.
+    private func installAudioListeners() {
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        let selectors: [(String, AudioObjectPropertySelector)] = [
+            ("output", kAudioHardwarePropertyDefaultOutputDevice),
+            ("input", kAudioHardwarePropertyDefaultInputDevice),
+            ("devices", kAudioHardwarePropertyDevices),
+        ]
+        for (kind, selector) in selectors {
+            var addr = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                Task { @MainActor in self?.handleAudioRouteChange(kind: kind) }
+            }
+            if AudioObjectAddPropertyListenerBlock(system, &addr, DispatchQueue.main, block) == noErr {
+                audioListenerBlocks.append(block)
+            }
+        }
+        installVolumeListenersOnDefaultOutput()
+    }
+
+    private func installVolumeListenersOnDefaultOutput() {
+        for entry in volumeListenerBlocks {
+            var addr = AudioObjectPropertyAddress(
+                mSelector: entry.kind == "volume" ? kAudioDevicePropertyVolumeScalar : kAudioDevicePropertyMute,
+                mScope: kAudioObjectPropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+            AudioObjectRemovePropertyListenerBlock(entry.device, &addr, DispatchQueue.main, entry.block)
+        }
+        volumeListenerBlocks.removeAll()
+        var deviceID = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &deviceID) == noErr, deviceID != 0 else { return }
+        for (kind, selector) in [("volume", kAudioDevicePropertyVolumeScalar), ("mute", kAudioDevicePropertyMute)] {
+            var vAddr = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                Task { @MainActor in self?.handleAudioRouteChange(kind: kind) }
+            }
+            if AudioObjectAddPropertyListenerBlock(deviceID, &vAddr, DispatchQueue.main, block) == noErr {
+                volumeListenerBlocks.append((deviceID, kind, block))
+            }
+        }
+    }
+
+    /// Route/volume/mute change. Locked + idle = hands on the machine
+    /// (headphones plugged, volume silenced at the login screen) — check.
+    /// Mid-episode is evidence only (siren output re-forcing already runs).
+    func handleAudioRouteChange(kind: String) { // internal: selftest drives it
+        EventLog.log(checkID: episodeID, event: "audio_route_changed", fields: ["kind": kind])
+        if kind == "output", !dryRun { installVolumeListenersOnDefaultOutput() }
+        guard !snoozed, state == .idle, currentLockState() == true else { return }
+        guard Date().timeIntervalSince(lastAudioCheckAt) > 10,
+              Date().timeIntervalSince(lastWakeAt) > 6 else { return }
+        lastAudioCheckAt = Date()
+        runCheck(trigger: "audio_change")
+    }
+
+    private func currentPairedBT() -> (paired: Set<String>, connected: Set<String>) {
+        var paired: Set<String> = []
+        var connected: Set<String> = []
+        for device in (IOBluetoothDevice.pairedDevices() ?? []).compactMap({ $0 as? IOBluetoothDevice }) {
+            paired.insert(device.addressString)
+            if device.isConnected() { connected.insert(device.addressString) }
+        }
+        return (paired, connected)
+    }
+
+    /// New pairing while locked is a strong anomaly (pairing needs the
+    /// unlocked Settings UI) — check. Connect/disconnect churn is logged.
+    func handlePairedBTSample(paired: Set<String>, connected: Set<String>) { // internal: selftest drives it
+        let prevPaired = pairedBaseline
+        let prevConnected = connectedBaseline
+        pairedBaseline = paired
+        connectedBaseline = connected
+        guard let prevPaired, let prevConnected else { return }
+        let newPaired = paired.subtracting(prevPaired)
+        if !newPaired.isEmpty {
+            EventLog.log(event: "bt_new_paired", fields: ["count": newPaired.count])
+            if !snoozed, state == .idle, currentLockState() == true {
+                runCheck(trigger: "bt_pair")
+            }
+        }
+        let dropped = prevConnected.subtracting(connected)
+        let joined = connected.subtracting(prevConnected)
+        if !dropped.isEmpty || !joined.isEmpty {
+            EventLog.log(event: "bt_connected_changed", fields: ["dropped": dropped.count, "joined": joined.count])
+        }
+    }
+
+    /// Display plugged in while confirmed locked (wake-storm suppressed):
+    /// someone physically connected to view/use this Mac — check now.
+    func handleDisplayAdded() { // internal: selftest drives it
+        guard Date().timeIntervalSince(lastWakeAt) > 6 else { return }
+        guard !snoozed, state == .idle, currentLockState() == true else { return }
+        runCheck(trigger: "display_added")
+    }
+
+    func handleLidAngleSample(_ angle: Int?) { // internal: selftest drives crossings directly
+        guard let angle else { return }
+        let prev = lastLidAngle
+        lastLidAngle = angle
+        guard let prev, prev <= 10, angle > 10 else { return }
+        handleLidAnglePeek(degrees: angle)
+    }
+
+    /// <=10° -> >10° crossing: someone is physically cracking the lid.
+    /// Idle + locked/unknown starts an early check; a lock-confirmed
+    /// WARNING escalates through the normal confirm/alarm path now
+    /// instead of at warning expiry. Unlocked warning peeks never
+    /// escalate (owner likely opening to unlock).
+    func handleLidAnglePeek(degrees: Int) { // internal: selftest drives it directly
+        switch state {
+        case .idle:
+            guard settings.checkOnLidOpen, !snoozed, currentLockState() != false else {
+                EventLog.log(event: "lid_peek_ignored", fields: ["state": state.rawValue, "angle": degrees])
+                return
+            }
+            if lid.hasExternalDisplay() {
+                EventLog.log(event: "lid_peek_ignored", fields: ["state": state.rawValue, "angle": degrees, "detail": "docked"])
+                return
+            }
+            EventLog.log(event: "lid_peek_check", fields: ["angle": degrees])
+            runCheck(trigger: "lid_peek")
+        case .warning:
+            guard let id = episodeID, currentLockState() == true else {
+                EventLog.log(event: "lid_peek_ignored", fields: ["state": state.rawValue, "angle": degrees])
+                return
+            }
+            EventLog.log(checkID: id, event: "lid_peek_escalate", fields: ["angle": degrees])
+            warningWork?.cancel()
+            enterAlarmingOrChimeEnd(episodeID: id)
+        case .checking, .alarming, .recovering:
+            // Locked peek mid-check must not cancel (same rule as binary
+            // lid-open); alarming is already sounding. Evidence only.
+            EventLog.log(checkID: episodeID, event: "lid_peek_ignored", fields: ["state": state.rawValue, "angle": degrees])
+        }
+    }
+
     func handleUnlock() {
         guard !isShutdown else { return }
+        lockCheckWork?.cancel(); lockCheckWork = nil // unlock beats the delayed lock-check
+        lastInputCounters = nil; lastPokeAt = Date.distantPast // next sample re-baselines
+        learnHomeNetworkTuple() // owner present: current network is home
         if state == .checking {
             EventLog.log(checkID: episodeID, event: "check_cancelled_unlock")
             cleanup(episodeID: teardownEpisodeID(), reason: "unlocked", destination: .idle)
@@ -828,6 +1193,7 @@ final class Engine {
         switch outcome.result {
         case .found:
             EventLog.log(checkID: episodeID, event: "phone_found")
+            learnHomeNetworkTuple() // owner present: current network is home
             cleanup(episodeID: episodeID, reason: "found", destination: .sleep)
         case .notFound:
             // Transition immediately; notification is fire-and-forget in
@@ -897,11 +1263,11 @@ final class Engine {
             title = UICopy.Notifications.panicTitle
             body = UICopy.Notifications.panicBody
         case "unknown":
-            title = UICopy.Notifications.alertTitle
-            body = UICopy.Notifications.alertBodyCouldNotCheck(time: Self.stamp(), sirenWillSound: enableSiren)
+            title = UICopy.Notifications.alertTitleCouldNotCheck
+            body = UICopy.Notifications.alertBodyCouldNotCheck(time: Self.stamp(), sirenWillSound: enableSiren, confirmReCheck: settings.confirmBeforeSiren)
         default:
-            title = UICopy.Notifications.alertTitle
-            body = UICopy.Notifications.alertBodyPhoneDidNotAnswer(time: Self.stamp(), sirenWillSound: enableSiren, recent: recentSuffix)
+            title = UICopy.Notifications.alertTitlePhoneDidNotAnswer
+            body = UICopy.Notifications.alertBodyPhoneDidNotAnswer(time: Self.stamp(), sirenWillSound: enableSiren, confirmReCheck: settings.confirmBeforeSiren, recent: recentSuffix)
         }
         let payload = Notifier.Payload(title: title, body: body, episodeID: episodeID, kind: kind)
         EventLog.log(checkID: episodeID, event: "notify_attempt", fields: ["kind": kind])
@@ -921,7 +1287,7 @@ final class Engine {
         guard settings.notifyMethods.contains(.telegram) else { return }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "HH:mm"
+        formatter.dateFormat = "EEE d MMM HH:mm"
         let payload = Notifier.Payload(
             title: UICopy.Notifications.controlCodeTitle,
             body: UICopy.Notifications.controlCodeBody(code: code, validUntil: formatter.string(from: expires)),
@@ -1224,10 +1590,10 @@ final class Engine {
                 : UICopy.Notifications.recordingOff
             let stateWord: String
             switch state {
-            case .idle: stateWord = armed ? "armed" : "idle"
+            case .idle: stateWord = snoozed ? "snoozed (protection off)" : (armed ? "armed" : "not armed")
             case .checking: stateWord = "checking phone"
             case .warning: stateWord = "warning"
-            case .alarming: stateWord = "alarming — siren sounding"
+            case .alarming: stateWord = "alarming"
             case .recovering: stateWord = "wrapping up"
             }
             let lastWord: String
@@ -1262,8 +1628,9 @@ final class Engine {
             switch command {
             case "/silence", "/stop":
                 if state == .warning || state == .alarming, let id = episodeID {
+                    let wasWarning = state == .warning
                     cleanup(episodeID: id, reason: "remote_silence", destination: .idle)
-                    replyToOwner(UICopy.Notifications.remoteSilenced)
+                    replyToOwner(wasWarning ? UICopy.Notifications.remoteWarningSilenced : UICopy.Notifications.remoteSilenced)
                 } else {
                     replyToOwner(UICopy.Notifications.remoteNoSiren)
                 }

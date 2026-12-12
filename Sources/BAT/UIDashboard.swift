@@ -100,6 +100,7 @@ final class DashboardPanelViewController: NSViewController {
         self.panicButton = UITheme.secondaryButton(UICopy.Dashboard.soundSirenButton,
                                                    action: #selector(confirmPanic),
                                                    target: nil)
+        panicButton.bezelColor = UITheme.danger.withAlphaComponent(0.15) // destructive weight
         self.settingsButton = UITheme.secondaryButton(UICopy.Dashboard.settingsButton,
                                                       action: #selector(openSettings),
                                                       target: nil)
@@ -143,6 +144,8 @@ final class DashboardPanelViewController: NSViewController {
 
         titleLabel.font = UITheme.titleFont
         titleLabel.textColor = UITheme.labelColor
+        shieldView.setAccessibilityElement(false)
+        titleLabel.setAccessibilityElement(false) // popover purpose carries it; avoid orphan stops
         root.addSubview(titleLabel)
 
         // Pill: tinted rounded container + symbol + text label (brief §6#9:
@@ -152,6 +155,8 @@ final class DashboardPanelViewController: NSViewController {
         pillContainer.layer?.cornerRadius = 10
         pillContainer.layer?.masksToBounds = true
         pillLabel.font = UITheme.pillFont
+        pillLabel.setAccessibilityElement(false) // pill container speaks once
+        pillSymbolView.setAccessibilityElement(false)
         pillLabel.textColor = UITheme.labelColor
         pillLabel.alignment = .left
         pillLabel.isBezeled = false
@@ -183,7 +188,7 @@ final class DashboardPanelViewController: NSViewController {
             button.font = UITheme.captionFont
             root.addSubview(button)
         }
-        armButton.font = UITheme.valueFont // the one prominent button
+        armButton.font = UITheme.sectionTitleFont // the one prominent button (13pt semibold)
 
         root.addSubview(UITheme.separatorLine())
         root.addSubview(UITheme.separatorLine())
@@ -214,7 +219,7 @@ final class DashboardPanelViewController: NSViewController {
             } else if engine.state == .alarming {
                 A11y.announce(UICopy.StatusMenu.announcementAlarming)
             }
-            let focusTarget: NSButton = checkPhoneButton.isEnabled ? checkPhoneButton : snoozeButton
+            let focusTarget: NSButton = [armButton, snoozeButton, checkPhoneButton].first { !$0.isHidden && $0.isEnabled } ?? armButton
             window.makeFirstResponder(focusTarget)
             A11y.focusRingFix(focusTarget)
         }
@@ -283,15 +288,25 @@ final class DashboardPanelViewController: NSViewController {
 
         // Buttons.
         if armButton.title != r.armTitle { armButton.title = r.armTitle }
+        armButton.bezelColor = engine.state == .alarming ? UITheme.danger.withAlphaComponent(0.18) : nil
         if snoozeButton.title != r.snoozeTitle { snoozeButton.title = r.snoozeTitle }
         panicButton.isEnabled = r.panicEnabled
         let midEpisode = engine.state == .warning || engine.state == .alarming
         checkPhoneButton.isEnabled = engine.state != .checking && !isCheckingPhoneManually && !midEpisode
         testAlertButton.isEnabled = !testAlertInFlight && !midEpisode
         armButton.isEnabled = engine.state != .checking && engine.state != .recovering
-        snoozeButton.isEnabled = !(engine.state == .checking || engine.state == .recovering) && (engine.armed || engine.snoozed || engine.state == .warning || engine.state == .alarming)
-        snoozeButton.isHidden = engine.snoozed // arm button owns snooze-state (audit #15-4)
+        snoozeButton.isEnabled = !(engine.state == .checking || engine.state == .recovering || midEpisode) && (engine.armed || engine.snoozed)
+        snoozeButton.setAccessibilityHelp(engine.snoozed ? "Resume protection now." : "Pause protection for 1 hour.")
+        armButton.keyEquivalent = midEpisode ? "\r" : "" // Return = Stop/Cancel only mid-episode
 
+        // Focus-stranded fix: never leave first responder on a control this
+        // refresh just disabled/hid — land on Arm (Stop/Cancel mid-episode).
+        if let window = view.window, let fr = window.firstResponder as? NSButton,
+           fr.isHidden || !fr.isEnabled {
+            if let target = [armButton, snoozeButton, checkPhoneButton, testAlertButton, panicButton].first(where: { !$0.isHidden && $0.isEnabled }) {
+                window.makeFirstResponder(target)
+            }
+        }
         updateAlarmPulse()
         announceStateChanges()
         layout(r)
@@ -384,20 +399,20 @@ final class DashboardPanelViewController: NSViewController {
                     ? UICopy.Dashboard.statusSnoozedNoTime
                     : UICopy.Dashboard.statusSnoozed(until: snoozedUntilText())
             } else if !enrolled {
-                r.pillText = UICopy.Dashboard.pillSetUp + (armed ? " \u{00B7} ARMED" : " \u{00B7} OFF")
+                r.pillText = UICopy.Dashboard.pillSetUp
                 r.pillTint = UITheme.warning
                 r.pillSymbolName = "gearshape.fill"
                 r.pillAccessibilityLabel = UICopy.StatusMenu.a11yPhoneNotSetUp
                 r.pillAccessibilityHelp = UICopy.Dashboard.statusNotSetUp
                 r.protectionText = UICopy.Dashboard.statusNotSetUp
             } else if neverChecked {
-                r.pillText = UICopy.Dashboard.pillNotChecked + (armed ? " \u{00B7} ARMED" : " \u{00B7} OFF")
+                r.pillText = UICopy.Dashboard.pillNotChecked
                 r.pillTint = UITheme.warning
                 r.pillSymbolName = A11y.statusPillAccessibility(state: .checking).symbolName
                 r.pillAccessibilityLabel = UICopy.StatusMenu.a11yNotCheckedYet
                 r.protectionText = UICopy.Dashboard.statusNotCheckedYet
             } else if unknown {
-                r.pillText = UICopy.Dashboard.pillUnknown + (armed ? " \u{00B7} ARMED" : " \u{00B7} OFF")
+                r.pillText = UICopy.Dashboard.pillUnknown
                 r.pillTint = UITheme.warning
                 r.pillSymbolName = "questionmark.circle.fill"
                 r.pillAccessibilityLabel = UICopy.StatusMenu.a11yCouldNotCheckPhone
@@ -471,22 +486,22 @@ final class DashboardPanelViewController: NSViewController {
         }
         if !enrolled { return UICopy.StatusMenu.statusPhoneNotSetUp }
         if neverChecked {
-            return "\(UICopy.EmptyStates.noChecksYet) — tap \(UICopy.Dashboard.checkPhoneButton)"
+            return "\(UICopy.EmptyStates.noChecksYet) — press \(UICopy.Dashboard.checkPhoneButton)"
         }
         let stamp = engine.lastCheckAt
         switch engine.lastResult {
         case "FOUND":
-            var text = "Phone nearby — last check \(stamp), answered"
+            var text = "Phone answered at \(stamp)"
             if let band = signalBandWord() { text += ", signal \(band)" }
             return text
         case "NOT_FOUND":
             return "\(UICopy.TestResults.phoneDidNotAnswer) — last check \(stamp)"
         case "UNKNOWN":
-            return "\(UICopy.TestResults.couldNotCheck) — last check \(stamp) (Bluetooth?)"
+            return "\(UICopy.TestResults.couldNotCheck) — last check \(stamp)"
         default:
             return unknown
-                ? "\(UICopy.TestResults.couldNotCheck) — last check \(stamp) (Bluetooth?)"
-                : "\(UICopy.EmptyStates.noChecksYet) — tap \(UICopy.Dashboard.checkPhoneButton)"
+                ? "\(UICopy.TestResults.couldNotCheck) — last check \(stamp)"
+                : "\(UICopy.EmptyStates.noChecksYet) — press \(UICopy.Dashboard.checkPhoneButton)"
         }
     }
 
@@ -494,8 +509,8 @@ final class DashboardPanelViewController: NSViewController {
     /// Thresholds: ≥ −60 dBm strong, ≥ −80 okay, below that weak.
     private func signalBandWord() -> String? {
         guard let dbm = Int(engine.lastRSSI.trimmingCharacters(in: .whitespaces)) else { return nil }
-        if dbm >= -60 { return "strong" }
-        if dbm >= -80 { return "okay" }
+        if dbm >= -55 { return "strong" }
+        if dbm >= -70 { return "okay" }
         return "weak"
     }
 
@@ -576,6 +591,12 @@ final class DashboardPanelViewController: NSViewController {
             case .alarming:
                 A11y.announce(UICopy.StatusMenu.announcementAlarming)
                 return
+            case .checking:
+                A11y.announce("BAT is checking your phone.")
+                return
+            case .recovering:
+                A11y.announce("BAT is wrapping up.")
+                return
             default:
                 break
             }
@@ -588,8 +609,21 @@ final class DashboardPanelViewController: NSViewController {
                 return
             }
         }
-        // Arm/snooze announcements are owned by UIController (single
-        // announcer, audit L1); the dashboard keeps warning/alarming/stopped.
+        // Arm/snooze flips while the popover is open: UIController
+        // suppresses its announcements then (single-announcer dedupe), so
+        // the dashboard must speak here or VO users hear nothing.
+        if engine.snoozed != prev.snoozed {
+            if engine.snoozed {
+                let until = snoozedUntilText()
+                A11y.announce(until.isEmpty ? "BAT snoozed — protection off." : "BAT snoozed until \(until) — protection off.")
+            } else {
+                A11y.announce(engine.armed ? "BAT snooze ended — protection on." : "BAT snooze cleared — protection off.")
+            }
+            return
+        }
+        if engine.armed != prev.armed {
+            A11y.announce(engine.armed ? "BAT protection on." : "BAT protection off.")
+        }
     }
 
     // MARK: - Layout (manual frames, top-down; height follows content)
@@ -760,7 +794,9 @@ final class DashboardPanelViewController: NSViewController {
             if self.engine.state != .warning, self.engine.state != .alarming {
                 A11y.announce(resultText)
             }
-            if self.view.window != nil { self.view.window?.makeFirstResponder(self.checkPhoneButton) }
+            if let window = self.view.window, (window.firstResponder == nil || window.firstResponder === self.checkPhoneButton), self.checkPhoneButton.isEnabled {
+                window.makeFirstResponder(self.checkPhoneButton)
+            }
         }
     }
 
@@ -775,7 +811,9 @@ final class DashboardPanelViewController: NSViewController {
             testAlertInFlight = false
             testAlertButton.isEnabled = true
             refresh()
-            if self.view.window != nil { self.view.window?.makeFirstResponder(self.testAlertButton) }
+            if let window = self.view.window, (window.firstResponder == nil || window.firstResponder === self.testAlertButton), self.testAlertButton.isEnabled {
+                window.makeFirstResponder(self.testAlertButton)
+            }
             A11y.announce(message)
         }
     }
