@@ -40,7 +40,7 @@ struct BATSettings {
         let newDefaults = UserDefaults(suiteName: suiteName) ?? .standard
         guard !newDefaults.bool(forKey: "__batMigratedStage2") else { return }
         if let legacy = UserDefaults(suiteName: "com.sentinel.app") {
-            for key in ["phoneAddress", "retries", "pageTimeout", "warningSeconds", "alarmSeconds", "batteryFloor", "alarmMode", "unknownSirens", "checkOnLidOpen", "notifyMethod", "ntfyServer", "smtpUser", "smtpTo", "smtpHost", "smtpPort", "telegramChatID", "pendingNotify"] {
+            for key in ["phoneAddress", "retries", "pageTimeout", "warningSeconds", "alarmSeconds", "batteryFloor", "alarmMode", "unknownSirens", "checkOnLidOpen", "notifyMethod", "ntfyServer", "smtpUser", "smtpTo", "smtpHost", "smtpPort", "telegramChatID", "recordingEnabled", "recordingMinutes", "customSirenPath", "pendingNotify"] {
                 if newDefaults.object(forKey: key) == nil, let value = legacy.object(forKey: key) {
                     newDefaults.set(value, forKey: key)
                 }
@@ -92,6 +92,9 @@ struct BATSettings {
     var smtpHost: String { get { d.string(forKey: "smtpHost") ?? "smtp.gmail.com" } set { d.set(newValue, forKey: "smtpHost") } }
     var smtpPort: Int { get { guard d.object(forKey: "smtpPort") != nil else { return 465 }; return min(65535, max(1, d.integer(forKey: "smtpPort"))) } set { d.set(min(65535, max(1, newValue)), forKey: "smtpPort") } }
     var telegramChatID: String { get { d.string(forKey: "telegramChatID") ?? "" } set { d.set(newValue, forKey: "telegramChatID") } }
+    var recordingEnabled: Bool { get { d.bool(forKey: "recordingEnabled") } set { d.set(newValue, forKey: "recordingEnabled") } }
+    var recordingMinutes: Int { get { let v = d.integer(forKey: "recordingMinutes"); return [1, 2, 3, 5, 10].contains(v) ? v : 3 } set { d.set(newValue <= 1 ? 1 : newValue <= 2 ? 2 : newValue <= 3 ? 3 : newValue <= 5 ? 5 : 10, forKey: "recordingMinutes") } }
+    var customSirenPath: String { get { d.string(forKey: "customSirenPath") ?? "" } set { d.set(newValue, forKey: "customSirenPath") } }
 
     var snoozedUntil: Date? { get { guard d.object(forKey: "snoozedUntil") != nil else { return nil }; return Date(timeIntervalSinceReferenceDate: d.double(forKey: "snoozedUntil")) } set { if let newValue { d.set(newValue.timeIntervalSinceReferenceDate, forKey: "snoozedUntil") } else { d.removeObject(forKey: "snoozedUntil") } } }
     var lastNotifyTestAt: Date? { get { guard d.object(forKey: "lastNotifyTestAt") != nil else { return nil }; return Date(timeIntervalSinceReferenceDate: d.double(forKey: "lastNotifyTestAt")) } set { if let newValue { d.set(newValue.timeIntervalSinceReferenceDate, forKey: "lastNotifyTestAt") } else { d.removeObject(forKey: "lastNotifyTestAt") } } }
