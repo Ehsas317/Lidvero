@@ -1,4 +1,5 @@
 import AppKit
+import Security
 import ServiceManagement
 
 private func humanResult(_ raw: String) -> String {
@@ -481,7 +482,8 @@ final class SettingsWindowController: NSWindowController {
     private var batteryField: NSTextField!
     private var notifyPopup: NSPopUpButton!
     private var ntfyServerField: NSTextField!
-    private var ntfyTopicField: NSTextField!
+    private var ntfyTopicField: NSSecureTextField!
+    private var ntfyGenerateButton: NSButton!
     private var smtpUserField: NSTextField!
     private var smtpToField: NSTextField!
     private var smtpHostField: NSTextField!
@@ -588,7 +590,14 @@ final class SettingsWindowController: NSWindowController {
         y -= 12 // taller frame extends downward, keeping the top (below the popup) fixed
         guidanceLabel.frame = NSRect(x: 25, y: y, width: 420, height: 44); add(guidanceLabel); y -= 34
         ntfyServerField = field("ntfy server (https://ntfy.sh)", y: y); add(ntfyServerField); y -= 26
-        ntfyTopicField = field("ntfy topic — subscribe in the phone browser", y: y); add(ntfyTopicField); y -= 26
+        ntfyTopicField = NSSecureTextField(string: "")
+        ntfyTopicField.placeholderString = "Long random topic (32+ chars)"
+        ntfyTopicField.setAccessibilityLabel("ntfy topic")
+        ntfyTopicField.frame = NSRect(x: 25, y: y, width: 332, height: 24); add(ntfyTopicField)
+        ntfyGenerateButton = NSButton(title: "Generate", target: self, action: #selector(generateNtfyTopic))
+        ntfyGenerateButton.bezelStyle = .rounded
+        ntfyGenerateButton.setAccessibilityLabel("Generate random ntfy topic")
+        ntfyGenerateButton.frame = NSRect(x: 365, y: y, width: 80, height: 24); add(ntfyGenerateButton); y -= 26
         smtpUserField = field("Gmail address (sender)", y: y); add(smtpUserField); y -= 26
         smtpToField = field("Notify address (recipient)", y: y); add(smtpToField); y -= 26
         smtpHostField = field("SMTP host (smtp.gmail.com)", y: y, w: 290); add(smtpHostField)
@@ -631,7 +640,8 @@ final class SettingsWindowController: NSWindowController {
         powerToggle.state = s.checkOnPowerDisconnect ? .on : .off
         loginToggle.state = (SMAppService.mainApp.status == .enabled) ? .on : .off
         notifyPopup.selectItem(withTitle: s.notifyMethodRaw)
-        ntfyServerField.stringValue = s.ntfyServer; ntfyTopicField.stringValue = s.ntfyTopic
+        ntfyServerField.stringValue = s.ntfyServer; ntfyTopicField.stringValue = ""
+        updateNtfyPlaceholder()
         smtpUserField.stringValue = s.smtpUser; smtpToField.stringValue = s.smtpTo
         smtpHostField.stringValue = s.smtpHost; smtpPortField.stringValue = "\(s.smtpPort)"
         passwordField.stringValue = ""
@@ -654,6 +664,12 @@ final class SettingsWindowController: NSWindowController {
             : "Bot token from @BotFather"
     }
 
+    private func updateNtfyPlaceholder() {
+        ntfyTopicField.placeholderString = Keychain.ntfyTopic() != nil
+            ? "ntfy topic saved in Keychain — leave blank to keep"
+            : "Long random topic (32+ chars)"
+    }
+
     override func showWindow(_ sender: Any?) {
         loadValues()
         enrollLabel.stringValue = ""
@@ -667,13 +683,13 @@ final class SettingsWindowController: NSWindowController {
         let ntfy = m == NotifyMethod.ntfy.rawValue
         let smtp = m == NotifyMethod.smtp.rawValue
         let telegram = m == NotifyMethod.telegram.rawValue
-        ntfyServerField.isHidden = !ntfy; ntfyTopicField.isHidden = !ntfy
+        ntfyServerField.isHidden = !ntfy; ntfyTopicField.isHidden = !ntfy; ntfyGenerateButton.isHidden = !ntfy
         smtpUserField.isHidden = !smtp; smtpToField.isHidden = !smtp
         smtpHostField.isHidden = !smtp; smtpPortField.isHidden = !smtp; passwordField.isHidden = !smtp
         telegramTokenField.isHidden = !telegram; telegramChatIDField.isHidden = !telegram
         telegramTokenLabel.isHidden = !telegram; telegramChatIDLabel.isHidden = !telegram
         if ntfy {
-            guidanceLabel.stringValue = "On the phone, open https://ntfy.sh/<topic> and tap Subscribe. A random topic acts as a password — keep it secret."
+            guidanceLabel.stringValue = "On the phone, open https://ntfy.sh/<topic> and tap Subscribe. A random topic acts as a password — keep it secret. Topic is a secret (anyone who guesses it can read/inject alerts) — stored in Keychain, never shown again."
         } else if smtp {
             guidanceLabel.stringValue = "Use a separate sender account + Gmail app password (Google Account → Security → App passwords). Mail to yourself may not notify."
         } else if telegram {
@@ -681,6 +697,23 @@ final class SettingsWindowController: NSWindowController {
         } else {
             guidanceLabel.stringValue = ""
         }
+    }
+
+    @objc private func generateNtfyTopic() {
+        let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
+        let limit = 256 - (256 % alphabet.count) // rejection sampling: bytes >= limit are dropped, so no modulo bias
+        var topic = ""
+        while topic.count < 32 {
+            var byte: UInt8 = 0
+            guard SecRandomCopyBytes(kSecRandomDefault, 1, &byte) == errSecSuccess else {
+                errorLabel.stringValue = "Could not generate a random ntfy topic. Try again."
+                return
+            }
+            if Int(byte) >= limit { continue }
+            topic.append(alphabet[Int(byte) % alphabet.count])
+        }
+        ntfyTopicField.stringValue = topic
+        window?.makeFirstResponder(ntfyTopicField)
     }
 
     @objc private func enroll() {
@@ -725,6 +758,26 @@ final class SettingsWindowController: NSWindowController {
             window?.makeFirstResponder(addressField)
             return
         }
+        let ntfyTopicToSave: String? = (notifyPopup.titleOfSelectedItem == NotifyMethod.ntfy.rawValue && !ntfyTopicField.stringValue.isEmpty) ? ntfyTopicField.stringValue : nil
+        var ntfyShortWarning: String?
+        if let topic = ntfyTopicToSave {
+            let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+            if topic.count > 64 || topic.rangeOfCharacter(from: allowed.inverted) != nil {
+                errorLabel.stringValue = "Enter an ntfy topic using only letters, numbers, \"-\" or \"_\", up to 64 characters."
+                postAnnouncement(errorLabel.stringValue)
+                window?.makeFirstResponder(ntfyTopicField)
+                return
+            }
+            if topic.count < 16 {
+                errorLabel.stringValue = "ntfy topic is too short — use at least 16 characters (32+ random characters recommended)."
+                postAnnouncement(errorLabel.stringValue)
+                window?.makeFirstResponder(ntfyTopicField)
+                return
+            }
+            if topic.count < 32 {
+                ntfyShortWarning = "Short topics are guessable — rotate to 32+ random chars soon"
+            }
+        }
         var s = engine.settings
         if !address.isEmpty { s.phoneAddress = address }
         s.retries = retries; s.pageTimeoutSeconds = timeout
@@ -737,7 +790,7 @@ final class SettingsWindowController: NSWindowController {
         s.checkOnPowerDisconnect = powerToggle.state == .on
         s.idleGuardMinutes = idleGuard
         s.notifyMethodRaw = notifyPopup.titleOfSelectedItem ?? NotifyMethod.none.rawValue
-        s.ntfyServer = ntfyServerField.stringValue; s.ntfyTopic = ntfyTopicField.stringValue
+        s.ntfyServer = ntfyServerField.stringValue
         s.smtpUser = smtpUserField.stringValue; s.smtpTo = smtpToField.stringValue
         s.smtpHost = smtpHostField.stringValue; s.smtpPort = port
         if s.notifyMethod == .telegram { s.telegramChatID = telegramChatIDField.stringValue }
@@ -770,6 +823,15 @@ final class SettingsWindowController: NSWindowController {
                 telegramSaved = false
             }
         }
+        var ntfySaved = true
+        if let topic = ntfyTopicToSave {
+            if Keychain.setNtfyTopic(topic) {
+                ntfyTopicField.stringValue = ""
+                updateNtfyPlaceholder()
+            } else {
+                ntfySaved = false
+            }
+        }
         var messages: [String] = []
         if let launchMessage { messages.append(launchMessage) }
         if !passwordSaved {
@@ -777,6 +839,12 @@ final class SettingsWindowController: NSWindowController {
         }
         if !telegramSaved {
             messages.append("Could not save Telegram bot token in Keychain. Unlock your keychain and try again.")
+        }
+        if !ntfySaved {
+            messages.append("Could not save ntfy topic in Keychain. Unlock your keychain and try again.")
+        }
+        if let ntfyShortWarning {
+            messages.append(ntfyShortWarning)
         }
         if messages.isEmpty {
             window?.close()
