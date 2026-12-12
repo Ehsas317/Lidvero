@@ -13,7 +13,17 @@ cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/BAT.icns "$APP/Contents/Resources/BAT.icns"
 plutil -lint Resources/Info.plist Resources/com.bat.app.plist
 BVER=$(git rev-list --count HEAD 2>/dev/null || echo 1); /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BVER" "$APP/Contents/Info.plist"
-codesign --force --sign - "$APP"   # ad-hoc; fail fast (a swallowed failure breaks TCC/Keychain grants silently)
+IDENTITY="${BAT_SIGN_IDENTITY:-BAT Local Signing}"
+if security find-identity -p codesigning 2>/dev/null | grep -q "$IDENTITY"; then
+  codesign --force --sign "$IDENTITY" --identifier com.bat.app "$APP"
+elif [ -n "${BAT_SIGN_IDENTITY:-}" ]; then
+  echo "ERROR: BAT_SIGN_IDENTITY='$IDENTITY' not found in keychain; refusing ad-hoc fallback (would churn TCC/Keychain grants)" >&2; exit 1
+else
+  echo "WARNING: signing identity '$IDENTITY' not found — falling back to AD-HOC. Bluetooth/Keychain grants WILL churn next rebuild. See README signing setup." >&2
+  codesign --force --sign - --identifier com.bat.app "$APP"
+fi
+codesign --verify --strict "$APP" || { echo "ERROR: codesign verify failed" >&2; exit 1; }
+codesign -d -r- "$APP" 2>/dev/null | grep -q 'certificate leaf' || echo "WARNING: DR is not cert-pinned (cdhash churn expected)" >&2
 echo "Built $APP"
 
 if [[ "${1:-}" == "install" ]]; then

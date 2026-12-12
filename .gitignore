@@ -4,3 +4,6 @@
 *.xcuserstate
 BAT.app/
 dist/
+*.p12
+*.key
+bat-signing*

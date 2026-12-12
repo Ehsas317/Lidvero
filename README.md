@@ -33,7 +33,7 @@ rename lands with the stage-2 commit.)
 
 ```sh
 cd ~/sentinel
-./build.sh            # swift build -c release + assemble BAT.app (ad-hoc signed)
+./build.sh            # swift build -c release + assemble BAT.app (see Signing identity below)
 ./build.sh install    # also copies to /Applications + installs LaunchAgent (KeepAlive)
 ```
 
@@ -47,6 +47,56 @@ CLI (same binary):
 .build/release/Sentinel selftest                       # simulated state-machine tests (§10)
 .build/release/Sentinel status                         # phone / lid / armed / external / mode
 ```
+
+### Signing identity (one-time setup)
+
+`build.sh` signs with a stable local identity (`BAT Local Signing`, override
+with `BAT_SIGN_IDENTITY`) so rebuilds keep the same code identity — ad-hoc
+signing churns the cdhash on every rebuild, which resets Bluetooth (TCC)
+grants and can re-prompt for Keychain secrets. If the identity is missing,
+the build warns and falls back to ad-hoc; if you set `BAT_SIGN_IDENTITY`
+explicitly to a missing identity, it refuses to build instead.
+
+Create a self-signed code-signing certificate **outside the repo**:
+
+```sh
+mkdir -p ~/.config/bat-signing && chmod 700 ~/.config/bat-signing
+openssl req -x509 -newkey rsa:2048 -nodes \
+  -keyout ~/.config/bat-signing/bat-signing.key \
+  -out ~/.config/bat-signing/bat-signing.crt \
+  -days 3650 -subj "/CN=BAT Local Signing" \
+  -addext "extendedKeyUsage=codeSigning" \
+  -addext "keyUsage=digitalSignature"
+chmod 600 ~/.config/bat-signing/bat-signing.key
+openssl pkcs12 -export \
+  -out ~/.config/bat-signing/bat-signing.p12 \
+  -inkey ~/.config/bat-signing/bat-signing.key \
+  -in ~/.config/bat-signing/bat-signing.crt \
+  -name "BAT Local Signing"
+security import ~/.config/bat-signing/bat-signing.p12 \
+  -k ~/Library/Keychains/login.keychain-db \
+  -T /usr/bin/codesign
+security add-trusted-cert -d -r trustRoot -p codeSign \
+  ~/.config/bat-signing/bat-signing.crt
+security find-identity -v -p codesigning   # must list "BAT Local Signing"
+```
+
+Then `./build.sh` (or `./build.sh install`) picks it up automatically; use a
+different identity with e.g. `BAT_SIGN_IDENTITY="My Other Identity" ./build.sh`.
+
+> **Backup warning:** the private key in `~/.config/bat-signing/` _is_ BAT's
+> identity for TCC/Keychain grants — losing it means re-granting Bluetooth
+> and re-saving secrets. Keep an **encrypted** backup only (e.g. an encrypted
+> disk image in your backup set), never commit `*.p12`/`*.key`/`bat-signing*`
+> (already in `.gitignore`), and never store it in the repo or cloud-synced
+> folders unencrypted.
+
+> **Honest caveat:** a self-signed cert has no TeamID, and whether macOS
+> keeps Keychain partitions/grants stable across rebuilds with it must be
+> verified empirically on this Mac: build → save secrets in Settings →
+> rebuild → launch while locked → no Keychain prompt = pass. If that gate
+> fails, only a Developer ID identity (paid Apple Developer Program) fixes
+> it — worth it only if distributing BAT beyond this Mac.
 
 ## Setup
 
