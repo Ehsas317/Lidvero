@@ -10,6 +10,7 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("IOBluetooth"),
                 .linkedFramework("IOKit"),
+                .linkedFramework("CoreMediaIO"),
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("CoreAudio"),
                 .linkedFramework("Security"),

@@ -480,6 +480,7 @@ final class Engine {
         cmaSensor?.stop(); cmaSensor = nil
         imuSensor?.stop(); imuSensor = nil
         alsSensor?.stop(); alsSensor = nil
+        cmioObserver?.stop(); cmioObserver = nil
         for token in observerTokens {
             DistributedNotificationCenter.default().removeObserver(token)
             NSWorkspace.shared.notificationCenter.removeObserver(token)
@@ -1305,6 +1306,7 @@ final class Engine {
     private var cmaSensor: CmaSensor?
     private var imuSensor: ImuSensor?
     private var alsSensor: AlsSensor?
+    private var cmioObserver: CmioObserver?
     private var lastMotionState: Int?
     private var imuJoltStreak = 0
     private var lastAmbientLux: Double?
@@ -1374,6 +1376,22 @@ final class Engine {
         runCheck(trigger: trigger)
     }
 
+    /// Microphone opened by another process while the Mac is locked.
+    func handleMicInUse(_ active: Bool) { // internal: selftest drives it
+        guard settings.isSignalEnabled(.microphone) else { return }
+        guard active else { EventLog.log(event: "mic_idle", fields: [:]); return }
+        EventLog.log(event: "mic_in_use", fields: [:])
+        runSensorCheck(trigger: "mic_in_use")
+    }
+
+    /// Camera opened by another process while the Mac is locked.
+    func handleCameraInUse(_ active: Bool) { // internal: selftest drives it
+        guard settings.isSignalEnabled(.camera) else { return }
+        guard active else { EventLog.log(event: "camera_idle", fields: [:]); return }
+        EventLog.log(event: "camera_in_use", fields: [:])
+        runSensorCheck(trigger: "camera_in_use")
+    }
+
     /// Starts/stops the optional sensor readers to match the current
     /// settings. Sensors that fail to open are simply unavailable — every
     /// other signal keeps working exactly as before.
@@ -1416,6 +1434,21 @@ final class Engine {
             alsSensor?.stop()
             alsSensor = nil
             lastAmbientLux = nil
+        }
+        let wantsCMIO = settings.isSignalEnabled(.microphone) || settings.isSignalEnabled(.camera)
+        if wantsCMIO, cmioObserver == nil {
+            let observer = CmioObserver()
+            observer.onMicRunning = { [weak self] active in
+                Task { @MainActor in self?.handleMicInUse(active) }
+            }
+            observer.onCameraRunning = { [weak self] active in
+                Task { @MainActor in self?.handleCameraInUse(active) }
+            }
+            observer.start()
+            cmioObserver = observer
+        } else if !wantsCMIO {
+            cmioObserver?.stop()
+            cmioObserver = nil
         }
     }
 

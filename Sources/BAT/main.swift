@@ -212,6 +212,9 @@ enum CLI {
             // owner's plugged-in phone would otherwise upgrade a BT miss), so
             // every engine starts with them OFF unless a test enables one.
             s.lanProbeEnabled = false; s.usbProbeEnabled = false; s.lanKnownIPs = ""
+            // Hermetic: optional sensor signals follow the defaults unless a
+            // test enables one (the suite shares one defaults domain).
+            s.enabledSignals = BATSettings.defaultEnabledSignals
             s.snoozedUntil = nil // shared suite: an earlier test's snooze must not skip later episodes
             e.settings = s
             // Hermetic lock state: tests must not depend on the host screen
@@ -1253,6 +1256,33 @@ enum CLI {
             eL2.handleAmbientLux(25)
             let dim = await poll(eL2, until: { $0 == .warning }, timeout: 1)
             expect("ALS modest dimming does not check", !dim && eL2.state == .idle, "state=\(eL2.state.rawValue)")
+        }
+
+        // A22. CMIO observer: "another process has the input open" rule and
+        // the Engine wiring (camera is not exposed by CMIO on this macOS).
+        do {
+            expect("CMIO rule: another process using the device is active",
+                   CmioObserver.isActiveElsewhere(runningSomewhere: true, runningHere: false))
+            expect("CMIO rule: BAT's own recording is not 'someone else'",
+                   !CmioObserver.isActiveElsewhere(runningSomewhere: true, runningHere: true))
+            expect("CMIO rule: an idle device is inactive",
+                   !CmioObserver.isActiveElsewhere(runningSomewhere: false, runningHere: false))
+        }
+        do {
+            let eC = makeEngine([outcome(.notFound)])
+            var sC = eC.settings; sC.warningSeconds = 30; sC.enabledSignals = [.microphone]; eC.settings = sC
+            eC.lockStateProvider = { true }
+            eC.handleMicInUse(true)
+            let micWarning = await poll(eC, until: { $0 == .warning }, timeout: 3)
+            expect("Mic in use while locked -> WARNING", micWarning, "state=\(eC.state.rawValue)")
+            eC.handleUnlock()
+        }
+        do {
+            let eC2 = makeEngine([outcome(.notFound)])
+            eC2.lockStateProvider = { true }
+            eC2.handleMicInUse(true) // disabled by default -> ignored
+            let idle = await poll(eC2, until: { $0 == .warning }, timeout: 1)
+            expect("Disabled mic signal never checks", !idle && eC2.state == .idle, "state=\(eC2.state.rawValue)")
         }
 
         // A5. Cleanup idempotence / stale-ID: literal cleanup(episodeID:...) is private in
