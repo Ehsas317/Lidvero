@@ -88,6 +88,15 @@ notification is sent (the chime/siren and log still run).
 - Offline? Notifications queue and retry on next wake; the siren is
   never blocked by notification state.
 
+### Telegram bot
+
+1. Open Telegram, message @BotFather, /newbot, choose name+username ending in bot, copy the token.
+2. Message your new bot /start once.
+3. In a browser open https://api.telegram.org/bot<TOKEN>/getUpdates and read message.chat.id (your numeric chat ID; negative for groups).
+4. In BAT Settings: Notification = Telegram bot, paste token (stored in Keychain, never shown again; blank=keep) + chat ID, Save, then dashboard "Test notify".
+
+Note: token is a secret — anyone with it can message as your bot; BAT never logs it. Method default remains None.
+
 ## Defaults taken on spec §11 (owner decisions, all in Settings)
 
 | Decision                  | Default here                                         |

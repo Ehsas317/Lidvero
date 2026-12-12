@@ -100,6 +100,7 @@ Give every check an ID and ignore late results from older ones. Debounce lid eve
 - Default: **None** — no phone notification is sent until you choose a method in Settings.
 - Email: Gmail SMTP locked to `smtp.gmail.com:465` (implicit TLS), sent to the Gmail app on the S24, with an app password kept in Keychain; the app refuses any other host/port. Use a separate sender account, since mail to yourself may not notify.
 - Alternative: ntfy web push subscribed in the phone's browser.
+- Telegram bot (`NotifyMethod` "Telegram bot"): Bot API HTTPS POST to `api.telegram.org/bot<token>/sendMessage` with the `chat_id` user setting; bot token kept in Keychain (account `telegram-bot-token`). The token is a user-created credential in Keychain, not a BAT account (§2: no accounts). BAT only sends — it never polls or long-polls Telegram (the one-off browser `getUpdates` in README setup is owner setup only, outside the app). Same queue/retry/dedupe-backlog semantics as the other channels; fire-and-forget from Engine, never blocking the siren.
 - If offline, queue, retry on next wake, and show delivery status.
 
 ## 7. App

@@ -12,6 +12,7 @@ enum NotifyMethod: String, CaseIterable {
     case none = "None"
     case ntfy = "ntfy web push"
     case smtp = "Email (Gmail SMTP)"
+    case telegram = "Telegram bot"
 }
 
 struct SentinelSettings {
@@ -27,7 +28,7 @@ struct SentinelSettings {
         let newDefaults = UserDefaults(suiteName: "com.bat.app") ?? .standard
         guard !newDefaults.bool(forKey: "__batMigratedStage2") else { return }
         if let legacy = UserDefaults(suiteName: "com.sentinel.app") {
-            for key in ["phoneAddress", "retries", "pageTimeout", "warningSeconds", "alarmSeconds", "batteryFloor", "alarmMode", "unknownSirens", "checkOnLidOpen", "notifyMethod", "ntfyTopic", "ntfyServer", "smtpUser", "smtpTo", "smtpHost", "smtpPort", "pendingNotify"] {
+            for key in ["phoneAddress", "retries", "pageTimeout", "warningSeconds", "alarmSeconds", "batteryFloor", "alarmMode", "unknownSirens", "checkOnLidOpen", "notifyMethod", "ntfyTopic", "ntfyServer", "smtpUser", "smtpTo", "smtpHost", "smtpPort", "telegramChatID", "pendingNotify"] {
                 if newDefaults.object(forKey: key) == nil, let value = legacy.object(forKey: key) {
                     newDefaults.set(value, forKey: key)
                 }
@@ -56,6 +57,7 @@ struct SentinelSettings {
     var smtpTo: String { get { d.string(forKey: "smtpTo") ?? "" } set { d.set(newValue, forKey: "smtpTo") } }
     var smtpHost: String { get { d.string(forKey: "smtpHost") ?? "smtp.gmail.com" } set { d.set(newValue, forKey: "smtpHost") } }
     var smtpPort: Int { get { guard d.object(forKey: "smtpPort") != nil else { return 465 }; return min(65535, max(1, d.integer(forKey: "smtpPort"))) } set { d.set(min(65535, max(1, newValue)), forKey: "smtpPort") } }
+    var telegramChatID: String { get { d.string(forKey: "telegramChatID") ?? "" } set { d.set(newValue, forKey: "telegramChatID") } }
 
     var snoozedUntil: Date? { get { guard d.object(forKey: "snoozedUntil") != nil else { return nil }; return Date(timeIntervalSinceReferenceDate: d.double(forKey: "snoozedUntil")) } set { if let newValue { d.set(newValue.timeIntervalSinceReferenceDate, forKey: "snoozedUntil") } else { d.removeObject(forKey: "snoozedUntil") } } }
     var lastNotifyTestAt: Date? { get { guard d.object(forKey: "lastNotifyTestAt") != nil else { return nil }; return Date(timeIntervalSinceReferenceDate: d.double(forKey: "lastNotifyTestAt")) } set { if let newValue { d.set(newValue.timeIntervalSinceReferenceDate, forKey: "lastNotifyTestAt") } else { d.removeObject(forKey: "lastNotifyTestAt") } } }
@@ -76,9 +78,40 @@ enum Keychain {
     // A later stage-2 rename must never touch it (read fallback + copy only).
     static let legacyService = "com.sentinel.app"
     static let account = "smtp-app-password"
+    static let telegramAccount = "telegram-bot-token"
 
     @discardableResult
     static func setPassword(_ value: String) -> Bool {
+        setValue(value, account: account)
+    }
+
+    static func password() -> String? {
+        if let value = fetch(service: service, account: account) { return value }
+        guard let legacy = fetch(service: legacyService, account: account) else { return nil }
+        _ = setPassword(legacy) // best-effort copy to the new service; ignore failure
+        return legacy
+    }
+
+    static func telegramToken() -> String? {
+        fetch(service: service, account: telegramAccount)
+    }
+
+    @discardableResult
+    static func setTelegramToken(_ value: String) -> Bool {
+        if value.isEmpty {
+            let base: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: telegramAccount,
+            ]
+            _ = SecItemDelete(base as CFDictionary)
+            return true
+        }
+        return setValue(value, account: telegramAccount)
+    }
+
+    @discardableResult
+    private static func setValue(_ value: String, account: String) -> Bool {
         let data = Data(value.utf8)
         let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -108,14 +141,7 @@ enum Keychain {
         return true
     }
 
-    static func password() -> String? {
-        if let value = fetch(service: service) { return value }
-        guard let legacy = fetch(service: legacyService) else { return nil }
-        _ = setPassword(legacy) // best-effort copy to the new service; ignore failure
-        return legacy
-    }
-
-    private static func fetch(service: String) -> String? {
+    private static func fetch(service: String, account: String) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

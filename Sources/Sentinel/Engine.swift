@@ -50,6 +50,7 @@ final class Engine {
     private var confirmWork: DispatchWorkItem?
     private var powerRunLoopSource: CFRunLoopSource?
     private var wasOnAC: Bool?
+    private var batteryNotifyBucket = -1
     private var lastInputAt = Date()
     private var observerTokens: [NSObjectProtocol] = []
     private var inputMonitors: [Any] = []
@@ -124,6 +125,13 @@ final class Engine {
         observerTokens.append(NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] (_: Notification) in
             MainActor.assumeIsolated { self?.lid.releaseHold() }
         })
+        // Startup heartbeat (owner info, fire-and-forget): once per launch.
+        if !dryRun {
+            let pctStr = Self.batteryPercent().map { "\($0)%" } ?? "unknown"
+            let powerStr = Self.isOnACPower() ? "AC power" : "battery power"
+            let enrolledStr = settings.phoneAddress.isEmpty ? "no" : "yes"
+            notifyNow(title: "BAT started", body: "BAT started. Armed: \(armed ? "yes" : "no"). Battery: \(pctStr) (\(powerStr)). Phone enrolled: \(enrolledStr). Notify: \(settings.notifyMethod.rawValue).")
+        }
     }
 
     private func checkScreenLockImmediateSetting() {
@@ -139,6 +147,10 @@ final class Engine {
         let nowAC = Self.isOnACPower()
         let wasAC = wasOnAC
         wasOnAC = nowAC
+        if !dryRun, let wasAC, wasAC != nowAC {
+            let pctStr = Self.batteryPercent().map { "\($0)%" } ?? "unknown"
+            notifyNow(title: wasAC ? "BAT: Mac unplugged" : "BAT: Mac plugged in", body: "Mac was \(wasAC ? "unplugged" : "plugged in"). Battery is at \(pctStr) (\(wasAC ? "on battery power" : "on AC power")).")
+        }
         if wasAC == true, nowAC == false, settings.checkOnPowerDisconnect, !snoozed,
            state == .idle, !lidClosedNow, !lid.hasExternalDisplay() {
             runCheck(trigger: "power_disconnect")
@@ -183,6 +195,32 @@ final class Engine {
     }
 
     private func reapplyHoldIfNeeded() {
+        // Battery-low owner info (edge-triggered; also when snoozed): before any state guards.
+        if !dryRun {
+            if Self.isOnACPower() {
+                batteryNotifyBucket = -1
+            } else if let pct = Self.batteryPercent() {
+                let floor = settings.batteryFloorPercent
+                let thresholds = Array(Set([20, floor])).sorted(by: >)
+                // Hysteresis reset: above highest threshold + 5 (i.e. >25% for the 20% warning).
+                if pct > (thresholds.first ?? 20) + 5 {
+                    batteryNotifyBucket = -1
+                } else {
+                    let isCritical = pct <= floor
+                    let level = isCritical ? 2 : (pct <= 20 ? 1 : 0)
+                    if level > 0, batteryNotifyBucket < level {
+                        batteryNotifyBucket = level
+                        let threshold = isCritical ? floor : 20
+                        EventLog.log(event: "battery_low_notified", fields: ["percent": pct, "threshold": threshold, "critical": isCritical])
+                        if isCritical {
+                            notifyNow(title: "BAT: Mac battery critical", body: "Mac battery is at \(pct)% (unplugged), at or below the \(floor)% floor. BAT protection will sleep at floor; plug in soon.")
+                        } else {
+                            notifyNow(title: "BAT: Mac battery low", body: "Mac battery is at \(pct)% (unplugged). BAT protection continues; plug in soon.")
+                        }
+                    }
+                }
+            }
+        }
         if lid.lidClosed(), state == .idle || state == .recovering {
             // Lid closed, nothing in progress, battery falling: do not linger
             // awake in a bag — release and sleep now.
@@ -396,6 +434,25 @@ final class Engine {
             body: "[\(kind.uppercased())] Sentinel check \(checkID) found no phone beside the Mac (\(kind == "unknown" ? "Bluetooth/controller problem — UNKNOWN, not absent" : "phone did not answer")). Siren \(enableSiren ? "will sound" : "suppressed (chime-only / policy)"). If this is you, unlock the Mac to cancel. Time: \(Self.stamp()).\(recentSuffix)"
         )
         EventLog.log(checkID: checkID, event: "notify_attempt", fields: ["kind": kind])
+        Notifier.send(settings: settings, payload: payload) { [weak self] ok, msg in
+            Task { @MainActor in
+                guard let self else { return }
+                if self.generation == gen {
+                    self.notifyStatus = ok ? "sent" : "failed: \(msg) (queued)"
+                }
+                if !ok { Notifier.enqueue(payload) }
+            }
+        }
+    }
+
+    /// Fire-and-forget owner-info notification (same pattern as "siren ended"
+    /// in finishToSleep): never blocks a transition; failure enqueues for
+    /// retry. Only the status update is generation-gated, so an informational
+    /// alert is not lost if a check starts before the send completes.
+    private func notifyNow(title: String, body: String) {
+        guard !dryRun else { return }
+        let gen = generation
+        let payload = Notifier.Payload(title: title, body: body)
         Notifier.send(settings: settings, payload: payload) { [weak self] ok, msg in
             Task { @MainActor in
                 guard let self else { return }

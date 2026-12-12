@@ -1,9 +1,10 @@
 import Foundation
 import Network
 
-/// Phone notification (spec §6): ntfy web push (no app needed) or Gmail SMTP
-/// with an app password in Keychain. Failures queue and retry on next wake;
-/// the siren is never blocked by notification state.
+/// Phone notification (spec §6): ntfy web push (no app needed), Gmail SMTP
+/// with an app password in Keychain, or Telegram bot (token in Keychain).
+/// Failures queue and retry on next wake; the siren is never blocked by
+/// notification state.
 enum Notifier {
     struct Payload: Codable, Equatable {
         var title: String
@@ -22,6 +23,8 @@ enum Notifier {
             sendNtfy(settings: settings, payload: payload, completion: completion)
         case .smtp:
             sendSMTP(settings: settings, payload: payload, completion: completion)
+        case .telegram:
+            sendTelegram(settings: settings, payload: payload, completion: completion)
         }
     }
 
@@ -130,6 +133,56 @@ enum Notifier {
             if let error { completion(false, "ntfy: \(error.localizedDescription)"); return }
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             completion((200..<300).contains(code), "ntfy HTTP \(code)")
+        }.resume()
+    }
+
+    // MARK: - Telegram Bot API
+
+    private static func sendTelegram(settings: SentinelSettings, payload: Payload, completion: @escaping (Bool, String) -> Void) {
+        // Token format: <numeric bot id>:<secret >=30 chars in [A-Za-z0-9_-]>.
+        guard let token = Keychain.telegramToken(), !token.isEmpty else {
+            completion(false, "Telegram bot token missing/invalid in Keychain"); return
+        }
+        let parts = token.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2,
+              !parts[0].isEmpty, parts[0].allSatisfy({ $0 >= "0" && $0 <= "9" }),
+              parts[1].count >= 30,
+              parts[1].allSatisfy({ $0 == "_" || $0 == "-" || ($0 >= "0" && $0 <= "9") || ($0 >= "A" && $0 <= "Z") || ($0 >= "a" && $0 <= "z") })
+        else { completion(false, "Telegram bot token missing/invalid in Keychain"); return }
+        let chatID = settings.telegramChatID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !chatID.isEmpty, chatID.count <= 64,
+              !chatID.unicodeScalars.contains(where: { $0 < " " || $0 == "\u{7f}" || $0.properties.isWhitespace })
+        else { completion(false, "Telegram chat ID not set/invalid"); return }
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "api.telegram.org"
+        components.path = "/bot\(token)/sendMessage"
+        guard let url = components.url else { completion(false, "Telegram: bad URL"); return }
+        let text = stripCRLF(payload.title) + "\n\n" + stripCRLF(payload.body)
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: [
+            "chat_id": chatID, "text": text, "disable_web_page_preview": true
+        ]) else { completion(false, "Telegram: bad message encoding"); return }
+        var req = URLRequest(url: url, timeoutInterval: 10)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = bodyData
+        URLSession.shared.dataTask(with: req) { data, resp, error in
+            if let error { completion(false, "Telegram: \(error.localizedDescription)"); return }
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200..<300).contains(code) else { completion(false, "Telegram HTTP \(code)"); return }
+            if let data,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let ok = (obj["ok"] as? NSNumber)?.boolValue, !ok {
+                var message = "Telegram failed"
+                if let errCode = (obj["error_code"] as? NSNumber)?.intValue {
+                    message += ": error_code \(errCode)"
+                }
+                if let desc = obj["description"] as? String, !desc.isEmpty {
+                    message += ": \(stripCRLF(desc))"
+                }
+                completion(false, message); return
+            }
+            completion(true, "Telegram sent")
         }.resume()
     }
 

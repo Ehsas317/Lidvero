@@ -1,4 +1,5 @@
 import AppKit
+import CoreWLAN
 import IOBluetooth
 import IOKit
 import IOKit.pwr_mgt
@@ -12,6 +13,7 @@ enum CLI {
         case "enroll": enroll(args)
         case "selftest": selftest()
         case "status": status()
+        case "ssid": ssid()
         case "-h", "--help", "help":
             print("""
             BAT — Mac-only lid-triggered anti-theft alarm (see README.md)
@@ -20,6 +22,7 @@ enum CLI {
               bat enroll <addr>                          5 test pages; saves address if ≥4 answer
               bat selftest                               simulated state-machine tests (§10)
               bat status                                 armed / lid / phone / last check
+              bat ssid                                   current Wi-Fi SSID/BSSID probe (spike)
             """)
             exit(0)
         default:
@@ -118,6 +121,20 @@ enum CLI {
         print("Protection hold: \(!lid.clamshellCausesSleep() ? "applied" : "clear (registry — app must also be running)")")
         print("external: \(lid.hasExternalDisplay() ? "connected (checks skipped)" : "none")")
         print("mode:     \(s.alarmMode.rawValue)")
+        exit(0)
+    }
+
+    // Spike: production use needs Location grant + stable signing (spike verdict pending owner run).
+    private static func ssid() -> Never {
+        let iface = CWWiFiClient.shared().interface()
+        let nilNote = "nil (Location permission / signing may redact — see README)"
+        let ssidValue = iface?.ssid()
+        print("SSID: \(ssidValue?.isEmpty == false ? ssidValue! : nilNote)")
+        let bssidValue = iface?.bssid()
+        print("BSSID: \(bssidValue?.isEmpty == false ? bssidValue! : nilNote)")
+        if let name = iface?.interfaceName, !name.isEmpty {
+            print("Interface: \(name)")
+        }
         exit(0)
     }
 

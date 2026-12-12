@@ -17,6 +17,7 @@
 
 - [ ] Innovation consult: Claude+ChatGPT agent (ego-browser) — docs/INNOVATION-CLAUDE-CHATGPT.md pending
 - [ ] Red-team audit on muse-ember-1.1-free#max — docs/REDTEAM-AUDIT.md pending (first run returned empty, re-dispatched)
+- [ ] Telegram bot notify channel (Settings/Notify/UI agents in flight 2026-12-12)
 
 ## Next (owner-approved blanket: change anything)
 

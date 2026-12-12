@@ -397,10 +397,14 @@ final class SettingsWindowController: NSWindowController {
     private var smtpHostField: NSTextField!
     private var smtpPortField: NSTextField!
     private var passwordField: NSSecureTextField!
+    private var telegramTokenField: NSSecureTextField!
+    private var telegramChatIDField: NSTextField!
+    private var telegramTokenLabel: NSTextField!
+    private var telegramChatIDLabel: NSTextField!
 
     init(engine: Engine) {
         self.engine = engine
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 470, height: 762),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 470, height: 910),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "BAT Settings"
         window.center()
@@ -433,8 +437,8 @@ final class SettingsWindowController: NSWindowController {
     }
 
     private func buildView() -> NSView {
-        let v = NSView(frame: NSRect(x: 0, y: 0, width: 470, height: 762))
-        var y: CGFloat = 722
+        let v = NSView(frame: NSRect(x: 0, y: 0, width: 470, height: 910))
+        var y: CGFloat = 870
         func add(_ view: NSView) { v.addSubview(view) }
         func sep(_ y: CGFloat) {
             let b = NSBox(frame: NSRect(x: 25, y: y, width: 420, height: 1))
@@ -479,7 +483,8 @@ final class SettingsWindowController: NSWindowController {
         notifyPopup.target = self; notifyPopup.action = #selector(notifyChanged); notifyPopup.setAccessibilityLabel("Notification method"); add(notifyPopup); y -= 30
         guidanceLabel = NSTextField(wrappingLabelWithString: "")
         guidanceLabel.font = .systemFont(ofSize: 11); guidanceLabel.textColor = .secondaryLabelColor
-        guidanceLabel.frame = NSRect(x: 25, y: y, width: 420, height: 32); add(guidanceLabel); y -= 34
+        y -= 12 // taller frame extends downward, keeping the top (below the popup) fixed
+        guidanceLabel.frame = NSRect(x: 25, y: y, width: 420, height: 44); add(guidanceLabel); y -= 34
         ntfyServerField = field("ntfy server (https://ntfy.sh)", y: y); add(ntfyServerField); y -= 26
         ntfyTopicField = field("ntfy topic — subscribe in the phone browser", y: y); add(ntfyTopicField); y -= 26
         smtpUserField = field("Gmail address (sender)", y: y); add(smtpUserField); y -= 26
@@ -489,7 +494,14 @@ final class SettingsWindowController: NSWindowController {
         passwordField = NSSecureTextField(string: "")
         passwordField.placeholderString = "App password (stored in Keychain)"
         passwordField.setAccessibilityLabel("App password")
-        passwordField.frame = NSRect(x: 25, y: y, width: 420, height: 24); add(passwordField); y -= 34
+        passwordField.frame = NSRect(x: 25, y: y, width: 420, height: 24); add(passwordField); y -= 26
+        telegramTokenLabel = label("Telegram bot token", y: y, small: true); add(telegramTokenLabel); y -= 24
+        telegramTokenField = NSSecureTextField(string: "")
+        telegramTokenField.placeholderString = "Bot token from @BotFather"
+        telegramTokenField.setAccessibilityLabel("Telegram bot token")
+        telegramTokenField.frame = NSRect(x: 25, y: y, width: 420, height: 24); add(telegramTokenField); y -= 26
+        telegramChatIDLabel = label("Telegram chat ID", y: y, small: true); add(telegramChatIDLabel); y -= 24
+        telegramChatIDField = field("Chat ID (e.g. 123456789)", y: y); add(telegramChatIDField); y -= 34
 
         errorLabel = NSTextField(wrappingLabelWithString: "")
         errorLabel.font = .systemFont(ofSize: 11); errorLabel.textColor = .systemRed
@@ -519,6 +531,9 @@ final class SettingsWindowController: NSWindowController {
         smtpHostField.stringValue = s.smtpHost; smtpPortField.stringValue = "\(s.smtpPort)"
         passwordField.stringValue = ""
         updatePasswordPlaceholder()
+        telegramChatIDField.stringValue = s.telegramChatID
+        telegramTokenField.stringValue = ""
+        updateTelegramPlaceholder()
         notifyChanged()
     }
 
@@ -526,6 +541,12 @@ final class SettingsWindowController: NSWindowController {
         passwordField.placeholderString = Keychain.password() != nil
             ? "App password saved — leave blank to keep"
             : "App password (stored in Keychain)"
+    }
+
+    private func updateTelegramPlaceholder() {
+        telegramTokenField.placeholderString = Keychain.telegramToken() != nil
+            ? "Telegram bot token saved in Keychain — leave blank to keep"
+            : "Bot token from @BotFather"
     }
 
     override func showWindow(_ sender: Any?) {
@@ -540,13 +561,18 @@ final class SettingsWindowController: NSWindowController {
         let m = notifyPopup.titleOfSelectedItem ?? ""
         let ntfy = m == NotifyMethod.ntfy.rawValue
         let smtp = m == NotifyMethod.smtp.rawValue
+        let telegram = m == NotifyMethod.telegram.rawValue
         ntfyServerField.isHidden = !ntfy; ntfyTopicField.isHidden = !ntfy
         smtpUserField.isHidden = !smtp; smtpToField.isHidden = !smtp
         smtpHostField.isHidden = !smtp; smtpPortField.isHidden = !smtp; passwordField.isHidden = !smtp
+        telegramTokenField.isHidden = !telegram; telegramChatIDField.isHidden = !telegram
+        telegramTokenLabel.isHidden = !telegram; telegramChatIDLabel.isHidden = !telegram
         if ntfy {
             guidanceLabel.stringValue = "On the phone, open https://ntfy.sh/<topic> and tap Subscribe. A random topic acts as a password — keep it secret."
         } else if smtp {
             guidanceLabel.stringValue = "Use a separate sender account + Gmail app password (Google Account → Security → App passwords). Mail to yourself may not notify."
+        } else if telegram {
+            guidanceLabel.stringValue = "Create a bot with @BotFather (/newbot), copy its token here, then send your bot /start once and put your chat ID in the field below (find it via https://api.telegram.org/bot<TOKEN>/getUpdates in a browser)."
         } else {
             guidanceLabel.stringValue = ""
         }
@@ -598,6 +624,7 @@ final class SettingsWindowController: NSWindowController {
         s.ntfyServer = ntfyServerField.stringValue; s.ntfyTopic = ntfyTopicField.stringValue
         s.smtpUser = smtpUserField.stringValue; s.smtpTo = smtpToField.stringValue
         s.smtpHost = smtpHostField.stringValue; s.smtpPort = port
+        if s.notifyMethod == .telegram { s.telegramChatID = telegramChatIDField.stringValue }
         // Attempt launch-at-login BEFORE persisting (pre-check status for idempotence), then persist settings, then password.
         var launchMessage: String?
         let loginStatus = SMAppService.mainApp.status
@@ -618,10 +645,22 @@ final class SettingsWindowController: NSWindowController {
         }
         engine.settings = s
         let passwordSaved = persistPasswordAndArmed(wasArmed: wasArmed)
+        var telegramSaved = true
+        if s.notifyMethod == .telegram && !telegramTokenField.stringValue.isEmpty {
+            if Keychain.setTelegramToken(telegramTokenField.stringValue) {
+                telegramTokenField.stringValue = ""
+                updateTelegramPlaceholder()
+            } else {
+                telegramSaved = false
+            }
+        }
         var messages: [String] = []
         if let launchMessage { messages.append(launchMessage) }
         if !passwordSaved {
             messages.append("Could not save the Gmail app password in Keychain. Unlock your keychain and try again.")
+        }
+        if !telegramSaved {
+            messages.append("Could not save Telegram bot token in Keychain. Unlock your keychain and try again.")
         }
         if messages.isEmpty {
             window?.close()
