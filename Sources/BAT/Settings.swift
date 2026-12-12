@@ -17,15 +17,19 @@ enum NotifyMethod: String, CaseIterable {
 
 struct BATSettings {
     /// Explicit app suite (was .standard). All settings + the notify queue live here.
+    // Test/chaos isolation override (unset in production): BAT_DEFAULTS_SUITE
+    // redirects the suite; $HOME does NOT (cfprefsd ignores it).
+    static var suiteName: String { ProcessInfo.processInfo.environment["BAT_DEFAULTS_SUITE"] ?? "com.bat.app" }
     static var store: UserDefaults {
         _ = migrateOnce
-        return UserDefaults(suiteName: "com.bat.app") ?? .standard
+        return UserDefaults(suiteName: suiteName) ?? .standard
     }
     // One-time copy-if-absent migration from the legacy Sentinel suite (literal must stay).
     // Copy-not-delete: the legacy suite is left intact.
     private static let migrateOnce: Void = migrateIfNeeded()
     private static func migrateIfNeeded() {
-        let newDefaults = UserDefaults(suiteName: "com.bat.app") ?? .standard
+        if ProcessInfo.processInfo.environment["BAT_DEFAULTS_SUITE"] != nil { return } // isolated test suite: never migrate real legacy data in
+        let newDefaults = UserDefaults(suiteName: suiteName) ?? .standard
         guard !newDefaults.bool(forKey: "__batMigratedStage2") else { return }
         if let legacy = UserDefaults(suiteName: "com.sentinel.app") {
             for key in ["phoneAddress", "retries", "pageTimeout", "warningSeconds", "alarmSeconds", "batteryFloor", "alarmMode", "unknownSirens", "checkOnLidOpen", "notifyMethod", "ntfyTopic", "ntfyServer", "smtpUser", "smtpTo", "smtpHost", "smtpPort", "telegramChatID", "pendingNotify"] {
@@ -162,6 +166,11 @@ enum EventLog {
     private static let lock = NSLock()
     private static let maxBytes: UInt64 = 5 * 1024 * 1024
     static var fileURL: URL {
+        if let dirPath = ProcessInfo.processInfo.environment["BAT_LOG_DIR"] {
+            let dir = URL(fileURLWithPath: dirPath)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            return dir.appendingPathComponent("events.jsonl")
+        }
         let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
         let dir = library.appendingPathComponent("Logs/BAT", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
