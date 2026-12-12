@@ -1,0 +1,23 @@
+// swift-tools-version: 5.9
+import PackageDescription
+
+let package = Package(
+    name: "Sentinel",
+    platforms: [.macOS(.v13)],
+    targets: [
+        .executableTarget(
+            name: "Sentinel",
+            linkerSettings: [
+                .linkedFramework("IOBluetooth"),
+                .linkedFramework("IOKit"),
+                .linkedFramework("AVFoundation"),
+                .linkedFramework("CoreAudio"),
+                .linkedFramework("Security"),
+                .linkedFramework("Network"),
+                .linkedFramework("AppKit"),
+                .linkedFramework("SwiftUI"),
+                .linkedFramework("ServiceManagement"),
+            ]
+        )
+    ]
+)
