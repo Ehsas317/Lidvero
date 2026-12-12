@@ -30,7 +30,7 @@ Build nothing else until both pass. `probe.swift` runs both.
 - Real lid-state detection, not display sleep.
 - Local siren, phone notification, event log.
 - UNKNOWN is never reported as "absent".
-- No accounts, analytics, location, camera or microphone.
+- No accounts, analytics, location or camera. Microphone is a single opt-in, default-OFF exception (§6, §11): a rolling 16 kHz mono ring buffer kept only on this Mac, captured only while `recordingEnabled` is on and macOS mic permission is granted, and sent only on an incident episode (NOT_FOUND, UNKNOWN or panic) — never on FOUND, and snooze/disarm stops it. Denied mic permission means recording is off and the UI says so.
 - The Mac is never kept awake with the lid closed longer than a check or an alarm needs.
 
 ## 3. Detection: page, don't discover
@@ -95,12 +95,16 @@ Give every check an ID and ignore late results from older ones. Debounce lid eve
 
 **Siren:** loop with `AVAudioPlayer`, force the built-in speakers, set maximum volume and unmute, re-apply every 0.5 s, restore afterwards. Test how loud it is with the lid closed.
 
+- **Custom siren:** the owner may pick their own audio file (mp3/m4a/wav/aiff/aac, ≥1 s) in Settings; it is copied to `~/Library/Application Support/BAT/Sounds/` and played looped at forced built-in max volume, like the built-in two-tone. An invalid or missing file falls back to the built-in tone with a log event; "Use built-in" resets to the built-in tone. Loudness depends on the file itself — a quiet master recording stays quiet even at max volume, so normalize before importing.
+
 **Notification:** send as soon as the result is NOT_FOUND, while Wi-Fi is probably still reachable.
 
 - Default: **None** — no phone notification is sent until you choose a method in Settings.
 - Email: Gmail SMTP locked to `smtp.gmail.com:465` (implicit TLS), sent to the Gmail app on the S24, with an app password kept in Keychain; the app refuses any other host/port. Use a separate sender account, since mail to yourself may not notify.
 - Alternative: ntfy web push subscribed in the phone's browser.
-- Telegram bot (`NotifyMethod` "Telegram bot"): Bot API HTTPS POST to `api.telegram.org/bot<token>/sendMessage` with the `chat_id` user setting; bot token kept in Keychain (account `telegram-bot-token`). The token is a user-created credential in Keychain, not a BAT account (§2: no accounts). BAT only sends — it never polls or long-polls Telegram (the one-off browser `getUpdates` in README setup is owner setup only, outside the app). Same queue/retry/dedupe-backlog semantics as the other channels; fire-and-forget from Engine, never blocking the siren.
+- Telegram bot (`NotifyMethod` "Telegram bot"): Bot API HTTPS POST to `api.telegram.org/bot<token>/sendMessage` with the `chat_id` user setting; bot token kept in Keychain (account `telegram-bot-token`). The token is a user-created credential in Keychain, not a BAT account (§2: no accounts). Same queue/retry/dedupe-backlog semantics as the other channels; fire-and-forget from Engine, never blocking the siren.
+  - **Incident recording (opt-in, default OFF):** settings `recordingEnabled` (default OFF) and `recordingMinutes` ∈ {1, 2, 3, 5, 10} (default 3). While enabled and mic permission is granted (macOS orange mic indicator while active; denied = recording off, UI says so), BAT keeps a rolling 16 kHz mono ring buffer of the chosen minutes on this Mac only. ONLY on an incident episode — phone NOT_FOUND or UNKNOWN, or panic — BAT snapshots the last N minutes and sends it via Telegram `sendAudio` to the configured `telegramChatID` with a caption. The local file is deleted after a successful send; on failure it is kept in `~/Library/Logs/BAT/recordings` for retry. FOUND (known owner present) records and sends nothing. Snooze/disarm stops recording.
+  - **Remote control (bounded inbound polling):** BAT long-polls Telegram `getUpdates` ONLY while armed and the Telegram method is selected, and accepts commands ONLY from the configured `telegramChatID`. `/status` (no code) replies with state, battery, lid, last result and recording state. `/silence CODE`, `/siren CODE`, `/disarm CODE` and `/arm CODE` each require the 6-digit per-episode code included in the incident notification, valid 10 minutes (and retained 10 minutes after the episode ends); wrong or expired codes are refused. This is the bounded amendment to the earlier send-only Telegram rule: inbound polling exists but is armed-only, single-chat and whitelisted.
 - If offline, queue, retry on next wake, and show delivery status.
 
 ## 7. App
@@ -159,6 +163,8 @@ Run state-machine tests with a fake detector (simulated), separately from these 
 1. **Check on lid open too** (recommended). If the phone is absent and nobody unlocks within 10 s, sound the alarm. This helps when a closed Mac was left behind.
 2. **One re-check 60 s after FOUND.** Catches a grab-and-walk, but keeps the Mac awake for that minute and breaks the single-check rule.
 3. **UNKNOWN policy:** chime only (default) or siren.
+4. **Incident recording:** `recordingEnabled` default **OFF** (opt-in only; rolling on-Mac mic buffer, incident-only Telegram `sendAudio` per §6 — never default-on).
+5. **Recording length:** `recordingMinutes` default **3**, one of {1, 2, 3, 5, 10}.
 
 ## References
 

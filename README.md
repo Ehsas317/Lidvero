@@ -3,7 +3,9 @@
 Mac-only, lid-triggered anti-theft alarm — named BAT after the bat, for its ears:
 it listens for your phone before it screams. Native Swift menu-bar app for
 MacBook Pro M1 Pro + Samsung Galaxy S24. No Android app, no continuous
-scanning, no accounts/analytics/location/camera/mic.
+scanning, no accounts/analytics/location/camera. Microphone is the one
+opt-in exception (incident recording, **off by default** — see the privacy
+warning under Setup); Telegram control likewise is bounded (see below).
 
 Design: `docs/BAT-design.md`. This app implements it. (The binary/directory
 rename lands with the stage-2 commit.)
@@ -147,14 +149,84 @@ notification is sent (the chime/siren and log still run).
 
 Note: token is a secret — anyone with it can message as your bot; BAT never logs it. Method default remains None.
 
+### Incident recording + Telegram control
+
+> **Privacy warning — read before enabling.** When incident recording is
+> on, audio of your surroundings and of people near the Mac is captured,
+> and on an incident it is **sent through Telegram's servers to your
+> chat**. Bystander/consent (recording) laws vary by place. BAT stores
+> the rolling buffer only on this Mac until an incident occurs, and
+> sends nothing on FOUND. **Keep recording OFF unless you accept this.**
+
+Setup:
+
+1. **Enable in Settings** (Settings → recording) and grant the macOS
+   microphone permission when prompted (System Settings → Privacy &
+   Security → Microphone → BAT). The orange mic indicator shows while
+   recording is active. If permission is denied, recording stays off
+   and the UI says so.
+2. **Set the minutes**: `recordingMinutes` ∈ {1, 2, 3, 5, 10}, default
+   **3**. BAT keeps a rolling 16 kHz mono buffer of that many minutes
+   on this Mac only.
+3. **Test during the chime week**: trigger a test incident (or panic)
+   and confirm the audio note arrives in your Telegram chat. Recording
+   fires **only** on incident episodes (phone NOT_FOUND or UNKNOWN, or
+   panic) — the last N minutes are sent via Telegram `sendAudio` to the
+   configured chat with a caption. FOUND (known owner present) records
+   and sends nothing; snooze/disarm stops recording. The local file is
+   deleted after a successful send; on failure it is kept in
+   `~/Library/Logs/BAT/recordings` for retry.
+
+Remote control: while **armed** and the Telegram method is selected, BAT
+long-polls Telegram `getUpdates` and accepts commands **only** from the
+configured `telegramChatID`.
+
+| Command         | Code needed                    | Effect                                                            |
+| --------------- | ------------------------------ | ----------------------------------------------------------------- |
+| `/status`       | No                             | Replies with state, battery, lid, last result and recording state |
+| `/silence CODE` | Yes — current per-episode code | Silences the siren                                                |
+| `/siren CODE`   | Yes — current per-episode code | Sounds the siren                                                  |
+| `/disarm CODE`  | Yes — current per-episode code | Disarms BAT                                                       |
+| `/arm CODE`     | Yes — current per-episode code | Arms BAT                                                          |
+
+Security notes:
+
+- The 6-digit CODE is the per-episode code included in the incident
+  notification. It is valid for **10 minutes** (and retained for
+  10 minutes after the episode ends); wrong or expired codes are refused.
+  `/status` is the only codeless command.
+- Commands are accepted only from the configured `telegramChatID`, and
+  polling runs only while armed with the Telegram method selected —
+  there is no open inbound surface beyond that single chat.
+- Anyone with access to your phone **and** that Telegram chat could send
+  commands, so keep the code secret; the code limits the window in
+  which a chat message can act — it does not make the chat itself safe
+  to share.
+
+## Custom siren sound (Settings)
+
+In Settings you can pick your own audio file — mp3, m4a, wav, aiff or
+aac, at least 1 second long. BAT copies it to
+`~/Library/Application Support/BAT/Sounds/` and plays it looped at forced
+built-in-speaker max volume, exactly like the built-in two-tone siren.
+If the file is invalid or goes missing, BAT falls back to the built-in
+tone and logs an event. **Use built-in** in Settings resets to the
+built-in tone.
+
+> **Loudness warning:** loudness depends on the file itself — a quiet
+> master recording stays quiet even at max volume. Normalize your file
+> (bring its peak up near 0 dB) before importing it, and test it with
+> the lid closed.
+
 ## Defaults taken on spec §11 (owner decisions, all in Settings)
 
-| Decision                  | Default here                                         |
-| ------------------------- | ---------------------------------------------------- |
-| Check on lid open too     | **Off** (toggle exists in Settings)                  |
-| Re-check 60 s after FOUND | **Skipped** (keeps the single-check rule)            |
-| UNKNOWN policy            | **Chime only** (toggle exists)                       |
-| Alarm mode                | **Chime-only** until you explicitly enable the siren |
+| Decision                  | Default here                                                           |
+| ------------------------- | ---------------------------------------------------------------------- |
+| Check on lid open too     | **Off** (toggle exists in Settings)                                    |
+| Re-check 60 s after FOUND | **Skipped** (keeps the single-check rule)                              |
+| UNKNOWN policy            | **Chime only** (toggle exists)                                         |
+| Alarm mode                | **Chime-only** until you explicitly enable the siren                   |
+| Incident recording        | **Off** (`recordingEnabled` default OFF; `recordingMinutes` default 3) |
 
 ## Limitations (spec §8 — read these)
 
