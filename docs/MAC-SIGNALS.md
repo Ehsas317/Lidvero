@@ -149,18 +149,38 @@ verified DDC/CGDisplay only.
   `screenIsLocked` push+CGSession corroboration · NSWorkspace willSleep/screens/poweroff trio ·
   clock/timezone tamper trio · widen CGDisplay callback · CoreAudio device/volume listeners ·
   NWPathMonitor+DHCP tuple · paired-BT snapshot diff · Settings toggles per signal (default-off
-  for noisy ones) + dashboard sensor rows + Log cards.
+  for noisy ones) + dashboard sensor rows + Log cards. — **SHIPPED**
 - **Wave B — registry public reads**: per-port IOPort state + plug counters · adapter fingerprint ·
   IOServiceAddMatchingNotification (USB/HID/block/TB) push · utmpx SSH watch · DiskArbitration ·
-  wake-reason forensics.
+  wake-reason forensics. — **SHIPPED**
 - **Wave C — private probes (spike each on this machine first)**: `cma` still→moving semantics ·
   accel/gyro wake-without-root + format verify · ALS lux decode · CMIO `gone` readability ·
-  CoreDisplay ambient SPI · SMC read-only ALS · log-predicate visibility (TouchID counters).
+  CoreDisplay ambient SPI · SMC read-only ALS · log-predicate visibility (TouchID counters). —
+  **cma / accel / gyro / als / CMIO SHIPPED** (verified below); CoreDisplay ambient SPI,
+  SMC ALS and log-predicate visibility remain open.
 - **Wave D — creative outputs**: knock-to-disarm gesture (spank patterns, owner-only calibration) ·
   keyboard-backlight flash alarm channel · fan-rise output · MagSafe-LED state mirroring.
   (Evaluate desirability carefully — BAT alarm must stay unlock-stoppable.)
+  — **dashboard sensor panel + per-signal switches SHIPPED**; the output ideas remain open.
 - **Rejected**: SSID/BSSID reads, BLE/inquiry scans, Bonjour, CoreLocation, CGEventTap,
   Input-Monitoring HID opens, SensorKit/CoreMotion, IOReport-as-foundation.
+
+## Wave C — verified on this machine (2026-12-13)
+
+Live probes (Swift + IOHIDManager / CMIO), MacBookPro18,1, macOS 27.2.1:
+
+| Signal             | Verified                                                                                                                                                                                                                                                                | BAT wiring                                                                                                                                                                             |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cma` (0xFF0C/1)   | streams **without root**, 16 reports/12 s. 5 bytes; type `0x03` carries the state in byte 4 (1 still, 2 recently moved, 4 moving now); type `0x02` carries a counter, **not** a state; type `0x50` = motion-start                                                       | still→moving while locked+idle → phone check; the first sample only baselines                                                                                                          |
+| `accel` (0xFF00/3) | needs the SPU wake props (0 reports before, **201 after**). 22 bytes, i32 LE @6/10/14 ÷65536 → g                                                                                                                                                                        | rest reading (0.008, −0.011, −1.005), \|a\| = 1.0057 g. \|a\|−1 > 0.30 g, or two consecutive > 0.15 g hits → check                                                                     |
+| `gyro` (0xFF00/9)  | same wake props (**201 reports**), same layout → deg/s. Noise floor 0.58 deg/s                                                                                                                                                                                          | spin > 40 deg/s → check                                                                                                                                                                |
+| `als` (0xFF00/4)   | same wake props (**40 reports**), 122 bytes, u32×5 @20-39, f32 lux @40, f32 K @69. Desk: 56.17 lux, 3978 K                                                                                                                                                              | lit (≥20) → dark (≤2) while locked → check ("covered/bagged")                                                                                                                          |
+| SPU wake props     | `AppleSPUHIDDriver`: `SensorPropertyReportingState=1`, `SensorPropertyPowerState=1`, `ReportInterval=20000`                                                                                                                                                             | previous values are captured and restored on stop                                                                                                                                      |
+| CMIO               | `kCMIOHardwarePropertyDevices` is an array of **4-byte device IDs** — read the size first and read **exactly** that many bytes (over-reading crashes the process). This Mac exposes ONE device: ID 34, transport `bltn` (built-in mic), `gone=0 goin=0`, UID 47B4B64B-… | `gone && !goin` = another app has the mic open → check. **No camera device is exposed by CMIO on this macOS**, so the camera row reads "Unavailable" instead of pretending to watch it |
+
+New signals are **check-only**: locked + idle + not snoozed → phone check; mid-episode
+events are evidence only. All of them sit behind per-signal switches
+(`Settings → Extra Mac sensors`), off by default; the shipped Wave-A/B watches stay on.
 
 ## Risks
 
