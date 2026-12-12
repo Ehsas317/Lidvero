@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import Security
 import ServiceManagement
 
@@ -53,6 +54,20 @@ private func snoozedUntilText(for engine: Engine) -> String {
     f.dateStyle = .none
     f.timeStyle = .short
     return f.string(from: until)
+}
+
+/// Apple-style motion (WWDC24 spring contexts; easings.net easeOutQuint):
+/// short, interruptible, and disabled entirely under Reduce Motion.
+private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+private func fadeInChanged(_ field: NSTextField) {
+    guard !reduceMotion else { return }
+    field.alphaValue = 0.55
+    NSAnimationContext.runAnimationGroup({ ctx in
+        ctx.duration = 0.25
+        ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
+        field.animator().alphaValue = 1
+    })
 }
 
 private func statusTintColor(for ds: DisplayState) -> NSColor? {
@@ -235,15 +250,19 @@ final class DashboardViewController: NSViewController {
     private var snoozeButton: NSButton!
     private var testNotifyButton: NSButton!
     private var currentShieldName = "shield.fill"
+    private var currentPillFill: NSColor?
     var externalTestResult: String?
 
     private func setLabel(_ id: String, _ key: String, _ value: String) {
         guard let f = labels[id], f.stringValue != value else { return }
         f.stringValue = value
+        fadeInChanged(f)
         f.setAccessibilityLabel("\(key): \(value)")
     }
     private func setText(_ field: NSTextField?, _ value: String) {
-        if let field, field.stringValue != value { field.stringValue = value }
+        guard let field, field.stringValue != value else { return }
+        field.stringValue = value
+        fadeInChanged(field)
     }
 
     init(engine: Engine, onSettings: @escaping () -> Void, onLog: @escaping () -> Void, onTestResult: @escaping (String) -> Void) {
@@ -265,6 +284,7 @@ final class DashboardViewController: NSViewController {
         }
         shieldIcon = NSImageView(image: shieldFillImage)
         shieldIcon.frame = NSRect(x: 14, y: y - 5, width: 22, height: 22)
+        shieldIcon.wantsLayer = true
         shieldIcon.contentTintColor = .labelColor
         view.addSubview(shieldIcon)
         let title = NSTextField(labelWithString: "BAT")
@@ -276,6 +296,9 @@ final class DashboardViewController: NSViewController {
         pill.drawsBackground = true
         pill.font = .systemFont(ofSize: 11, weight: .bold); pill.alignment = .center
         pill.frame = NSRect(x: 242, y: y, width: 84, height: 20)
+        pill.wantsLayer = true
+        pill.layer?.cornerRadius = 10
+        pill.layer?.masksToBounds = true
         view.addSubview(pill)
         statusLabel = NSTextField(wrappingLabelWithString: "")
         statusLabel.font = .systemFont(ofSize: 12, weight: .medium)
@@ -336,6 +359,21 @@ final class DashboardViewController: NSViewController {
     override func viewDidAppear() {
         super.viewDidAppear()
         view.window?.makeFirstResponder(armButton)
+        // Subtle entrance: spring scale + fade (presentation-only; model
+        // values untouched so refresh() state is never affected).
+        guard !reduceMotion else { return }
+        view.wantsLayer = true
+        guard let layer = view.layer else { return }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0.55; fade.toValue = 1.0; fade.duration = 0.18
+        let spring = CASpringAnimation(keyPath: "transform.scale")
+        spring.fromValue = 0.97; spring.toValue = 1.0
+        spring.mass = 1; spring.stiffness = 180; spring.damping = 18
+        spring.initialVelocity = 0; spring.duration = spring.settlingDuration
+        let group = CAAnimationGroup()
+        group.animations = [fade, spring]
+        group.duration = max(fade.duration, spring.duration)
+        layer.add(group, forKey: "dashboardAppear")
     }
 
     func refresh() {
@@ -407,12 +445,29 @@ final class DashboardViewController: NSViewController {
         case .armedChime, .armedSiren: pillText = "ARMED"; pillFill = .systemGreen
         }
         setText(pill, pillText)
-        pill?.backgroundColor = pillFill
+        if currentPillFill != pillFill {
+            let oldFill = currentPillFill
+            currentPillFill = pillFill
+            if let layer = pill?.layer, let oldFill, !reduceMotion {
+                let anim = CABasicAnimation(keyPath: "backgroundColor")
+                anim.fromValue = oldFill.cgColor; anim.toValue = pillFill.cgColor
+                anim.duration = 0.3
+                layer.add(anim, forKey: "pillFill")
+            }
+            pill?.backgroundColor = pillFill
+        }
         pill?.textColor = .labelColor
         let shieldName = shieldIsFilled(ds, armed: engine.armed) ? "shield.fill" : "shield"
         if shieldName != currentShieldName {
             currentShieldName = shieldName
             shieldIcon.image = shieldName == "shield.fill" ? shieldFillImage : shieldImage
+            if !reduceMotion, let layer = shieldIcon.layer {
+                let spring = CASpringAnimation(keyPath: "transform.scale")
+                spring.fromValue = 0.82; spring.toValue = 1.0
+                spring.mass = 1; spring.stiffness = 180; spring.damping = 14
+                spring.initialVelocity = 0; spring.duration = spring.settlingDuration
+                layer.add(spring, forKey: "shieldPop")
+            }
         }
         shieldIcon.contentTintColor = statusTintColor(for: ds) ?? .labelColor
         hintLabel?.isHidden = enrolled && ds != .neverChecked && ds != .unknown

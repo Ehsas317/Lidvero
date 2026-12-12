@@ -198,7 +198,7 @@ enum Notifier {
         req.setValue("warning", forHTTPHeaderField: "Tags")
         req.httpBody = Data(payload.body.utf8)
         URLSession.shared.dataTask(with: req) { _, resp, error in
-            if let error { completion(false, "ntfy: \(error.localizedDescription)"); return }
+            if let error { completion(false, "ntfy network error \((error as? URLError)?.code.rawValue ?? -1)"); return } // never localizedDescription: may embed URL/topic
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             completion((200..<300).contains(code), "ntfy HTTP \(code)")
         }.resume()
@@ -235,7 +235,7 @@ enum Notifier {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = bodyData
         URLSession.shared.dataTask(with: req) { data, resp, error in
-            if let error { completion(false, "Telegram: \(error.localizedDescription)"); return }
+            if let error { completion(false, "Telegram network error \((error as? URLError)?.code.rawValue ?? -1)"); return } // never localizedDescription: may embed bot token URL
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             guard (200..<300).contains(code) else { completion(false, "Telegram HTTP \(code)"); return }
             if let data,

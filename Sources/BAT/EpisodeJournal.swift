@@ -43,9 +43,11 @@ enum EpisodeJournalStore {
 
     static var fileURL: URL {
         if let fileURLOverride { return fileURLOverride }
+#if DEBUG
         if let dirPath = ProcessInfo.processInfo.environment["BAT_LOG_DIR"] {
             return URL(fileURLWithPath: dirPath).appendingPathComponent("episode.json")
         }
+#endif
         let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
         return library.appendingPathComponent("Logs/BAT/episode.json")
     }

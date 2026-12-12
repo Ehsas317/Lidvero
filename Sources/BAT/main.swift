@@ -286,7 +286,9 @@ if !cliArgs.isEmpty {
 // any lock error except a live holder logs and continues unlocked, so
 // KeepAlive (SuccessfulExit=false) never sees a clean exit as protection down.
 var instanceLockFD: Int32 = -1
-let lockPath = NSTemporaryDirectory() + "com.bat.app.lock"
+let lockDir = NSHomeDirectory() + "/Library/Application Support/BAT"
+try? FileManager.default.createDirectory(atPath: lockDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+let lockPath = lockDir + "/instance.lock" // not TMPDIR: macOS cleans it, swapping inodes under a live lock
 instanceLockFD = Darwin.open(lockPath, Darwin.O_CREAT | Darwin.O_RDWR | Darwin.O_NOFOLLOW | Darwin.O_CLOEXEC, 0o600)
 if instanceLockFD < 0 {
     let err = errno
