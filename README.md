@@ -1,10 +1,12 @@
-# Sentinel
+# Bat
 
-Mac-only, lid-triggered anti-theft alarm. Native Swift menu-bar app for
+Mac-only, lid-triggered anti-theft alarm — named after the bat, for its ears:
+it listens for your phone before it screams. Native Swift menu-bar app for
 MacBook Pro M1 Pro + Samsung Galaxy S24. No Android app, no continuous
 scanning, no accounts/analytics/location/camera/mic.
 
-Design: `SENTINEL-v2.md` (in ~/Downloads). This app implements it.
+Design: `docs/BAT-design.md`. This app implements it. (Renamed from Sentinel;
+binary/directory rename lands with the hardening commit.)
 
 ## How it works
 

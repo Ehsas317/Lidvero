@@ -3,10 +3,10 @@
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>com.sentinel.app</string>
+	<string>com.bat.app</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/Applications/Sentinel.app/Contents/MacOS/Sentinel</string>
+		<string>/Applications/Bat.app/Contents/MacOS/Bat</string>
 	</array>
 	<key>KeepAlive</key>
 	<dict>
@@ -20,8 +20,8 @@
 	<key>ProcessType</key>
 	<string>Background</string>
 	<key>StandardOutPath</key>
-	<string>/Users/USER/Library/Logs/Sentinel/stdout.log</string>
+	<string>/Users/USER/Library/Logs/Bat/stdout.log</string>
 	<key>StandardErrorPath</key>
-	<string>/Users/USER/Library/Logs/Sentinel/stderr.log</string>
+	<string>/Users/USER/Library/Logs/Bat/stderr.log</string>
 </dict>
 </plist>
