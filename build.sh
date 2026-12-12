@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 
 swift build -c release
 BIN=".build/release/Sentinel"
-APP="Bat.app"
+APP="BAT.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Bat"  # stage 2 renames the binary itself
@@ -14,11 +14,11 @@ codesign --force --sign - "$APP"   # ad-hoc; fail fast (a swallowed failure brea
 echo "Built $APP"
 
 if [[ "${1:-}" == "install" ]]; then
-  rm -rf /Applications/Bat.app
-  cp -R "$APP" /Applications/Bat.app
+  rm -rf /Applications/BAT.app
+  cp -R "$APP" /Applications/BAT.app
   mkdir -p "$HOME/Library/Logs/Bat" "$HOME/Library/LaunchAgents"
   sed "s|/Users/USER|$HOME|g" Resources/com.bat.app.plist > "$HOME/Library/LaunchAgents/com.bat.app.plist"
   launchctl bootout "gui/$(id -u)/com.sentinel.app" 2>/dev/null || true
   launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.bat.app.plist"
-  echo "Installed /Applications/Bat.app + LaunchAgent (KeepAlive). Grant Bluetooth permission when prompted."
+  echo "Installed /Applications/BAT.app + LaunchAgent (KeepAlive). Grant Bluetooth permission when prompted."
 fi

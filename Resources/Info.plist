@@ -3,9 +3,9 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleName</key>
-	<string>Bat</string>
+	<string>BAT</string>
 	<key>CFBundleDisplayName</key>
-	<string>Bat</string>
+	<string>BAT</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.bat.app</string>
 	<key>CFBundleVersion</key>
@@ -13,7 +13,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>1.0</string>
 	<key>CFBundleExecutable</key>
-	<string>Bat</string>
+	<string>BAT</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>LSMinimumSystemVersion</key>
@@ -21,7 +21,7 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>Bat pages your paired phone by Bluetooth address to check it is still beside this Mac when the lid closes. No scanning, no continuous connection.</string>
+	<string>BAT pages your paired phone by Bluetooth address to check it is still beside this Mac when the lid closes. No scanning, no continuous connection.</string>
 	<!-- No ATS exception: SMTP uses Network.framework TLS directly, ntfy defaults to HTTPS.
 	     For a self-hosted HTTP ntfy server on localhost, add a scoped NSExceptionDomains entry. -->
 </dict>
