@@ -250,7 +250,68 @@ final class LidController {
         releaseHold()
     }
 
+    // MARK: Idle-sleep assertion (RECOVERY-DESIGN §1)
+
+    /// Engine(dryRun:) sets false: refcount still counted, no IOPM call made.
+    var assertionsEnabled = true
+    private(set) var idleAssertionRefCount = 0
+    var idleAssertionHeld: Bool { idleAssertionID != nil }
+    private var idleAssertionID: IOPMAssertionID?
+
+    private func createIdleAssertion(reason: String) -> Bool {
+        var id: IOPMAssertionID = 0
+        let result = IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleSystemSleep as CFString,
+                                                  IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                                                  reason as CFString, &id)
+        guard result == KERN_SUCCESS else { return false }
+        idleAssertionID = id
+        return true
+    }
+
+    private func releaseHeldAssertion() {
+        guard let id = idleAssertionID else { return }
+        idleAssertionID = nil
+        _ = IOPMAssertionRelease(id)
+    }
+
+    /// Refcounted. Returns false only if creation failed (refcount still
+    /// incremented so release stays symmetric).
+    @discardableResult
+    func acquireIdleAssertion(reason: String) -> Bool {
+        idleAssertionRefCount += 1
+        guard assertionsEnabled, idleAssertionID == nil else { return true }
+        return createIdleAssertion(reason: reason)
+    }
+
+    func releaseIdleAssertion() {
+        guard idleAssertionRefCount > 0 else { return }
+        idleAssertionRefCount -= 1
+        if idleAssertionRefCount == 0 { releaseHeldAssertion() }
+    }
+
+    func forceReleaseIdleAssertions() {
+        idleAssertionRefCount = 0
+        releaseHeldAssertion()
+    }
+
+    /// Wake/power paths: never trust an assertion created before a sleep.
+    @discardableResult
+    func reacquireIdleAssertionAfterWake(reason: String) -> Bool {
+        forceReleaseIdleAssertions()
+        idleAssertionRefCount = 1
+        guard assertionsEnabled else { return true }
+        return createIdleAssertion(reason: reason)
+    }
+
     // MARK: Screen lock / sleep actions
+
+    /// Tri-state: true locked, false unlocked, nil unknown (API unavailable
+    /// in this session). Callers must treat nil as unconfirmed, never locked.
+    func isScreenLocked() -> Bool? {
+        guard let dict = CGSessionCopyCurrentDictionary() as NSDictionary? else { return nil }
+        guard let value = dict["CGSSessionScreenIsLocked"] as? NSNumber else { return nil }
+        return value.boolValue
+    }
 
     @discardableResult
     func lockScreenNow() -> Bool { Shell.runAsync("/usr/bin/pmset", ["displaysleepnow"]) }
