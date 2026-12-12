@@ -274,7 +274,7 @@ private final class SMTPSession {
             let sep = line.count >= 4 ? line[line.index(line.startIndex, offsetBy: 3)] : " "
             if sep == "-" && i < complete.count - 1 { continue } // continuation
             // Final line must use space (or be bare code); consume through it.
-            let consumed = complete[..<=(i)].joined(separator: "\r\n") + "\r\n"
+            let consumed = complete[0...i].joined(separator: "\r\n") + "\r\n"
             buffer = Data(buffer.dropFirst(consumed.utf8.count))
             return c
         }

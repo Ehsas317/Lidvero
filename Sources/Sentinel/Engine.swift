@@ -171,9 +171,10 @@ final class Engine {
             lastCheckAt = Self.stamp()
             EventLog.log(event: "check_interrupted_by_wake")
             alarm.playChime()
-            sendNotification(checkID: UUID().uuidString, kind: "unknown", enableSiren: settings.unknownSirens && settings.alarmMode == .siren, generation: generation)
+            let wakeCheckID = UUID().uuidString
+            sendNotification(checkID: wakeCheckID, kind: "unknown", enableSiren: settings.unknownSirens && settings.alarmMode == .siren, generation: generation)
             if settings.unknownSirens && settings.alarmMode == .siren {
-                enterWarning(checkID: UUID().uuidString)
+                enterWarning(checkID: wakeCheckID)
             } else {
                 finishToSleep(reason: "wake_interrupted")
             }
@@ -246,24 +247,32 @@ final class Engine {
     private enum Trigger { case lidClose, lidOpen }
 
     private func runCheck(trigger: String) {
+        generation += 1
         let checkID = UUID().uuidString
         let gen = generation
         state = .checking
         EventLog.log(checkID: checkID, event: "check_started", fields: ["trigger": trigger])
         if !dryRun, trigger == "lid_close" { lid.lockScreenNow() }
 
-        // 30 s watchdog: force-release the hold and sleep if a check hangs (spec §4).
+        // Watchdog: retries × page timeout + 10 s margin (min 30 s), derived
+        // from settings so clamped values can never outlive the deadline.
         watchdogWork?.cancel()
+        let watchdogSeconds = max(30.0, Double(settings.retries * settings.pageTimeoutSeconds) + 10.0)
         let wd = DispatchWorkItem { [weak self] in
             Task { @MainActor in
                 guard let self, self.generation == gen, self.state == .checking else { return }
                 EventLog.log(checkID: checkID, event: "check_watchdog_timeout")
+                // A hung check is UNKNOWN, never absent (spec §2/§4).
+                self.lastResult = CheckResult.unknown.rawValue
+                self.lastRSSI = "—"
+                self.lastCheckAt = Self.stamp()
                 self.alarm.playChime()
+                self.sendNotification(checkID: checkID, kind: "unknown", enableSiren: false, generation: gen)
                 self.finishToSleep(reason: "watchdog")
             }
         }
         watchdogWork = wd
-        DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: wd)
+        DispatchQueue.main.asyncAfter(deadline: .now() + watchdogSeconds, execute: wd)
 
         let address = settings.phoneAddress
         let retries = settings.retries
@@ -292,27 +301,28 @@ final class Engine {
         case .found:
             EventLog.log(checkID: checkID, event: "phone_found")
             finishToSleep(reason: "found")
-        case .notFound, .unknown:
-            if outcome.result == .unknown {
-                // UNKNOWN is never "absent" (spec §2): chime, notify, log, sleep.
-                // Only siren if the owner explicitly chose that policy (§11.3).
-                alarm.playChime()
-                sendNotification(checkID: checkID, kind: "unknown", enableSiren: settings.unknownSirens && settings.alarmMode == .siren) {
-                    if self.settings.unknownSirens && self.settings.alarmMode == .siren {
-                        self.enterWarning(checkID: checkID)
-                    } else {
-                        self.finishToSleep(reason: "unknown")
-                    }
-                }
+        case .notFound:
+            // Transition immediately; notification is fire-and-forget in
+            // parallel (queued on failure in its own completion).
+            sendNotification(checkID: checkID, kind: "not_found", enableSiren: settings.alarmMode == .siren, generation: generation)
+            enterWarning(checkID: checkID)
+        case .unknown:
+            // UNKNOWN is never "absent" (spec §2): chime, notify, log, sleep.
+            // Only siren if the owner explicitly chose that policy (§11.3).
+            alarm.playChime()
+            sendNotification(checkID: checkID, kind: "unknown", enableSiren: settings.unknownSirens && settings.alarmMode == .siren, generation: generation)
+            if settings.unknownSirens && settings.alarmMode == .siren {
+                enterWarning(checkID: checkID)
             } else {
-                sendNotification(checkID: checkID, kind: "not_found", enableSiren: settings.alarmMode == .siren) {
-                    self.enterWarning(checkID: checkID)
-                }
+                finishToSleep(reason: "unknown")
             }
         }
     }
 
-    private func sendNotification(checkID: String, kind: String, enableSiren: Bool, then: @escaping () -> Void) {
+    /// Fire-and-forget: never blocks a state transition. The completion only
+    /// records status (if this generation is still current) and queues on
+    /// failure.
+    private func sendNotification(checkID: String, kind: String, enableSiren: Bool, generation gen: Int) {
         let payload = Notifier.Payload(
             title: "Sentinel: Mac may be unattended",
             body: "[\(kind.uppercased())] Sentinel check \(checkID) found no phone beside the Mac (\(kind == "unknown" ? "Bluetooth/controller problem — UNKNOWN, not absent" : "phone did not answer")). Siren \(enableSiren ? "will sound" : "suppressed (chime-only / policy)"). If this is you, unlock the Mac to cancel. Time: \(Self.stamp())."
@@ -321,9 +331,10 @@ final class Engine {
         Notifier.send(settings: settings, payload: payload) { [weak self] ok, msg in
             Task { @MainActor in
                 guard let self else { return }
-                self.notifyStatus = ok ? "sent" : "failed: \(msg) (queued)"
+                if self.generation == gen {
+                    self.notifyStatus = ok ? "sent" : "failed: \(msg) (queued)"
+                }
                 if !ok { Notifier.enqueue(payload) }
-                then()
             }
         }
     }
@@ -380,6 +391,9 @@ final class Engine {
     // MARK: - Finishing
 
     private func finishToSleep(reason: String) {
+        // Leaving ALARMING (or any active state) for any reason: stop siren, cancel timers.
+        alarm.stopSiren()
+        warningWork?.cancel(); alarmWork?.cancel(); batteryTimer?.invalidate(); batteryTimer = nil
         state = .recovering
         EventLog.log(event: "recovering_sleep", fields: ["reason": reason])
         if dryRun { state = .idle; return }
@@ -388,7 +402,23 @@ final class Engine {
         // Sleep now so the Mac does not stay awake in a bag (spec §4).
         // If the lid is open (lid-open check), just go idle instead.
         if lidClosedNow {
-            lid.sleepNow()
+            if !lid.sleepNow() {
+                // Don't strand in RECOVERING: fall back to idle and retry once.
+                EventLog.log(event: "sleep_failed", fields: ["reason": reason])
+                state = .idle
+                sleepRetryWork?.cancel()
+                let retry = DispatchWorkItem { [weak self] in
+                    Task { @MainActor in
+                        guard let self, self.state == .idle, self.lid.lidClosed(), !self.lid.hasExternalDisplay() else { return }
+                        self.lidClosedNow = true
+                        if !self.lid.sleepNow() {
+                            EventLog.log(event: "sleep_retry_failed", fields: ["reason": reason])
+                        }
+                    }
+                }
+                sleepRetryWork = retry
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: retry)
+            }
         } else {
             state = .idle
         }
@@ -399,14 +429,23 @@ final class Engine {
         state = .idle
         EventLog.log(event: "idle", fields: ["reason": reason])
         lidClosedNow = lid.lidClosed()
-        if !dryRun, !lidClosedNow, !lid.hasExternalDisplay() { _ = lid.applyHold() }
+        if !dryRun {
+            if lidClosedNow {
+                // Idle with the lid shut must not linger awake in a bag.
+                lid.releaseHold()
+                refreshArmed()
+                lid.sleepNow()
+                return
+            }
+            if !lid.hasExternalDisplay() { _ = lid.applyHold() }
+        }
         refreshArmed()
     }
 
     // MARK: - UI actions
 
     func armNow() {
-        if !dryRun { _ = lid.applyHold() }
+        if !dryRun, !lid.hasExternalDisplay() { _ = lid.applyHold() }
         refreshArmed()
     }
     func disarmNow() {
@@ -418,7 +457,7 @@ final class Engine {
         let slots = settings.pageTimeoutSlots
         let detector = self.detector
         DispatchQueue.global(qos: .userInitiated).async {
-            let out = detector.checkOnce(address: address, timeoutSlots: slots)
+            let out = detector.checkOnce(address: address, timeoutSlots: slots, allowAlreadyConnected: false)
             Task { @MainActor in completion(out) }
         }
     }
@@ -426,12 +465,19 @@ final class Engine {
         let slots = settings.pageTimeoutSlots
         let detector = self.detector
         DispatchQueue.global(qos: .userInitiated).async {
+            let lockOut = Shell.output("/usr/sbin/sysadminctl", ["-screenLock", "status"]).lowercased()
+            let lockImmediate = lockOut.contains("immediate")
             var found = 0
             for _ in 1...5 {
-                if detector.checkOnce(address: address, timeoutSlots: slots).result == .found { found += 1 }
+                // Real pages only: the already-connected shortcut must not count.
+                if detector.checkOnce(address: address, timeoutSlots: slots, allowAlreadyConnected: false).result == .found { found += 1 }
                 Thread.sleep(forTimeInterval: 1)
             }
             Task { @MainActor in
+                self.screenLockImmediate = lockImmediate
+                if !lockImmediate {
+                    EventLog.log(event: "screenlock_not_immediate", fields: ["detail": "Require password: immediately is not set (enrollment)"])
+                }
                 if found >= 4 { self.settings.phoneAddress = address }
                 completion(found, found >= 4 ? "accepted (\(found)/5)" : "rejected (\(found)/5 — need ≥4; check pairing/range)")
             }
@@ -461,4 +507,11 @@ final class Engine {
               let desc = IOPSGetPowerSourceDescription(sources, first)?.takeRetainedValue() as? [String: Any] else { return false }
         return (desc[kIOPSPowerSourceStateKey as String] as? String) == (kIOPSACPowerValue as String)
     }
+}
+
+/// @convention(c) power-source callback (captures nothing).
+private func sentinelPowerChanged(_ context: UnsafeMutableRawPointer?) {
+    guard let context else { return }
+    let engine = Unmanaged<Engine>.fromOpaque(context).takeUnretainedValue()
+    Task { @MainActor in engine.powerSourceChanged() }
 }

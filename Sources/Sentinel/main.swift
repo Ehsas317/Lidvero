@@ -96,7 +96,7 @@ enum CLI {
         let detector = BluetoothPageDetector()
         var found = 0
         for i in 1...5 {
-            let out = detector.checkOnce(address: args[1], timeoutSlots: settings.pageTimeoutSlots)
+            let out = detector.checkOnce(address: args[1], timeoutSlots: settings.pageTimeoutSlots, allowAlreadyConnected: false)
             print("trial \(i): \(out.result.rawValue) \(out.detail) (\(String(format: "%.2f", out.elapsed))s)")
             if out.result == .found { found += 1 }
             if i < 5 { Thread.sleep(forTimeInterval: 1) }
@@ -115,7 +115,7 @@ enum CLI {
         let lid = LidController()
         print("phone:    \(s.phoneAddress.isEmpty ? "(not enrolled)" : s.phoneAddress)")
         print("lid:      \(lid.lidClosed() ? "closed" : "open")")
-        print("armed:    \(lid.isArmed ? "YES" : "NO (hold inactive — run the app with lid open, or selector 12 failed)")")
+        print("armed:    \(!lid.clamshellCausesSleep() ? "YES" : "NO (hold inactive — run the app with lid open, or selector 12 failed)")")
         print("external: \(lid.hasExternalDisplay() ? "connected (checks skipped)" : "none")")
         print("mode:     \(s.alarmMode.rawValue)")
         exit(0)
@@ -157,10 +157,20 @@ enum CLI {
         expect("FOUND records RSSI", e1.lastRSSI != "—")
 
         // 2. NOT_FOUND -> WARNING -> (chime-only) suppressed -> idle.
+        // Poll with state history so WARNING must be *observed* before idle,
+        // not merely inferred from the final state.
         let e2 = makeEngine([outcome(.notFound)])
         e2.handleLidClosed()
-        let sawWarning = await poll(e2) { $0 == .warning || $0 == .idle }
-        expect("NOT_FOUND enters WARNING", sawWarning && e2.lastResult == "NOT_FOUND", "state=\(e2.state.rawValue)")
+        var history: [EngineState] = []
+        do {
+            let end = Date().addingTimeInterval(5)
+            while Date() < end {
+                if history.last != e2.state { history.append(e2.state) }
+                if e2.state == .idle && history.contains(.warning) { break }
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+        }
+        expect("NOT_FOUND enters WARNING", history.contains(.warning) && e2.lastResult == "NOT_FOUND", "history=\(history.map { $0.rawValue })")
         _ = await poll(e2) { $0 == .idle }
 
         // 3. UNKNOWN -> chime only, never reported absent.
@@ -177,11 +187,13 @@ enum CLI {
 
         // 5. Lid reopened during CHECKING cancels; late result ignored.
         final class SlowFake: PhoneDetector {
-            func checkOnce(address: String, timeoutSlots: UInt16) -> CheckOutcome {
+            func checkOnce(address: String, timeoutSlots: UInt16, allowAlreadyConnected: Bool) -> CheckOutcome {
                 Thread.sleep(forTimeInterval: 0.8)
                 return .init(result: .found, rssi: -40, attempts: 1, elapsed: 0.8, detail: "slow fake")
             }
-            func checkWithRetries(address: String, retries: Int, timeoutSlots: UInt16) -> CheckOutcome { checkOnce(address: address, timeoutSlots: timeoutSlots) }
+            func checkWithRetries(address: String, retries: Int, timeoutSlots: UInt16, allowAlreadyConnected: Bool) -> CheckOutcome {
+                checkOnce(address: address, timeoutSlots: timeoutSlots, allowAlreadyConnected: allowAlreadyConnected)
+            }
         }
         let e5 = makeEngine([])
         e5.detector = SlowFake()
@@ -189,17 +201,39 @@ enum CLI {
         try? await Task.sleep(nanoseconds: 200_000_000)
         e5.handleLidOpened()
         try? await Task.sleep(nanoseconds: 1_200_000_000)
-        expect("Lid reopen cancels check, late result ignored", e5.state == .idle && e5.lastResult == "—" || e5.state == .idle)
+        expect("Lid reopen cancels check, late result ignored", e5.state == .idle && e5.lastResult == "—", "state=\(e5.state.rawValue) result=\(e5.lastResult)")
 
         // 6. Notification unavailable: siren path unaffected (warning still entered, failure queued).
+        let queuedBefore = Notifier.queuedCount
         let e6 = makeEngine([outcome(.notFound)])
         var s6 = e6.settings
         s6.notifyMethodRaw = NotifyMethod.smtp.rawValue; s6.smtpUser = ""; s6.smtpTo = ""
         e6.settings = s6
         e6.handleLidClosed()
         _ = await poll(e6) { $0 == .warning || $0 == .idle }
+        var queuedAfter = Notifier.queuedCount
+        do {
+            let end = Date().addingTimeInterval(3)
+            while Date() < end && queuedAfter <= queuedBefore {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                queuedAfter = Notifier.queuedCount
+            }
+        }
         expect("Notify failure does not block warning", e6.lastResult == "NOT_FOUND", "status=\(e6.notifyStatus)")
+        expect("Notify failure is queued for retry", queuedAfter > queuedBefore, "queued \(queuedBefore)->\(queuedAfter)")
 
+        // 7. Unlock during CHECKING cancels; the late result is ignored.
+        let e7 = makeEngine([])
+        e7.detector = SlowFake()
+        e7.handleLidClosed()
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        e7.handleUnlock()
+        let idleAfterUnlock = e7.state == .idle
+        try? await Task.sleep(nanoseconds: 1_200_000_000)
+        expect("Unlock during check cancels, late result ignored", idleAfterUnlock && e7.state == .idle && e7.lastResult == "—", "state=\(e7.state.rawValue) result=\(e7.lastResult)")
+
+        print("SKIP  Battery-floor siren stop — manual/hardware test (§10)")
+        print("SKIP  Watchdog timeout during a hung page — manual test (would stall the suite)")
         print("SKIP  External display connected — hardware test (no external display attached now)")
         print("SKIP  Muted / headphones siren — hardware test on built-in speakers")
         print("SKIP  App killed mid-check / restart recovery — manual test (§10)")

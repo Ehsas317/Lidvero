@@ -143,10 +143,8 @@ final class LidController {
             notifyObject = 0
         }
         if let port = notifyPort {
-            if let source = IONotificationPortGetRunLoopSource(port).takeUnretainedValue() {
-                _ = source
-                CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
-            }
+            let source = IONotificationPortGetRunLoopSource(port).takeUnretainedValue()
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
             IONotificationPortDestroy(port)
             notifyPort = nil
         }

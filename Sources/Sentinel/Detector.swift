@@ -118,7 +118,10 @@ final class FakeDetector: PhoneDetector {
     private let lock = NSLock()
     private var script: [CheckOutcome]
     private var _calls = 0
-    var scripted: [CheckOutcome] { lock.withLock { script } }
+    var scripted: [CheckOutcome] {
+        get { lock.withLock { script } }
+        set { lock.withLock { script = newValue } }
+    }
     var calls: Int { lock.withLock { _calls } }
     init(_ scripted: [CheckOutcome]) { script = scripted }
 
