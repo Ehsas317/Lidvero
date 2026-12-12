@@ -612,12 +612,10 @@ final class Engine {
     /// failure.
     private func sendNotification(episodeID: String, kind: String, enableSiren: Bool, generation gen: Int) {
         let recentSuffix = kind == "not_found" ? " Recent checks: \(recentSummary)." : ""
-        // NOTE: Payload.episodeID (Notify-wave frozen contract) is not set
-        // here yet — title/body construction keeps working either way;
-        // pass `episodeID: episodeID` once Notify.swift gains the field.
         let payload = Notifier.Payload(
             title: "BAT: Mac may be unattended",
-            body: "[\(kind.uppercased())] BAT check \(episodeID) found no phone beside the Mac (\(kind == "unknown" ? "Bluetooth/controller problem — UNKNOWN, not absent" : "phone did not answer")). Siren \(enableSiren ? "will sound" : "suppressed (chime-only / policy)"). If this is you, unlock the Mac to cancel. Time: \(Self.stamp()).\(recentSuffix)"
+            body: "[\(kind.uppercased())] BAT check \(episodeID) found no phone beside the Mac (\(kind == "unknown" ? "Bluetooth/controller problem — UNKNOWN, not absent" : "phone did not answer")). Siren \(enableSiren ? "will sound" : "suppressed (chime-only / policy)"). If this is you, unlock the Mac to cancel. Time: \(Self.stamp()).\(recentSuffix)",
+            episodeID: episodeID, kind: kind
         )
         EventLog.log(checkID: episodeID, event: "notify_attempt", fields: ["kind": kind])
         Notifier.send(settings: settings, payload: payload) { [weak self] ok, msg in
