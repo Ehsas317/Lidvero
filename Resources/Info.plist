@@ -14,6 +14,8 @@
 	<string>1.0</string>
 	<key>CFBundleExecutable</key>
 	<string>BAT</string>
+	<key>CFBundleIconFile</key>
+	<string>BAT</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>LSMinimumSystemVersion</key>
@@ -21,7 +23,7 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>BAT pages your paired phone by Bluetooth address to check it is still beside this Mac when the lid closes. No scanning, no continuous connection.</string>
+	<string>BAT checks the phone you add in Settings, using Bluetooth nearby, when you close this Mac's lid. It does not scan continuously or connect permanently.</string>
 	<!-- No ATS exception: SMTP uses Network.framework TLS directly, ntfy defaults to HTTPS.
 	     For a self-hosted HTTP ntfy server on localhost, add a scoped NSExceptionDomains entry. -->
 </dict>

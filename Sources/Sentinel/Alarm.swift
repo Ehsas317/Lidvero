@@ -6,20 +6,29 @@ import CoreAudio
 /// re-applies every 0.5 s, restores the previous output/volume/mute afterwards.
 final class AlarmPlayer {
     private var player: AVAudioPlayer?
+    private var chimePlayer: AVAudioPlayer?
     private var reapplyTimer: Timer?
     private(set) var isSirenOn = false
 
-    // Saved audio state, restored on stop.
+    // Saved audio state, restored on stop. `audioForced` stays true even when
+    // the siren degraded (isSirenOn == false) so stopSiren still restores.
     private var savedDevice: AudioDeviceID?
     private var savedVolume: Float?
     private var savedMuted: Bool?
+    private var audioForced = false
+    private var cachedDevice: AudioDeviceID?
+    private var reapplyTick = 0
+    private var audioFailureLogged = false
 
     // MARK: - Sounds
 
     /// Two-tone siren generated once (880/660 Hz, 2 s loop). No bundled asset needed.
     private func sirenURL() -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("sentinel-siren.wav")
-        if FileManager.default.fileExists(atPath: url.path) { return url }
+        // 44-byte header + 22050*2s*2bytes = 88244; regenerate on size mismatch.
+        let expectedSize = 44 + 44100 * 2
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           (attrs[.size] as? NSNumber)?.intValue == expectedSize { return url }
         let rate = 22050, seconds = 2, frames = rate * seconds
         var data = Data()
         func u32(_ v: UInt32) { data.append(contentsOf: withUnsafeBytes(of: v.littleEndian) { Array($0) }) }
@@ -32,41 +41,85 @@ final class AlarmPlayer {
             let sample = Int16(sin(2 * .pi * freq * t) * 0.9 * Double(Int16.max))
             u16(UInt16(bitPattern: sample))
         }
-        try? data.write(to: url)
+        let tmp = url.appendingPathExtension("tmp")
+        if (try? data.write(to: tmp, options: .atomic)) != nil {
+            let fm = FileManager.default
+            if fm.fileExists(atPath: url.path) {
+                _ = try? fm.replaceItemAt(url, withItemAt: tmp, backupItemName: nil, options: [])
+            } else {
+                _ = try? fm.moveItem(at: tmp, to: url)
+            }
+        }
         return url
     }
 
     func playChime() {
         let url = URL(fileURLWithPath: "/System/Library/Sounds/Sosumi.aiff")
-        if let p = try? AVAudioPlayer(contentsOf: url) { p.volume = 0.4; p.play() }
+        do {
+            let p = try AVAudioPlayer(contentsOf: url)
+            chimePlayer = p // retained so dealloc does not truncate playback
+            p.volume = 0.4
+            if !p.play() { EventLog.log(event: "chime_failed", fields: ["reason": "play_returned_false"]) }
+        } catch {
+            EventLog.log(event: "chime_failed", fields: ["error": "\(error)"])
+        }
     }
 
-    func startSiren() {
-        stopSiren(restore: false) // reset any previous state without restoring twice
-        saveAudioState()
-        forceBuiltInSpeakersMaxVolume()
+    @discardableResult
+    func startSiren() -> Bool {
+        if isSirenOn { return true } // do not overwrite saved state on double-start
+        // Clean up a previous degraded attempt without restoring: saved state
+        // from before the first force is still valid while audioForced.
+        reapplyTimer?.invalidate(); reapplyTimer = nil
+        player?.stop(); player = nil
+        if !audioForced { saveAudioState() }
+        let forceOK = forceAndVerify()
+        audioForced = true // restore on stop even if verification/play degraded
+        cachedDevice = builtInSpeakerID() ?? cachedDevice
+        let played: Bool
         do {
-            player = try AVAudioPlayer(contentsOf: sirenURL())
-            player?.numberOfLoops = -1
-            player?.volume = 1.0
-            player?.prepareToPlay()
-            player?.play()
-            isSirenOn = true
+            let p = try AVAudioPlayer(contentsOf: sirenURL())
+            player = p
+            p.numberOfLoops = -1
+            p.volume = 1.0
+            p.prepareToPlay()
+            played = p.play()
         } catch {
             EventLog.log(event: "siren_failed", fields: ["error": "\(error)"])
+            EventLog.log(event: "siren_degraded", fields: ["forceOK": forceOK, "error": "\(error)"])
+            return false
         }
-        reapplyTimer?.invalidate()
+        if !forceOK || !played {
+            EventLog.log(event: "siren_degraded", fields: ["forceOK": forceOK, "played": played])
+            return false // no reapply timer on failure; best-effort play already attempted
+        }
+        isSirenOn = true
+        reapplyTick = 0
         reapplyTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            self?.forceBuiltInSpeakersMaxVolume()
-            self?.player?.volume = 1.0
-            if self?.player?.isPlaying == false { self?.player?.play() }
+            guard let self else { return }
+            reapplyTick += 1
+            if reapplyTick % 5 == 0, let resolved = builtInSpeakerID() {
+                cachedDevice = resolved
+                var dev = resolved
+                checkStatus(setProperty(Data(bytes: &dev, count: MemoryLayout<AudioDeviceID>.size),
+                                        selector: kAudioHardwarePropertyDefaultOutputDevice),
+                            selector: kAudioHardwarePropertyDefaultOutputDevice)
+            }
+            if let dev = cachedDevice { reapplyVolumeMute(to: dev) }
+            player?.volume = 1.0
+            if player?.isPlaying == false { _ = player?.play() }
         }
+        return true
     }
 
     func stopSiren(restore: Bool = true) {
         reapplyTimer?.invalidate(); reapplyTimer = nil
         player?.stop(); player = nil
-        if isSirenOn && restore { restoreAudioState() }
+        if (isSirenOn || audioForced) && restore {
+            restoreAudioState()
+            audioForced = false
+            cachedDevice = nil
+        }
         isSirenOn = false
     }
 
@@ -89,11 +142,19 @@ final class AlarmPlayer {
     private func setProperty(_ data: Data, selector: AudioObjectPropertySelector,
                              scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal,
                              element: AudioObjectPropertyElement = kAudioObjectPropertyElementMain,
-                             device: AudioDeviceID = AudioDeviceID(kAudioObjectSystemObject)) {
+                             device: AudioDeviceID = AudioDeviceID(kAudioObjectSystemObject)) -> OSStatus {
         var addr = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: element)
-        _ = data.withUnsafeBytes { ptr in
+        return data.withUnsafeBytes { ptr in
             AudioObjectSetPropertyData(device, &addr, 0, nil, UInt32(data.count), ptr.baseAddress!)
         }
+    }
+
+    // Log only the first set failure per start/stop operation (reset in
+    // forceAndVerify / restoreAudioState), so 0.5 s ticks cannot spam.
+    private func checkStatus(_ status: OSStatus, selector: AudioObjectPropertySelector) {
+        guard status != noErr, !audioFailureLogged else { return }
+        audioFailureLogged = true
+        EventLog.log(event: "audio_set_failed", fields: ["selector": String(selector), "status": status])
     }
 
     private func deviceID(_ data: Data?) -> AudioDeviceID? {
@@ -121,8 +182,16 @@ final class AlarmPlayer {
     }
 
     private func builtInSpeakerID() -> AudioDeviceID? {
-        // Prefer an obvious built-in speaker; fall back to the current default.
-        for id in allOutputDevices() where deviceName(id).localizedCaseInsensitiveContains("speaker") { return id }
+        let devices = allOutputDevices()
+        // Prefer built-in transport among output-capable devices (the built-in
+        // mic is also BuiltIn transport); else a "speaker" name; else default.
+        for id in devices {
+            guard property(kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeOutput, device: id).map({ $0.count > 0 }) == true,
+                  let data = property(kAudioDevicePropertyTransportType, device: id) else { continue }
+            let transport = data.withUnsafeBytes { $0.load(as: UInt32.self) }
+            if transport == kAudioDeviceTransportTypeBuiltIn { return id }
+        }
+        for id in devices where deviceName(id).localizedCaseInsensitiveContains("speaker") { return id }
         return deviceID(property(kAudioHardwarePropertyDefaultOutputDevice))
     }
 
@@ -135,28 +204,49 @@ final class AlarmPlayer {
     }
 
     private func restoreAudioState() {
+        audioFailureLogged = false // new stop operation: log its first failure only
         if var dev = savedDevice {
-            setProperty(Data(bytes: &dev, count: MemoryLayout<AudioDeviceID>.size), selector: kAudioHardwarePropertyDefaultOutputDevice)
+            checkStatus(setProperty(Data(bytes: &dev, count: MemoryLayout<AudioDeviceID>.size), selector: kAudioHardwarePropertyDefaultOutputDevice),
+                        selector: kAudioHardwarePropertyDefaultOutputDevice)
             if var v = savedVolume {
-                setProperty(Data(bytes: &v, count: MemoryLayout<Float>.size),
-                            selector: kAudioDevicePropertyVolumeScalar, scope: kAudioObjectPropertyScopeOutput, device: dev)
+                checkStatus(setProperty(Data(bytes: &v, count: MemoryLayout<Float>.size),
+                                        selector: kAudioDevicePropertyVolumeScalar, scope: kAudioObjectPropertyScopeOutput, device: dev),
+                            selector: kAudioDevicePropertyVolumeScalar)
             }
             if let m = savedMuted {
                 var v: UInt32 = m ? 1 : 0
-                setProperty(Data(bytes: &v, count: MemoryLayout<UInt32>.size),
-                            selector: kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeOutput, device: dev)
+                checkStatus(setProperty(Data(bytes: &v, count: MemoryLayout<UInt32>.size),
+                                        selector: kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeOutput, device: dev),
+                            selector: kAudioDevicePropertyMute)
             }
         }
     }
 
-    private func forceBuiltInSpeakersMaxVolume() {
-        guard var dev = builtInSpeakerID() else { return }
-        setProperty(Data(bytes: &dev, count: MemoryLayout<AudioDeviceID>.size), selector: kAudioHardwarePropertyDefaultOutputDevice)
+    private func forceBuiltInSpeakersMaxVolume() -> AudioDeviceID? {
+        guard var dev = builtInSpeakerID() else { return nil }
+        checkStatus(setProperty(Data(bytes: &dev, count: MemoryLayout<AudioDeviceID>.size), selector: kAudioHardwarePropertyDefaultOutputDevice),
+                    selector: kAudioHardwarePropertyDefaultOutputDevice)
+        reapplyVolumeMute(to: dev)
+        return dev
+    }
+
+    private func reapplyVolumeMute(to dev: AudioDeviceID) {
         var vol: Float = 1.0
-        setProperty(Data(bytes: &vol, count: MemoryLayout<Float>.size),
-                    selector: kAudioDevicePropertyVolumeScalar, scope: kAudioObjectPropertyScopeOutput, device: dev)
+        checkStatus(setProperty(Data(bytes: &vol, count: MemoryLayout<Float>.size),
+                                selector: kAudioDevicePropertyVolumeScalar, scope: kAudioObjectPropertyScopeOutput, device: dev),
+                    selector: kAudioDevicePropertyVolumeScalar)
         var unmute: UInt32 = 0
-        setProperty(Data(bytes: &unmute, count: MemoryLayout<UInt32>.size),
-                    selector: kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeOutput, device: dev)
+        checkStatus(setProperty(Data(bytes: &unmute, count: MemoryLayout<UInt32>.size),
+                                selector: kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeOutput, device: dev),
+                    selector: kAudioDevicePropertyMute)
+    }
+
+    private func forceAndVerify() -> Bool {
+        audioFailureLogged = false // new start operation: log its first failure only
+        guard let dev = forceBuiltInSpeakersMaxVolume() else { return false }
+        let currentDefault = deviceID(property(kAudioHardwarePropertyDefaultOutputDevice))
+        let volume = floatValue(property(kAudioDevicePropertyVolumeScalar, scope: kAudioObjectPropertyScopeOutput, device: dev))
+        let muted = boolValue(property(kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeOutput, device: dev))
+        return currentDefault == dev && (volume ?? 0) >= 0.99 && muted == false
     }
 }

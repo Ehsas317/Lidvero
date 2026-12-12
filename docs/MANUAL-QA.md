@@ -585,6 +585,169 @@ only (test week)**, Max siren duration back to **180 s**, Save. Confirm with
   relaunched instance idles awake lid-closed with no check, or never
   relaunches.
 
+### External review gates adopted 2026-12-12 — Claude P0 tests (P0-1–P0-5)
+
+Appended 2026-12-12 from Claude P0-1–P0-4 + Gate B release check
+(`docs/claude-review.txt` Q5); these **extend** C5–C9, they do not replace
+them. Phase 1 exit thresholds (Gate A 60-trial / Gate B 10×5 min / soak
+counts) live in `docs/ROADMAP.md` §Phase 1 "External review gates adopted
+2026-12-12". Where a step needs the siren, temporarily re-enter the C6
+siren block and restore §0.4 baseline afterwards unless the step says
+otherwise. Add one results-log row per P0 step (§6.1).
+
+#### P0-1 — 1-minute idle-sleep, full-siren run (Claude P0-1 idle assertion)
+
+- Setup: siren block with **Max siren duration → 180 s for this step only**
+  (the point is a full-length siren; warn the household, private room).
+  Phone absent-equivalent. On battery, **Battery idle sleep → 1 minute**
+  in System Settings (record it; restore afterwards) — selector 12 blocks
+  lid sleep only, so without a `PreventUserIdleSystemSleep` assertion the
+  Mac would idle-sleep mid-episode. No external display.
+- Action: close the lid and do nothing. Listen through check (~20 s) +
+  warning (10 s) + siren. Do not unlock until the siren stops at its
+  limit (or ≥60 s of siren have clearly sounded), then open + unlock.
+- Expected evidence: `$LOG` shows `check_started` → `check_result`
+  NOT_FOUND → `warning_started` → `siren_started`, then
+  `siren_limit_reached` (180 s) or `alarm_cancelled_unlock` after >60 s of
+  siren — timestamps prove the siren ran **past the 1-minute idle mark**
+  with no silence gap and no intervening sleep/wake events. Cross-check:
+  `pmset -g log` has **no sleep entry** in the episode window. Audio
+  device/volume restored after (spot-check as in C6).
+- Pass = siren uninterrupted past 1 minute to limit/cancel, no sleep
+  entry, audio restored. Fail = siren dies/silences at ~1 minute, Mac
+  asleep before unlock (timestamps stop, wake sequence on reopen), or
+  audio not restored. Restore idle-sleep setting + §0.4 baseline after.
+
+#### P0-2 — Plug/unplug at 2 s / 15 s / during-siren, ×10 each (Claude P0-2)
+
+- Setup: siren block with Max siren duration temporarily **30 s** (C6 —
+  repeatability over 30 reps; P0-1 already proves >1 min). Phone
+  absent-equivalent. Charger cable placed to plug/unplug blind by feel;
+  note each transition time in the results log to correlate with `$LOG`
+  timestamps. Start each rep fresh (previous rep ended by unlock, app
+  re-armed with lid open).
+- Action: per timing point, 10 reps, alternating plug-in and unplug:
+  (a) **2 s** after lid close (early CHECKING); (b) **15 s** after lid
+  close (late CHECKING, before the ~20 s NOT_FOUND verdict); (c) **during
+  the siren** (WARNING already passed, ALARMING sounding). Transition
+  without opening the lid; let each rep run to its terminal log
+  (`recovering_sleep` or unlock-cancel), then reopen/unlock to reset.
+- Expected evidence: every rep ends with a terminal sequence in `$LOG`
+  (`check_started` → … → `warning_started` → `siren_started` →
+  `alarm_cancelled_unlock`/`siren_limit_reached` → `recovering_sleep`/
+  `idle`); chime/siren cadence is continuous across the transition (no
+  > 2 s silence gap attributable to it); `pmset -g log` shows **no sleep
+  > entry** at any transition; after reopening, `"$BAT_BIN" status` shows
+  > the Protection hold applied / `armed: YES` (hold re-applied + read back
+  > after the power change).
+- Pass = 10/10 reps complete at **each** timing point, no gap/sleep at
+  any transition. Fail = any rep gaps, sleeps, loses the hold, or ends
+  without a terminal log. A forced brief sleep at plug-in that userspace
+  cannot block is recorded as a **documented limit + Gate B fail**, not
+  waved through. Restore §0.4 baseline after the siren block.
+
+#### P0-3 — 5-minute password-delay lock-failure test (Claude P0-3)
+
+- Setup: **Chime only** (§0.4 baseline; testing the fallback safely, no
+  siren to strand). Phone absent-equivalent. Set **Require password →
+  After 5 minutes**, verify: `/usr/sbin/sysadminctl -screenLock status`
+  no longer reads `immediate`. (`pmset displaysleepnow` now sleeps the
+  display _without locking_ — the broken precondition under test.)
+- Action: close the lid; wait for the check verdict (~20 s). Then open
+  the lid **without unlocking** (Touch ID/password withheld) and observe
+  for ~15 s — with an unconfirmed lock this is exactly where a stranded
+  WARNING would keep chiming on an open, unlocked desktop. Then unlock
+  to end the test.
+- Expected evidence: `screenlock_not_immediate` in `$LOG` at arm/check,
+  and the episode must take **one** of Claude's two accepted paths, each
+  with a terminal log line naming the unconfirmed lock / fallback taken
+  (record the exact event + `reason` seen): **(a)** WARNING is never
+  entered without a confirmed lock — the episode aborts via
+  `recovering_sleep` to sleep; or **(b)** WARNING is entered, but
+  lid-open **without** unlock cancels it (fallback only — normal
+  unlock-only cancel per C5 is unchanged when the lock _is_ confirmed).
+  No normal-path `warning_started` → chime-to-expiry sequence on the
+  unlocked desktop under either path.
+- Pass = path (a) or (b) with terminal log, and `immediate` restored +
+  re-verified after. Fail = WARNING proceeds as normal, lid-open ignored,
+  chime runs to expiry on the open unlocked desktop (no authenticate
+  event can ever arrive). Restore **Immediately** afterwards.
+
+#### P0-4 — `kill -9` in CHECKING / WARNING / ALARMING, clamshell readback before/after (Claude P0-4)
+
+Extends C8 (CHECKING only) and C9 (closed relaunch) to all three episode
+states. Siren block (30 s temp, as C6) for the ALARMING rep; chime-only
+suffices for CHECKING/WARNING reps.
+
+- Setup: app running from `/Applications/BAT.app` (LaunchAgent path, as
+  C8). Phone absent-equivalent (full ~20 s check window). Before **each**
+  rep, record the readback + PID:
+
+  ```sh
+  "$BAT_BIN" status   # "Protection hold: applied" = AppleClamshellCausesSleep is false
+  launchctl print "gui/$(id -u)/com.bat.app" | grep -E 'state|pid'
+  ```
+
+- Action: one rep per state. Close the lid, then land `pkill -9` (C8
+  command) at: **CHECKING** ~5 s in; **WARNING** once `warning_started`
+  chime is audible; **ALARMING** once the siren is audible. Leave the lid
+  closed; wait for relaunch + terminal sequence (≤~90 s), then reopen.
+  Repeat the readback block after relaunch and after the episode ends.
+- Expected evidence (per rep): before kill, `status` readback shows
+  Protection hold **applied**; after kill, LaunchAgent relaunches with a
+  **new PID** (≤~30 s) and `started` reconciles the persisted episode —
+  **CHECKING** rep: `check_result` UNKNOWN (never NOT_FOUND from the
+  killed check alone) → chime → `recovering_sleep`; **WARNING** rep:
+  episode resumes against its original deadline (does not restart a full
+  siren, does not strand awake lid-closed) → terminal log;
+  **ALARMING** rep: siren resumes against its **original** deadline →
+  `siren_limit_reached`/`alarm_cancelled_unlock` → `recovering_sleep`.
+  After the terminal log, readback shows the hold **clear** with lid open
+  re-armed (`armed: YES`), and audio is restored to the **pre-siren**
+  device/volume (relaunch must not save the max-volume/internal-speaker
+  state as the "original" — spot-check as in C6/C7).
+- Pass = 3/3 reps: new PID, state-correct reconciled sequence with
+  terminal log, hold readback correct before/after, audio restored,
+  Mac asleep lid-closed after terminal (see P0-5). Fail = no relaunch,
+  episode restarted/duplicated, stranded awake, hold stuck
+  applied/clear wrongly after terminal, or audio left at max/wrong
+  device. Recovery if stranded: open lid, relaunch manually, reboot if
+  the hold looks stranded. Restore §0.4 baseline after.
+
+#### P0-5 — Post-release sleep ≤10 s check (Gate B release)
+
+- Setup: any episode that terminates with the lid still closed — a FOUND
+  close (C2), a suppressed WARNING (C5), or a P0-4 terminal sequence.
+  No power/display change during the check. You cannot watch a closed
+  lid sleep live, so the evidence is timestamps (below), not eyeballs.
+- Action: let the episode reach its terminal log with the lid closed;
+  keep the lid closed ≥15 s past it. Only then reopen and collect:
+
+  ```sh
+  tail -20 "$LOG"                       # recovering_sleep timestamp
+  pmset -g log | tail -30               # system sleep entry timestamp
+  "$BAT_BIN" status                     # Protection hold should be clear
+  ```
+
+- Expected evidence: `recovering_sleep` (with its `reason`) in `$LOG`,
+  followed by a `pmset -g log` sleep entry **≤10 s later**; no terminal
+  `sleep_failed` without a subsequent successful sleep entry; `status`
+  Protection hold **clear** (release actually happened — clearing
+  selector 12 with the lid closed must be verified to sleep the Mac, not
+  assumed).
+- Pass = sleep entry ≤10 s after `recovering_sleep`, hold clear. Fail =
+  > 10 s awake lid-closed after release, sleep entry absent, or hold
+  > still applied after the terminal log.
+
+Release criterion (ChatGPT, `docs/chatgpt-review.txt` final section —
+adopted with these gates): **100 consecutive real-world lid-close cycles**
+without an unexplained sleep failure, false alarm, stuck sleep hold or
+unrecoverable process state, **followed by deliberate fault injection**
+(Bluetooth disabled, phone powered off, network unavailable, process
+killed, battery critically low). P0-2/P0-4 above are the process-killed
+and power-change fault injections; the 100-cycle count and the remaining
+faults gate production release (ROADMAP Phase 3), not these steps alone.
+
 ---
 
 ## 4. Notification delivery (ntfy + SMTP test sends)
@@ -751,34 +914,39 @@ you go. One row per step; raw Gate A/B trial lines live in the
 
 ### 6.1 Per-step results
 
-| ID                     | Date/time | Setup confirmed (values)          | Evidence seen (log line / sound / timing) | Result X/20, counts, gaps | Pass / Fail  | Notes / follow-up |
-| ---------------------- | --------- | --------------------------------- | ----------------------------------------- | ------------------------- | ------------ | ----------------- |
-| 0.2                    |           | screenLock `immediate`? address?  |                                           |                           |              |                   |
-| 0.3                    |           |                                   | selftest PASS lines; status output        |                           |              |                   |
-| A1 beside              |           | locked ≤0.5 m, not connected      |                                           |                           |              |                   |
-| A2 idle30              |           | untouched 30+ min                 |                                           |                           |              |                   |
-| A3 bag                 |           | bag/pocket (which), ≤1 m          |                                           |                           |              |                   |
-| A4 nextroom            |           | distance/walls:                   |                                           |                           | n/a (record) |                   |
-| A5 outrange            |           | ≥30 m, BT on                      |                                           |                           |              |                   |
-| A6 bt-off              |           | phone BT off, beside              |                                           |                           |              |                   |
-| A6b Mac-BT-off         |           | Mac BT off, unknownSirens off     |                                           |                           |              |                   |
-| B1 battery             |           | unplugged, battery %              |                                           | max gap s; beeps heard    |              |                   |
-| B2 plug                |           | plugged at ~20 s                  |                                           | max gap s                 |              |                   |
-| B3 unplug              |           | unplugged at ~20 s                |                                           | max gap s                 |              |                   |
-| C1 enroll              |           |                                   |                                           | accepted _/5              |              |                   |
-| C2 FOUND               |           | phone beside locked               |                                           |                           |              |                   |
-| C3 docked              |           | external connected, phone absent  |                                           | checks run: 0?            |              |                   |
-| C4 unplug              |           | lid closed docked, then unplug    |                                           |                           |              |                   |
-| C5 unlock-warning      |           | chime-only, phone absent          |                                           |                           |              |                   |
-| C6 unlock-siren        |           | siren mode, 30 s limit (temp)     |                                           |                           |              |                   |
-| C7a headphones         |           | wired phones ~30 %, siren block   |                                           |                           |              |                   |
-| C7b muted              |           | muted/0, siren block              |                                           |                           |              |                   |
-| C8 kill-mid-check      |           | chime-only, LaunchAgent pid was:  |                                           | new pid; total awake s    |              |                   |
-| C9 closed-relaunch     |           | killed lid-open, closed <10 s     |                                           | started lidClosed?        |              |                   |
-| N1 ntfy                |           | topic subscribed in phone browser |                                           | push arrived? status?     |              |                   |
-| N2 SMTP                |           | sender/recipient/app-pwd saved    |                                           | mail arrived? status?     |              |                   |
-| N3 offline queue (opt) |           | Mac Wi-Fi off at trigger          |                                           | queued→delivered?         |              |                   |
-| W0 week start          |           | chime-only, baseline file saved   |                                           | baseline counts attached  |              |                   |
+| ID                     | Date/time | Setup confirmed (values)           | Evidence seen (log line / sound / timing) | Result X/20, counts, gaps  | Pass / Fail  | Notes / follow-up |
+| ---------------------- | --------- | ---------------------------------- | ----------------------------------------- | -------------------------- | ------------ | ----------------- |
+| 0.2                    |           | screenLock `immediate`? address?   |                                           |                            |              |                   |
+| 0.3                    |           |                                    | selftest PASS lines; status output        |                            |              |                   |
+| A1 beside              |           | locked ≤0.5 m, not connected       |                                           |                            |              |                   |
+| A2 idle30              |           | untouched 30+ min                  |                                           |                            |              |                   |
+| A3 bag                 |           | bag/pocket (which), ≤1 m           |                                           |                            |              |                   |
+| A4 nextroom            |           | distance/walls:                    |                                           |                            | n/a (record) |                   |
+| A5 outrange            |           | ≥30 m, BT on                       |                                           |                            |              |                   |
+| A6 bt-off              |           | phone BT off, beside               |                                           |                            |              |                   |
+| A6b Mac-BT-off         |           | Mac BT off, unknownSirens off      |                                           |                            |              |                   |
+| B1 battery             |           | unplugged, battery %               |                                           | max gap s; beeps heard     |              |                   |
+| B2 plug                |           | plugged at ~20 s                   |                                           | max gap s                  |              |                   |
+| B3 unplug              |           | unplugged at ~20 s                 |                                           | max gap s                  |              |                   |
+| C1 enroll              |           |                                    |                                           | accepted _/5               |              |                   |
+| C2 FOUND               |           | phone beside locked                |                                           |                            |              |                   |
+| C3 docked              |           | external connected, phone absent   |                                           | checks run: 0?             |              |                   |
+| C4 unplug              |           | lid closed docked, then unplug     |                                           |                            |              |                   |
+| C5 unlock-warning      |           | chime-only, phone absent           |                                           |                            |              |                   |
+| C6 unlock-siren        |           | siren mode, 30 s limit (temp)      |                                           |                            |              |                   |
+| C7a headphones         |           | wired phones ~30 %, siren block    |                                           |                            |              |                   |
+| C7b muted              |           | muted/0, siren block               |                                           |                            |              |                   |
+| C8 kill-mid-check      |           | chime-only, LaunchAgent pid was:   |                                           | new pid; total awake s     |              |                   |
+| C9 closed-relaunch     |           | killed lid-open, closed <10 s      |                                           | started lidClosed?         |              |                   |
+| P0-1 idle-sleep siren  |           | 1-min idle sleep, 180 s siren      |                                           | siren past 1 min? sleeps?  |              |                   |
+| P0-2 power ×10         |           | 2 s / 15 s / siren, plug+unplug    |                                           | reps passed per timing     |              |                   |
+| P0-3 lock-failure      |           | password delay 5 min, chime-only   |                                           | path (a)/(b)? terminal?    |              |                   |
+| P0-4 kill ×3 states    |           | CHECKING/WARNING/ALARMING reps     |                                           | hold before/after; new pid |              |                   |
+| P0-5 release sleep     |           | terminal episode, lid still closed |                                           | sleep ≤10 s after release? |              |                   |
+| N1 ntfy                |           | topic subscribed in phone browser  |                                           | push arrived? status?      |              |                   |
+| N2 SMTP                |           | sender/recipient/app-pwd saved     |                                           | mail arrived? status?      |              |                   |
+| N3 offline queue (opt) |           | Mac Wi-Fi off at trigger           |                                           | queued→delivered?          |              |                   |
+| W0 week start          |           | chime-only, baseline file saved    |                                           | baseline counts attached   |              |                   |
 
 ### 6.2 Gate summary (spec §9 verdicts)
 

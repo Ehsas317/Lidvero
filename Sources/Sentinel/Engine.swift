@@ -15,18 +15,21 @@ enum EngineState: String {
 /// Plain class + onChange callback (no SwiftUI macros — CLT has no macro plugin).
 @MainActor
 final class Engine {
-    private(set) var state: EngineState = .idle
+    private(set) var state: EngineState = .idle { didSet { changed() } }
     private(set) var armed = false
-    private(set) var lidClosedNow = false
-    private(set) var lastResult: String = "—"
-    private(set) var lastRSSI: String = "—"
-    private(set) var lastCheckAt: String = "never"
-    private(set) var lastAlarmAt: String = "never"
-    private(set) var notifyStatus: String = "not sent"
+    private(set) var lidClosedNow = false { didSet { changed() } }
+    private(set) var lastResult: String = "—" { didSet { changed() } }
+    private(set) var lastRSSI: String = "—" { didSet { changed() } }
+    private(set) var lastCheckAt: String = "never" { didSet { changed() } }
+    private(set) var lastAlarmAt: String = "never" { didSet { changed() } }
+    private(set) var notifyStatus: String = "not sent" { didSet { changed() } }
+    private(set) var recentSummary: String = "No checks yet"
     private(set) var screenLockImmediate: Bool = true {
         didSet { if screenLockImmediate != oldValue { changed() } }
     }
     var onChange: (() -> Void)?
+
+    var snoozed: Bool { settings.snoozedUntil.map { $0 > Date() } ?? false }
 
     private func changed() { onChange?() }
 
@@ -42,8 +45,14 @@ final class Engine {
     private var watchdogWork: DispatchWorkItem?
     private var reapplyTimer: Timer?
     private var batteryTimer: Timer?
+    private var idleTimer: Timer?
     private var sleepRetryWork: DispatchWorkItem?
+    private var confirmWork: DispatchWorkItem?
     private var powerRunLoopSource: CFRunLoopSource?
+    private var wasOnAC: Bool?
+    private var lastInputAt = Date()
+    private var observerTokens: [NSObjectProtocol] = []
+    private var inputMonitors: [Any] = []
 
     init(detector: PhoneDetector = BluetoothPageDetector(), dryRun: Bool = false) {
         self.detector = detector
@@ -58,6 +67,8 @@ final class Engine {
         // (e.g. selector-12 fallback / crashed previous instance) so a launch
         // with the lid already closed cannot inherit "armed" blindly.
         _ = lid.setLidSleep(disabled: false)
+        wasOnAC = Self.isOnACPower()
+        recentSummary = computeRecentSummary()
         checkScreenLockImmediateSetting()
         if settings.alarmMode == .siren && settings.notifyMethod == .none {
             EventLog.log(event: "notify_not_configured", fields: ["detail": "siren enabled but no notification method; siren still allowed"])
@@ -69,13 +80,13 @@ final class Engine {
         lidClosedNow = lid.lidClosed()
 
         // Unlock cancels CHECKING/WARNING/ALARMING (spec §5). Lid reopening does not.
-        DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
+        observerTokens.append(DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.handleUnlock() }
-        }
+        })
         // Re-arm + flush queued notifications after wake / power changes.
-        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+        observerTokens.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.handleWake() }
-        }
+        })
         // Power-source changes can drop the selector-12 hold: re-apply promptly,
         // not just on the 60 s timer (kept as a safety net).
         if let source = IOPSNotificationCreateRunLoopSource(sentinelPowerChanged, Unmanaged.passUnretained(self).toOpaque()) {
@@ -85,6 +96,12 @@ final class Engine {
         reapplyTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.reapplyHoldIfNeeded() }
         }
+        idleTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.checkIdleGuard() }
+        }
+        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown, .scrollWheel, .mouseMoved], handler: { [weak self] _ in
+            Task { @MainActor in self?.lastInputAt = Date() }
+        }) { inputMonitors.append(monitor) }
         refreshArmed()
         EventLog.log(event: "started", fields: ["armed": armed, "lidClosed": lidClosedNow])
         if lidClosedNow {
@@ -98,15 +115,15 @@ final class Engine {
                 // run one bounded check, then finishToSleep releases + sleeps.
                 runCheck(trigger: "lid_close")
             }
-        } else if !lid.hasExternalDisplay() {
+        } else if !lid.hasExternalDisplay(), !snoozed {
             _ = lid.applyHold(); refreshArmed()
         }
         Notifier.flush(settings: settings) { [weak self] ok, msg in
             Task { @MainActor in self?.notifyStatus = ok ? "queued: \(msg)" : "queued send failed: \(msg)" }
         }
-        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] (_: Notification) in
+        observerTokens.append(NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] (_: Notification) in
             MainActor.assumeIsolated { self?.lid.releaseHold() }
-        }
+        })
     }
 
     private func checkScreenLockImmediateSetting() {
@@ -118,7 +135,17 @@ final class Engine {
         }
     }
 
-    func powerSourceChanged() { reapplyHoldIfNeeded() }
+    func powerSourceChanged() {
+        let nowAC = Self.isOnACPower()
+        let wasAC = wasOnAC
+        wasOnAC = nowAC
+        if wasAC == true, nowAC == false, settings.checkOnPowerDisconnect, !snoozed,
+           state == .idle, !lidClosedNow, !lid.hasExternalDisplay() {
+            runCheck(trigger: "power_disconnect")
+            return
+        }
+        reapplyHoldIfNeeded()
+    }
 
     func shutdown() {
         alarm.stopSiren()
@@ -129,10 +156,31 @@ final class Engine {
             powerRunLoopSource = nil
         }
         generation += 1
-        warningWork?.cancel(); alarmWork?.cancel(); watchdogWork?.cancel(); sleepRetryWork?.cancel()
+        warningWork?.cancel(); alarmWork?.cancel(); watchdogWork?.cancel(); sleepRetryWork?.cancel(); confirmWork?.cancel()
+        idleTimer?.invalidate(); idleTimer = nil
+        reapplyTimer?.invalidate(); reapplyTimer = nil
+        batteryTimer?.invalidate(); batteryTimer = nil
+        for token in observerTokens {
+            DistributedNotificationCenter.default().removeObserver(token)
+            NSWorkspace.shared.notificationCenter.removeObserver(token)
+            NotificationCenter.default.removeObserver(token)
+        }
+        observerTokens.removeAll()
+        for monitor in inputMonitors { NSEvent.removeMonitor(monitor) }
+        inputMonitors.removeAll()
     }
 
     private func refreshArmed() { armed = lid.isArmed; changed() }
+
+    func computeRecentSummary(including currentResult: String? = nil) -> String {
+        var results = EventLog.checkResults(limit: currentResult == nil ? 10 : 9).map { $0.result }
+        if let currentResult { results.append(currentResult) }
+        guard !results.isEmpty else { return "No checks yet" }
+        let found = results.filter { $0 == CheckResult.found.rawValue }.count
+        let notFound = results.filter { $0 == CheckResult.notFound.rawValue }.count
+        let unknown = results.filter { $0 == CheckResult.unknown.rawValue }.count
+        return "Last \(results.count) checks: \(found) FOUND · \(notFound) NOT_FOUND · \(unknown) UNKNOWN"
+    }
 
     private func reapplyHoldIfNeeded() {
         if lid.lidClosed(), state == .idle || state == .recovering {
@@ -146,9 +194,24 @@ final class Engine {
             }
             return
         }
-        guard state == .idle, !lid.lidClosed(), !lid.hasExternalDisplay() else { return }
+        // Snoozed: never silently re-arm (battery-floor sleep above still allowed).
+        guard !snoozed, state == .idle, !lid.lidClosed(), !lid.hasExternalDisplay() else { return }
         if !lid.isArmed { _ = lid.applyHold() }
         refreshArmed()
+    }
+
+    private func checkIdleGuard() {
+        guard !dryRun, state == .idle, !lidClosedNow, !snoozed,
+              settings.idleGuardMinutes > 0, !lid.hasExternalDisplay() else { return }
+        // Global NSEvent monitors are permission-gated; if undelivered, lastInputAt
+        // goes stale and would false-trigger. CGEventSource HID idle needs no monitor trust.
+        let cgIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .null)
+        let idleSeconds = min(Date().timeIntervalSince(lastInputAt), cgIdle > 0 ? cgIdle : .infinity)
+        if idleSeconds > Double(settings.idleGuardMinutes * 60) {
+            EventLog.log(event: "idle_guard_triggered", fields: ["idleSeconds": idleSeconds, "minutes": settings.idleGuardMinutes])
+            lid.lockScreenNow()
+            runCheck(trigger: "idle_guard")
+        }
     }
 
     private func handleWake() {
@@ -158,7 +221,7 @@ final class Engine {
         case .alarming:
             // Wake must not silence an active alarm: keep siren + timers,
             // restarting the player only if sleep stopped it.
-            if !alarm.isSirenOn { alarm.startSiren() }
+            if !alarm.isSirenOn { _ = alarm.startSiren() }
             EventLog.log(event: "woke_alarming_kept")
         case .warning:
             EventLog.log(event: "woke_warning_kept")
@@ -181,7 +244,7 @@ final class Engine {
         case .idle, .recovering:
             state = .idle
             refreshArmed()
-            if !lidClosedNow, !lid.hasExternalDisplay() { _ = lid.applyHold(); refreshArmed() }
+            if !lidClosedNow, !lid.hasExternalDisplay(), !snoozed { _ = lid.applyHold(); refreshArmed() }
         }
         Notifier.flush(settings: settings) { [weak self] ok, msg in
             Task { @MainActor in self?.notifyStatus = ok ? "queued: \(msg)" : "queued send failed: \(msg)" }
@@ -195,6 +258,12 @@ final class Engine {
         // Already handling (incl. display-removal while CHECKING): ignore
         // without bumping generation, so the in-flight check stays valid.
         guard state == .idle else { return } // debounce / already handling
+        if snoozed {
+            if !dryRun { lid.releaseHold() }
+            refreshArmed()
+            EventLog.log(event: "skipped_snoozed")
+            return
+        }
         if lid.hasExternalDisplay() {
             // Docked desk use: skip the check entirely (spec §4).
             if !dryRun { lid.releaseHold() }
@@ -211,14 +280,13 @@ final class Engine {
             // Reopening during a check cancels it (spec §5/§10).
             generation += 1
             watchdogWork?.cancel()
-            state = .recovering
             EventLog.log(event: "check_cancelled_lid_opened")
             finishToIdle(reason: "lid_reopened_during_check")
             return
         }
         // In WARNING/ALARMING reopening does NOT cancel — only unlock does.
         guard state == .idle else { return }
-        if !dryRun, !lid.hasExternalDisplay() { _ = lid.applyHold() }
+        if !dryRun, !lid.hasExternalDisplay(), !snoozed { _ = lid.applyHold() }
         refreshArmed()
         if settings.checkOnLidOpen { runCheck(trigger: "lid_open") }
         else { EventLog.log(event: "lid_opened") }
@@ -234,7 +302,7 @@ final class Engine {
         }
         guard state == .warning || state == .alarming else { return }
         generation += 1
-        warningWork?.cancel(); alarmWork?.cancel(); batteryTimer?.invalidate()
+        warningWork?.cancel(); alarmWork?.cancel(); batteryTimer?.invalidate(); confirmWork?.cancel(); confirmWork = nil
         alarm.stopSiren()
         watchdogWork?.cancel()
         EventLog.log(event: "alarm_cancelled_unlock")
@@ -244,20 +312,17 @@ final class Engine {
 
     // MARK: - Check flow
 
-    private enum Trigger { case lidClose, lidOpen }
-
     private func runCheck(trigger: String) {
         generation += 1
         let checkID = UUID().uuidString
         let gen = generation
         state = .checking
         EventLog.log(checkID: checkID, event: "check_started", fields: ["trigger": trigger])
-        if !dryRun, trigger == "lid_close" { lid.lockScreenNow() }
+        if !dryRun, trigger == "lid_close" || trigger == "power_disconnect" || trigger == "idle_guard" { lid.lockScreenNow() }
 
-        // Watchdog: retries × page timeout + 10 s margin (min 30 s), derived
-        // from settings so clamped values can never outlive the deadline.
+        // Watchdog: retries × page timeout + inter-attempt gaps ((retries-1) × 3 s) + 10 s margin (min 30 s).
         watchdogWork?.cancel()
-        let watchdogSeconds = max(30.0, Double(settings.retries * settings.pageTimeoutSeconds) + 10.0)
+        let watchdogSeconds = max(30.0, Double(settings.retries * settings.pageTimeoutSeconds) + Double(max(0, settings.retries - 1) * 3) + 10.0)
         let wd = DispatchWorkItem { [weak self] in
             Task { @MainActor in
                 guard let self, self.generation == gen, self.state == .checking else { return }
@@ -283,18 +348,20 @@ final class Engine {
             Task { @MainActor in
                 guard self.generation == gen, self.state == .checking else { return } // stale result ignored
                 self.watchdogWork?.cancel()
-                self.applyOutcome(outcome, checkID: checkID, trigger: trigger)
+                self.applyOutcome(outcome, checkID: checkID)
             }
         }
     }
 
-    private func applyOutcome(_ outcome: CheckOutcome, checkID: String, trigger: String) {
+    private func applyOutcome(_ outcome: CheckOutcome, checkID: String) {
         lastResult = outcome.result.rawValue
         lastRSSI = outcome.rssi.map { "\($0)" } ?? "—"
         lastCheckAt = Self.stamp()
+        recentSummary = computeRecentSummary(including: outcome.result.rawValue)
         EventLog.log(checkID: checkID, event: "check_result", fields: [
             "result": outcome.result.rawValue, "rssi": outcome.rssi ?? NSNull(),
             "attempts": outcome.attempts, "elapsed": outcome.elapsed, "detail": outcome.detail,
+            "recent": recentSummary,
         ])
 
         switch outcome.result {
@@ -323,9 +390,10 @@ final class Engine {
     /// records status (if this generation is still current) and queues on
     /// failure.
     private func sendNotification(checkID: String, kind: String, enableSiren: Bool, generation gen: Int) {
+        let recentSuffix = kind == "not_found" ? " Recent checks: \(recentSummary)." : ""
         let payload = Notifier.Payload(
             title: "Sentinel: Mac may be unattended",
-            body: "[\(kind.uppercased())] Sentinel check \(checkID) found no phone beside the Mac (\(kind == "unknown" ? "Bluetooth/controller problem — UNKNOWN, not absent" : "phone did not answer")). Siren \(enableSiren ? "will sound" : "suppressed (chime-only / policy)"). If this is you, unlock the Mac to cancel. Time: \(Self.stamp())."
+            body: "[\(kind.uppercased())] Sentinel check \(checkID) found no phone beside the Mac (\(kind == "unknown" ? "Bluetooth/controller problem — UNKNOWN, not absent" : "phone did not answer")). Siren \(enableSiren ? "will sound" : "suppressed (chime-only / policy)"). If this is you, unlock the Mac to cancel. Time: \(Self.stamp()).\(recentSuffix)"
         )
         EventLog.log(checkID: checkID, event: "notify_attempt", fields: ["kind": kind])
         Notifier.send(settings: settings, payload: payload) { [weak self] ok, msg in
@@ -351,19 +419,17 @@ final class Engine {
         DispatchQueue.main.asyncAfter(deadline: .now() + Double(settings.warningSeconds), execute: work)
     }
 
-    private func enterAlarmingOrChimeEnd(checkID: String) {
-        guard state == .warning else { return }
-        if settings.alarmMode == .chimeOnly || dryRun {
-            // §9 step 4: chime-only week. Log what would have happened; do not siren.
-            EventLog.log(checkID: checkID, event: "alarm_suppressed_chime_only")
-            if !dryRun { alarm.playChime() }
-            finishToSleep(reason: "chime_only_end")
-            return
+    @discardableResult
+    private func startSirenChecked(checkID: String?) -> Bool {
+        let ok = alarm.startSiren()
+        if !ok {
+            EventLog.log(checkID: checkID, event: "siren_degraded", fields: ["detail": "startSiren not verified playing on built-in output"])
+            alarm.playChime()
         }
-        state = .alarming
-        lastAlarmAt = Self.stamp()
-        alarm.startSiren()
-        EventLog.log(checkID: checkID, event: "siren_started", fields: ["seconds": settings.alarmSeconds])
+        return ok
+    }
+
+    private func scheduleAlarmLimits(checkID: String) {
         alarmWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             Task { @MainActor in
@@ -388,14 +454,77 @@ final class Engine {
         }
     }
 
+    private func enterAlarmingOrChimeEnd(checkID: String) {
+        guard state == .warning else { return }
+        if settings.confirmBeforeSiren {
+            // Confirm page in dryRun/chimeOnly too (fake detector in tests);
+            // proceeding logic below still suppresses the siren there.
+            confirmWork?.cancel()
+            let gen = generation
+            let address = settings.phoneAddress
+            let slots = settings.pageTimeoutSlots
+            let detector = self.detector
+            var workRef: DispatchWorkItem?
+            let work = DispatchWorkItem { [weak self] in
+                let outcome = detector.checkOnce(address: address, timeoutSlots: slots, allowAlreadyConnected: true)
+                Task { @MainActor in
+                    guard let self, self.generation == gen, self.state == .warning,
+                          let workRef, !workRef.isCancelled else { return }
+                    self.confirmWork = nil
+                    if outcome.result == .found {
+                        EventLog.log(checkID: checkID, event: "confirm_found", fields: ["detail": outcome.detail])
+                        self.finishToSleep(reason: "confirm_found")
+                    } else {
+                        EventLog.log(checkID: checkID, event: "confirm_not_found", fields: ["result": outcome.result.rawValue])
+                        self.proceedToAlarmOrChimeEnd(checkID: checkID)
+                    }
+                }
+            }
+            workRef = work
+            confirmWork = work
+            DispatchQueue.global(qos: .userInitiated).async(execute: work)
+            return
+        }
+        proceedToAlarmOrChimeEnd(checkID: checkID)
+    }
+
+    private func proceedToAlarmOrChimeEnd(checkID: String) {
+        guard state == .warning else { return }
+        if settings.alarmMode == .chimeOnly || dryRun {
+            // §9 step 4: chime-only week. Log what would have happened; do not siren.
+            EventLog.log(checkID: checkID, event: "alarm_suppressed_chime_only")
+            if !dryRun { alarm.playChime() }
+            finishToSleep(reason: "chime_only_end")
+            return
+        }
+        state = .alarming
+        lastAlarmAt = Self.stamp()
+        if startSirenChecked(checkID: checkID) {
+            EventLog.log(checkID: checkID, event: "siren_started", fields: ["seconds": settings.alarmSeconds])
+        }
+        scheduleAlarmLimits(checkID: checkID)
+    }
+
     // MARK: - Finishing
 
     private func finishToSleep(reason: String) {
         // Leaving ALARMING (or any active state) for any reason: stop siren, cancel timers.
         alarm.stopSiren()
         warningWork?.cancel(); alarmWork?.cancel(); batteryTimer?.invalidate(); batteryTimer = nil
+        confirmWork?.cancel(); confirmWork = nil
         state = .recovering
         EventLog.log(event: "recovering_sleep", fields: ["reason": reason])
+        if !dryRun, reason == "alarm_limit" || reason == "battery_floor" {
+            let gen = generation
+            let payload = Notifier.Payload(title: "BAT: siren ended", body: "BAT: siren ended (\(reason)), Mac sleeping now")
+            Notifier.send(settings: settings, payload: payload) { [weak self] ok, msg in
+                Task { @MainActor in
+                    guard let self, self.generation == gen else { return }
+                    self.notifyStatus = ok ? "sent" : "failed: \(msg) (queued)"
+                    if !ok { Notifier.enqueue(payload) }
+                }
+            }
+        }
         if dryRun { state = .idle; return }
         lid.releaseHold()
         refreshArmed()
@@ -426,6 +555,7 @@ final class Engine {
     }
 
     private func finishToIdle(reason: String) {
+        confirmWork?.cancel(); confirmWork = nil
         state = .idle
         EventLog.log(event: "idle", fields: ["reason": reason])
         lidClosedNow = lid.lidClosed()
@@ -437,20 +567,72 @@ final class Engine {
                 lid.sleepNow()
                 return
             }
-            if !lid.hasExternalDisplay() { _ = lid.applyHold() }
+            if !lid.hasExternalDisplay(), !snoozed { _ = lid.applyHold() }
         }
         refreshArmed()
     }
 
     // MARK: - UI actions
 
+    func snooze(minutes: Int) {
+        settings.snoozedUntil = Date().addingTimeInterval(Double(minutes * 60))
+        if armed {
+            if !dryRun { lid.releaseHold() }
+            refreshArmed()
+        }
+        EventLog.log(event: "snoozed", fields: ["minutes": minutes])
+        changed()
+    }
+
+    func panicNow() {
+        settings.snoozedUntil = nil
+        guard state != .warning, state != .alarming else { changed(); return }
+        generation += 1
+        watchdogWork?.cancel(); warningWork?.cancel(); confirmWork?.cancel(); confirmWork = nil
+        EventLog.log(event: "panic_started")
+        state = .alarming
+        lastAlarmAt = Self.stamp()
+        _ = startSirenChecked(checkID: nil)
+        let checkID = UUID().uuidString
+        sendNotification(checkID: checkID, kind: "panic", enableSiren: true, generation: generation)
+        scheduleAlarmLimits(checkID: checkID)
+        changed()
+    }
+
+    func sendTestNotification(completion: @escaping (Bool, String) -> Void) {
+        guard settings.notifyMethod != .none else {
+            notifyStatus = "not configured"
+            EventLog.log(event: "notify_test", fields: ["ok": false, "msg": "not configured"])
+            completion(false, "not configured")
+            return
+        }
+        let payload = Notifier.Payload(title: "BAT test", body: "Sentinel test notification. Time: \(Self.stamp()).")
+        Notifier.send(settings: settings, payload: payload) { [weak self] ok, msg in
+            Task { @MainActor in
+                guard let self else { completion(ok, msg); return }
+                if ok { self.settings.lastNotifyTestAt = Date() }
+                self.notifyStatus = ok ? "sent" : "failed: \(msg)"
+                EventLog.log(event: "notify_test", fields: ["ok": ok, "msg": msg])
+                completion(ok, msg)
+            }
+        }
+    }
+
     func armNow() {
+        if snoozed { EventLog.log(event: "snooze_cleared") }
+        settings.snoozedUntil = nil
         if !dryRun, !lid.hasExternalDisplay() { _ = lid.applyHold() }
         refreshArmed()
+        changed()
     }
     func disarmNow() {
+        // Disarm doubles as a 60-min snooze so the 60 s reapply timer cannot
+        // silently re-arm within the hour; armNow()/snooze() override it.
+        settings.snoozedUntil = Date().addingTimeInterval(60 * 60)
         if !dryRun { lid.releaseHold() }
         refreshArmed()
+        EventLog.log(event: "disarmed_snoozed", fields: ["minutes": 60])
+        changed()
     }
     func testPageNow(completion: @escaping (CheckOutcome) -> Void) {
         let address = settings.phoneAddress

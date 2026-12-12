@@ -22,13 +22,7 @@ protocol PhoneDetector {
 }
 
 extension PhoneDetector {
-    func checkOnce(address: String, timeoutSlots: UInt16) -> CheckOutcome {
-        checkOnce(address: address, timeoutSlots: timeoutSlots, allowAlreadyConnected: true)
-    }
-    /// Enrollment/test pages must be real pages, not the already-connected shortcut.
-    func checkOnceForEnrollment(address: String, timeoutSlots: UInt16) -> CheckOutcome {
-        checkOnce(address: address, timeoutSlots: timeoutSlots, allowAlreadyConnected: false)
-    }
+    // 3-arg convenience is load-bearing: existential dispatch (Engine) calls it.
     func checkWithRetries(address: String, retries: Int, timeoutSlots: UInt16) -> CheckOutcome {
         checkWithRetries(address: address, retries: retries, timeoutSlots: timeoutSlots, allowAlreadyConnected: true)
     }
@@ -79,12 +73,8 @@ final class BluetoothPageDetector: PhoneDetector {
         switch code {
         case kIOReturnTimeout, kIOReturnNotResponding, kIOReturnNotFound:
             return .notFound
-        case kIOReturnNotPermitted, kIOReturnNotPrivileged, kIOReturnNoDevice,
-             kIOReturnOffline, kIOReturnNotReady, kIOReturnNotAttached, kIOReturnNoPower,
-             kIOReturnDeviceError, kIOReturnAborted, kIOReturnBusy, kIOReturnExclusiveAccess,
-             kIOReturnUnsupported, kIOReturnInternalError, kIOReturnIOError,
-             kIOReturnNoResources, kIOReturnNoMemory, kIOReturnBadArgument:
-            return .unknown
+        // All other codes (permission, controller, hardware, aborted, ...) are
+        // UNKNOWN via default below — never proof of absence.
         case kIOReturnError:
             let expected = TimeInterval(timeoutSlots) * 0.000625
             return elapsed >= expected * 0.9 ? .notFound : .unknown
@@ -93,22 +83,84 @@ final class BluetoothPageDetector: PhoneDetector {
         }
     }
 
-    func checkWithRetries(address: String, retries: Int, timeoutSlots: UInt16, allowAlreadyConnected: Bool = true) -> CheckOutcome {
-        var last: CheckOutcome?
+    // Protocol witness: the 5-arg overload below (with `shouldContinue`) cannot
+    // witness the 4-arg requirement, so this forwards with shouldContinue = nil.
+    func checkWithRetries(address: String, retries: Int, timeoutSlots: UInt16, allowAlreadyConnected: Bool) -> CheckOutcome {
+        checkWithRetries(address: address, retries: retries, timeoutSlots: timeoutSlots,
+                         allowAlreadyConnected: allowAlreadyConnected, shouldContinue: nil)
+    }
+
+    /// `shouldContinue` is concrete-only (protocol unchanged; Engine passes nil
+    /// via the existential). Checked between attempts and before the name-request
+    /// fallback; when it returns false the last outcome is returned with
+    /// " (cancelled)" appended to its detail.
+    ///
+    /// `address` may list several addresses separated by commas/semicolons; each
+    /// is tried in order with the full retry loop. Precedence across addresses:
+    /// FOUND if any address is found; else UNKNOWN if any address is UNKNOWN
+    /// (absence cannot be proven); else NOT_FOUND. Single-address behavior is
+    /// unchanged apart from the name-request fallback below.
+    func checkWithRetries(address: String, retries: Int, timeoutSlots: UInt16, allowAlreadyConnected: Bool = true,
+                          shouldContinue: (() -> Bool)? = nil) -> CheckOutcome {
+        let parsed = address.components(separatedBy: CharacterSet(charactersIn: ",;"))
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let addresses = parsed.isEmpty ? [address] : parsed
         let total = max(1, retries)
-        var attemptsMade = 0
-        for attempt in 1...total {
-            attemptsMade = attempt
-            let out = checkOnce(address: address, timeoutSlots: timeoutSlots, allowAlreadyConnected: allowAlreadyConnected)
-            last = out
-            if out.result == .found { break }
-            if out.result == .unknown { break } // retrying a dead controller is pointless
-            if attempt < total { Thread.sleep(forTimeInterval: 2.5) }
+        var totalAttempts = 0
+        var lastNotFound: CheckOutcome?
+        var lastUnknown: CheckOutcome?
+
+        func cancelledOutcome(_ base: CheckOutcome?) -> CheckOutcome {
+            var out = base ?? lastUnknown ?? lastNotFound
+                ?? .init(result: .unknown, rssi: nil, attempts: 0, elapsed: 0, detail: "no attempts")
+            out.attempts = totalAttempts
+            out.detail += " (cancelled)"
+            return out
         }
-        guard var result = last else {
-            return .init(result: .unknown, rssi: nil, attempts: 0, elapsed: 0, detail: "no attempts")
+
+        for addr in addresses {
+            var last: CheckOutcome?
+            for attempt in 1...total {
+                if let shouldContinue, !shouldContinue() { return cancelledOutcome(last) }
+                let out = checkOnce(address: addr, timeoutSlots: timeoutSlots, allowAlreadyConnected: allowAlreadyConnected)
+                totalAttempts += 1
+                last = out
+                if out.result == .found {
+                    var found = out
+                    found.attempts = totalAttempts
+                    return found
+                }
+                if out.result == .unknown { break } // retrying a dead controller is pointless
+                if attempt < total { Thread.sleep(forTimeInterval: 2.5) }
+            }
+            guard let out = last else { continue }
+            switch out.result {
+            case .unknown:
+                lastUnknown = out
+            case .notFound:
+                lastNotFound = out
+                if let shouldContinue, !shouldContinue() { return cancelledOutcome(out) }
+                // Name-request fallback: a page can fail (e.g. device in sniff /
+                // busy serving another link) while a name request still answers.
+                // Synchronous (nil target); does not connect, so rssi stays nil.
+                // Not counted in attempts (page attempts only). Failure leaves
+                // the NOT_FOUND above unchanged.
+                if let phone = IOBluetoothDevice(addressString: addr) {
+                    let nameStart = Date()
+                    if phone.remoteNameRequest(nil, withPageTimeout: timeoutSlots) == kIOReturnSuccess {
+                        return .init(result: .found, rssi: nil, attempts: totalAttempts,
+                                     elapsed: Date().timeIntervalSince(nameStart),
+                                     detail: "name request answered")
+                    }
+                }
+            case .found:
+                break // unreachable: handled in the loop
+            }
         }
-        result.attempts = attemptsMade
+        var result = lastUnknown ?? lastNotFound
+            ?? .init(result: .unknown, rssi: nil, attempts: 0, elapsed: 0, detail: "no attempts")
+        result.attempts = totalAttempts
         return result
     }
 }
@@ -129,7 +181,7 @@ final class FakeDetector: PhoneDetector {
         lock.withLock {
             _calls += 1
             return script.isEmpty
-                ? .init(result: .found, rssi: -50, attempts: 1, elapsed: 0.1, detail: "fake default")
+                ? .init(result: .unknown, rssi: nil, attempts: 1, elapsed: 0, detail: "fake script exhausted")
                 : script.removeFirst()
         }
     }

@@ -8,7 +8,6 @@ enum Notifier {
     struct Payload: Codable, Equatable {
         var title: String
         var body: String
-        var message: String { body }
     }
 
     private static let queueKey = "pendingNotify"
@@ -38,7 +37,8 @@ enum Notifier {
 
     static func flush(settings: SentinelSettings, completion: ((Bool, String) -> Void)? = nil) {
         let queued = queue.sync { queuedPayloadsLocked() }
-        guard !queued.isEmpty, settings.notifyMethod != .none else { completion?(true, "queue empty"); return }
+        guard !queued.isEmpty else { completion?(true, "queue empty"); return }
+        guard settings.notifyMethod != .none else { completion?(false, "\(queued.count) queued (no method configured)"); return }
         // Do NOT wipe the queue up front: each payload is removed only after
         // its own send succeeds, so a crash mid-flush cannot lose mail.
         let lock = NSLock()
@@ -69,13 +69,21 @@ enum Notifier {
     }
 
     private static func queuedPayloadsLocked() -> [Payload] {
-        guard let data = UserDefaults.standard.data(forKey: queueKey),
-              let list = try? JSONDecoder().decode([Payload].self, from: data) else { return [] }
-        return list
+        let store = SentinelSettings.store
+        guard let data = store.data(forKey: queueKey) else { return [] }
+        do {
+            return try JSONDecoder().decode([Payload].self, from: data)
+        } catch {
+            EventLog.log(event: "notify_queue_decode_failed", fields: ["bytes": data.count])
+            store.set(data, forKey: "pendingNotifyCorrupt")
+            store.removeObject(forKey: queueKey)
+            return []
+        }
     }
     private static func persistLocked(_ list: [Payload]) {
-        if list.isEmpty { UserDefaults.standard.removeObject(forKey: queueKey) }
-        else if let data = try? JSONEncoder().encode(list) { UserDefaults.standard.set(data, forKey: queueKey) }
+        let store = SentinelSettings.store
+        if list.isEmpty { store.removeObject(forKey: queueKey) }
+        else if let data = try? JSONEncoder().encode(list) { store.set(data, forKey: queueKey) }
     }
 
     static var queuedCount: Int { queue.sync { queuedPayloadsLocked().count } }

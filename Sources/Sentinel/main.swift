@@ -14,16 +14,16 @@ enum CLI {
         case "status": status()
         case "-h", "--help", "help":
             print("""
-            Sentinel — Mac-only lid-triggered anti-theft alarm (see README.md)
-              sentinel                                   run menu bar app
-              sentinel probe <addr> [name|lid]           Gate A (20 pages) / Gate B (60 s lid test)
-              sentinel enroll <addr>                     5 test pages; saves address if ≥4 answer
-              sentinel selftest                          simulated state-machine tests (§10)
-              sentinel status                            armed / lid / phone / last check
+            BAT — Mac-only lid-triggered anti-theft alarm (see README.md)
+              bat                                        run menu bar app
+              bat probe <addr> [name|lid]                Gate A (20 pages) / Gate B (60 s lid test)
+              bat enroll <addr>                          5 test pages; saves address if ≥4 answer
+              bat selftest                               simulated state-machine tests (§10)
+              bat status                                 armed / lid / phone / last check
             """)
             exit(0)
         default:
-            fputs("unknown command '\(args.first ?? "")' — try: sentinel --help\n", stderr)
+            fputs("unknown command '\(args.first ?? "")' — try: bat --help\n", stderr)
             exit(2)
         }
     }
@@ -34,7 +34,7 @@ enum CLI {
 
     private static func probe(_ args: [String]) -> Never {
         guard args.count > 1, let phone = IOBluetoothDevice(addressString: args[1]) else {
-            print("usage: sentinel probe <phone-bluetooth-address> [name|lid]"); exit(1)
+            print("usage: bat probe <phone-bluetooth-address> [name|lid]"); exit(1)
         }
         let mode = args.count > 2 ? args[2] : "page"
         func check() -> Bool {
@@ -91,7 +91,7 @@ enum CLI {
     }
 
     private static func enroll(_ args: [String]) -> Never {
-        guard args.count > 1 else { print("usage: sentinel enroll <addr>"); exit(1) }
+        guard args.count > 1 else { print("usage: bat enroll <addr>"); exit(1) }
         var settings = SentinelSettings()
         let detector = BluetoothPageDetector()
         var found = 0
@@ -113,9 +113,9 @@ enum CLI {
     private static func status() -> Never {
         let s = SentinelSettings()
         let lid = LidController()
-        print("phone:    \(s.phoneAddress.isEmpty ? "(not enrolled)" : s.phoneAddress)")
+        print("Phone added: \(s.phoneAddress.isEmpty ? "(not enrolled)" : s.phoneAddress)")
         print("lid:      \(lid.lidClosed() ? "closed" : "open")")
-        print("armed:    \(!lid.clamshellCausesSleep() ? "YES" : "NO (hold inactive — run the app with lid open, or selector 12 failed)")")
+        print("Protection hold: \(!lid.clamshellCausesSleep() ? "applied" : "clear (registry — app must also be running)")")
         print("external: \(lid.hasExternalDisplay() ? "connected (checks skipped)" : "none")")
         print("mode:     \(s.alarmMode.rawValue)")
         exit(0)
@@ -186,7 +186,7 @@ enum CLI {
         expect("Unlock during warning cancels", e4.state == .idle)
 
         // 5. Lid reopened during CHECKING cancels; late result ignored.
-        final class SlowFake: PhoneDetector {
+        final class SlowFake: PhoneDetector, Sendable {
             func checkOnce(address: String, timeoutSlots: UInt16, allowAlreadyConnected: Bool) -> CheckOutcome {
                 Thread.sleep(forTimeInterval: 0.8)
                 return .init(result: .found, rssi: -40, attempts: 1, elapsed: 0.8, detail: "slow fake")
@@ -242,11 +242,8 @@ enum CLI {
     }
 
     private static func selftest() -> Never {
-        let sem = DispatchSemaphore(value: 0)
-        var code: Int32 = 1
-        Task { @MainActor in code = await runSelftest(); sem.signal() }
-        sem.wait()
-        exit(code)
+        Task { @MainActor in exit(await runSelftest()) }
+        dispatchMain()
     }
 }
 
@@ -266,6 +263,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 let cliArgs = Array(CommandLine.arguments.dropFirst())
 if !cliArgs.isEmpty {
     CLI.run(cliArgs)
+}
+// GUI path only (CLI subcommands exit in CLI.run and never reach here):
+// single-instance lock, fd kept alive for the life of the process.
+var instanceLockFD: Int32 = -1
+instanceLockFD = Darwin.open("/tmp/com.bat.app.lock", Darwin.O_CREAT | Darwin.O_RDWR, 0o644)
+if instanceLockFD >= 0 && flock(instanceLockFD, LOCK_EX | LOCK_NB) != 0 {
+    fputs("BAT already running\n", stderr)
+    exit(0)
 }
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)

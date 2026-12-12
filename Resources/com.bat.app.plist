@@ -6,12 +6,14 @@
 	<string>com.bat.app</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/Applications/BAT.app/Contents/MacOS/Bat</string>
+		<string>/Applications/BAT.app/Contents/MacOS/BAT</string>
 	</array>
 	<key>KeepAlive</key>
 	<dict>
 		<key>SuccessfulExit</key>
 		<false/>
+		<key>Crashed</key>
+		<true/>
 	</dict>
 	<key>ThrottleInterval</key>
 	<integer>10</integer>
@@ -20,8 +22,8 @@
 	<key>ProcessType</key>
 	<string>Background</string>
 	<key>StandardOutPath</key>
-	<string>/Users/USER/Library/Logs/Bat/stdout.log</string>
+	<string>/Users/USER/Library/Logs/BAT/stdout.log</string>
 	<key>StandardErrorPath</key>
-	<string>/Users/USER/Library/Logs/Bat/stderr.log</string>
+	<string>/Users/USER/Library/Logs/BAT/stderr.log</string>
 </dict>
 </plist>

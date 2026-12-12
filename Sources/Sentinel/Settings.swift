@@ -15,7 +15,28 @@ enum NotifyMethod: String, CaseIterable {
 }
 
 struct SentinelSettings {
-    private var d: UserDefaults { .standard }
+    /// Explicit app suite (was .standard). All settings + the notify queue live here.
+    static var store: UserDefaults {
+        _ = migrateOnce
+        return UserDefaults(suiteName: "com.bat.app") ?? .standard
+    }
+    // One-time copy-if-absent migration from the legacy Sentinel suite.
+    // Copy-not-delete: the legacy suite is left intact.
+    private static let migrateOnce: Void = migrateIfNeeded()
+    private static func migrateIfNeeded() {
+        let newDefaults = UserDefaults(suiteName: "com.bat.app") ?? .standard
+        guard !newDefaults.bool(forKey: "__batMigratedStage2") else { return }
+        if let legacy = UserDefaults(suiteName: "com.sentinel.app") {
+            for key in ["phoneAddress", "retries", "pageTimeout", "warningSeconds", "alarmSeconds", "batteryFloor", "alarmMode", "unknownSirens", "checkOnLidOpen", "notifyMethod", "ntfyTopic", "ntfyServer", "smtpUser", "smtpTo", "smtpHost", "smtpPort", "pendingNotify"] {
+                if newDefaults.object(forKey: key) == nil, let value = legacy.object(forKey: key) {
+                    newDefaults.set(value, forKey: key)
+                }
+            }
+        }
+        newDefaults.set(true, forKey: "__batMigratedStage2")
+    }
+
+    private var d: UserDefaults { Self.store }
 
     var phoneAddress: String { get { d.string(forKey: "phoneAddress") ?? "" } set { d.set(newValue, forKey: "phoneAddress") } }
     var retries: Int { get { guard d.object(forKey: "retries") != nil else { return 3 }; return min(5, max(1, d.integer(forKey: "retries"))) } set { d.set(min(5, max(1, newValue)), forKey: "retries") } }
@@ -36,6 +57,12 @@ struct SentinelSettings {
     var smtpHost: String { get { d.string(forKey: "smtpHost") ?? "smtp.gmail.com" } set { d.set(newValue, forKey: "smtpHost") } }
     var smtpPort: Int { get { guard d.object(forKey: "smtpPort") != nil else { return 465 }; return min(65535, max(1, d.integer(forKey: "smtpPort"))) } set { d.set(min(65535, max(1, newValue)), forKey: "smtpPort") } }
 
+    var snoozedUntil: Date? { get { guard d.object(forKey: "snoozedUntil") != nil else { return nil }; return Date(timeIntervalSinceReferenceDate: d.double(forKey: "snoozedUntil")) } set { if let newValue { d.set(newValue.timeIntervalSinceReferenceDate, forKey: "snoozedUntil") } else { d.removeObject(forKey: "snoozedUntil") } } }
+    var lastNotifyTestAt: Date? { get { guard d.object(forKey: "lastNotifyTestAt") != nil else { return nil }; return Date(timeIntervalSinceReferenceDate: d.double(forKey: "lastNotifyTestAt")) } set { if let newValue { d.set(newValue.timeIntervalSinceReferenceDate, forKey: "lastNotifyTestAt") } else { d.removeObject(forKey: "lastNotifyTestAt") } } }
+    var idleGuardMinutes: Int { get { guard d.object(forKey: "idleGuardMinutes") != nil else { return 5 }; return min(60, max(0, d.integer(forKey: "idleGuardMinutes"))) } set { d.set(min(60, max(0, newValue)), forKey: "idleGuardMinutes") } }
+    var confirmBeforeSiren: Bool { get { d.object(forKey: "confirmBeforeSiren") != nil ? d.bool(forKey: "confirmBeforeSiren") : true } set { d.set(newValue, forKey: "confirmBeforeSiren") } }
+    var checkOnPowerDisconnect: Bool { get { d.object(forKey: "checkOnPowerDisconnect") != nil ? d.bool(forKey: "checkOnPowerDisconnect") : true } set { d.set(newValue, forKey: "checkOnPowerDisconnect") } }
+
     var alarmMode: AlarmMode { AlarmMode(rawValue: alarmModeRaw) ?? .chimeOnly }
     var notifyMethod: NotifyMethod { NotifyMethod(rawValue: notifyMethodRaw) ?? .none }
 
@@ -44,7 +71,10 @@ struct SentinelSettings {
 
 // Keychain helpers for the SMTP app password.
 enum Keychain {
-    static let service = "com.sentinel.app"
+    static let service = "com.bat.app"
+    // DO NOT rename this literal: legacy Keychain service for pre-BAT installs.
+    // A later stage-2 rename must never touch it (read fallback + copy only).
+    static let legacyService = "com.sentinel.app"
     static let account = "smtp-app-password"
 
     @discardableResult
@@ -79,6 +109,13 @@ enum Keychain {
     }
 
     static func password() -> String? {
+        if let value = fetch(service: service) { return value }
+        guard let legacy = fetch(service: legacyService) else { return nil }
+        _ = setPassword(legacy) // best-effort copy to the new service; ignore failure
+        return legacy
+    }
+
+    private static func fetch(service: String) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -99,10 +136,16 @@ enum EventLog {
     private static let lock = NSLock()
     private static let maxBytes: UInt64 = 5 * 1024 * 1024
     static var fileURL: URL {
-        let dir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Logs/Sentinel", isDirectory: true)
+        let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+        let dir = library.appendingPathComponent("Logs/BAT", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        return dir.appendingPathComponent("events.jsonl")
+        let bat = dir.appendingPathComponent("events.jsonl")
+        // One-time move of the legacy Sentinel log (best-effort, never blocks).
+        let legacy = library.appendingPathComponent("Logs/Sentinel/events.jsonl")
+        if FileManager.default.fileExists(atPath: legacy.path), !FileManager.default.fileExists(atPath: bat.path) {
+            try? FileManager.default.moveItem(at: legacy, to: bat)
+        }
+        return bat
     }
 
     static func log(checkID: String? = nil, event: String, fields: [String: Any] = [:]) {
@@ -128,8 +171,8 @@ enum EventLog {
         }
         if let handle = try? FileHandle(forWritingTo: url) {
             defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: Data(line.utf8))
+            // Only write after a successful seek — never corrupt the head.
+            if (try? handle.seekToEnd()) != nil { try? handle.write(contentsOf: Data(line.utf8)) }
         } else {
             try? line.write(to: url, atomically: true, encoding: .utf8)
             try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
@@ -143,8 +186,22 @@ enum EventLog {
         let tailBytes: UInt64 = 256 * 1024
         let size = (try? handle.seekToEnd()) ?? 0
         if size > tailBytes { try? handle.seek(toOffset: size - tailBytes) }
-        guard let data = try? handle.readToEnd(), let text = String(data: data, encoding: .utf8) else { return [] }
+        guard let data = try? handle.readToEnd() else { return [] }
+        let text = String(decoding: data, as: UTF8.self)
         return Array(text.split(separator: "\n").suffix(limit)).map(String.init)
+    }
+
+    static func checkResults(limit: Int = 10) -> [(ts: String, result: String)] {
+        var out: [(ts: String, result: String)] = []
+        for line in recentLines(limit: 400) {
+            guard let data = line.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  (obj["event"] as? String) == "check_result",
+                  let ts = obj["ts"] as? String,
+                  let result = obj["result"] as? String else { continue }
+            out.append((ts: ts, result: result))
+        }
+        return Array(out.suffix(max(0, limit)))
     }
 }
 
@@ -156,6 +213,11 @@ enum Shell {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
         p.arguments = args
+        p.terminationHandler = { proc in
+            if proc.terminationStatus != 0 {
+                EventLog.log(event: "shell_exit_nonzero", fields: ["path": path, "status": Int(proc.terminationStatus)])
+            }
+        }
         do {
             try p.run()
             return true
@@ -169,7 +231,12 @@ enum Shell {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
         p.arguments = args
-        try? p.run()
+        do {
+            try p.run()
+        } catch {
+            EventLog.log(event: "shell_run_failed", fields: ["path": path])
+            return -1
+        }
         p.waitUntilExit()
         return p.terminationStatus
     }
@@ -179,8 +246,15 @@ enum Shell {
         p.arguments = args
         let pipe = Pipe()
         p.standardOutput = pipe
-        try? p.run()
+        do {
+            try p.run()
+        } catch {
+            EventLog.log(event: "shell_run_failed", fields: ["path": path])
+            return ""
+        }
+        // Read before waitUntilExit so a chatty child cannot deadlock on a full pipe.
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
-        return String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        return String(data: data, encoding: .utf8) ?? ""
     }
 }

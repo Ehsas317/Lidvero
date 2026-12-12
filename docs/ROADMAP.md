@@ -120,6 +120,63 @@ grep -c . ~/Library/Logs/Bat/events.jsonl      # old log carried over (or decisi
 
 ---
 
+## Phase 0.5 — Claude P0 fixes, in fix order (external review 2026-12-12)
+
+**Goal:** close the four silent-defeat / silent-misfire paths Claude ranked P0
+(`docs/claude-review.txt` Q1/Q2/Q5) _before_ spending hardware-gate or soak
+time. Source fix order, verbatim in substance: _lock-confirm + recovery
+journal → idle assertion → Gate B with power changes → soak_. ChatGPT's
+matching P0s (persist a recovery journal before acquiring the sleep hold,
+single-instance/idempotent transitions — `docs/chatgpt-review.txt` A4) land
+with item 1, not as separate work.
+
+### Work (in fix order)
+
+1. **Lock-confirm + recovery journal (Claude P0-3, P0-4).**
+   - Lock-confirm: read session lock state after `pmset displaysleepnow`
+     and check "Require password: immediately" at arm time. Enter WARNING
+     only with a confirmed lock; the sole fallback is lid-open cancelling
+     WARNING/ALARMING when the lock is _unconfirmed_ (a broken-precondition
+     fallback, not a change to normal unlock-only cancel — see MANUAL-QA
+     P0-3). A failed lock must never strand a siren on an open, unlocked
+     desktop.
+   - Recovery journal: persist the episode atomically (episode ID, state,
+     wall + continuous deadlines, saved audio device/volume/mute) before
+     acquiring the hold. Every launch reconciles persisted episode, lid,
+     lock, clamshell flag (`AppleClamshellCausesSleep` readback) and saved
+     audio. Killed CHECKING → UNKNOWN on relaunch; killed ALARMING resumes
+     against its original deadline (MANUAL-QA P0-4 covers all three states).
+2. **Idle assertion (Claude P0-1).** CHECKING, WARNING and ALARMING each
+   hold a `PreventUserIdleSystemSleep` assertion, released on every exit
+   via the single idempotent cleanup (timers, assertion, audio restore,
+   selector-12 release). Selector 12 blocks lid sleep only — without this,
+   1-minute idle sleep can cut off paging, warning or siren mid-episode.
+   Normal idle sleep outside an episode must stay intact.
+3. **Gate B with power changes (Claude P0-2).** Reapply, read back and
+   resume against the original deadline after any power/display/wake event
+   during an episode. Proven by the expanded Gate B in Phase 1 below
+   (plug/unplug at 2 s / 15 s / during-siren, ×10 — MANUAL-QA P0-2). A
+   forced sleep userspace cannot block is a documented limit, recorded as
+   a Gate B fail, not papered over.
+4. **Soak last.** Only after 1–3 pass does the chime-only week start
+   (Phase 1, expanded thresholds below). Claude: "run Gate B with power
+   changes before spending a week on the soak."
+
+### Exit criteria
+
+- [ ] Lock-failure test passes (MANUAL-QA P0-3): 5-minute password delay
+      yields confirmed-lock gating or the unconfirmed-lid-open fallback,
+      with a terminal log either way — never a siren stranded on an
+      unlocked desktop.
+- [ ] Kill tests pass (MANUAL-QA P0-4): `kill -9` in CHECKING/WARNING/
+      ALARMING each relaunch-reconciles with a terminal log, correct
+      `AppleClamshellCausesSleep` readback before/after, audio restored.
+- [ ] Idle-assertion test passes (MANUAL-QA P0-1): full siren runs past a
+      1-minute idle-sleep setting with no sleep entry in `pmset -g log`.
+- [ ] `selftest` still all PASS on the same binary.
+
+---
+
 ## Phase 1 — Hardware gates A + B, then chime-only trial week
 
 **Goal:** prove detection and lid-hold on the actual M1 Pro + S24, then measure
@@ -204,6 +261,55 @@ sysadminctl -screenLock status                                                 #
 # Trial week: events.jsonl week excerpt + hand classification table appended to gate notes
 # §10 hardware checklist: display skip / unplug-trigger / headphones / kill-mid-check / 5 m — pass+note each
 ```
+
+### External review gates adopted 2026-12-12
+
+Appended 2026-12-12, not a rewrite of the sections above: Claude Q5
+thresholds (`docs/claude-review.txt`) **supersede** the ≥19/20-per-condition
+Gate A bar, the 60 s Gate B bar and the 7-day chime-week exit rule above for
+Phase 1 exit (the per-condition sheets remain as diagnostic detail, and
+next-room stays record-only). ChatGPT's release criterion
+(`docs/chatgpt-review.txt`, final section) applies at production release
+(Phase 3 `v1.0`), after this phase's soak.
+
+- [ ] **Gate A — 60 presence trials.** Phone locked, unplugged, stationary,
+      Mac not connected; trials across several sessions, **≥20 of them after
+      ≥30 minutes untouched idle**. Pass: **60/60 FOUND within ≤3 tries**
+      (Claude's rationale: 0 failures in 60 trials bounds the failure rate
+      at ~5% at 95% confidence). Plus **10 trials each** with phone
+      Bluetooth off, phone powered off, and out of range: record the exact
+      status code per trial; pass iff the result mapping is consistent
+      across each set and **0 FOUND** in all three.
+- [ ] **Gate B — 10 runs × 5 min on AC and on battery** (10 each), no
+      external display, **idle sleep set to 1 minute** so the Phase 0.5
+      assertion is exercised. Heartbeat every second logged against both
+      continuous and suspending clocks (a suspending-clock gap is the
+      sleep signature). Pass, every run: **no gap >2 s**, **no sleep entry
+      in `pmset -g log`** for the run window, page + network send + speaker
+      output all succeed, **loudness measured at 1 m with lid closed**
+      (recorded value; no threshold was set by Claude — do not invent one
+      after the fact), and **Mac sleeps ≤10 s after hold release**
+      (MANUAL-QA P0-5). Power plug/unplug timing trials are MANUAL-QA P0-2
+      (2 s / 15 s / during-siren, ×10 each).
+- [ ] **Chime-only soak — ≥50 real closures + 10 deliberate absent trials**
+      (the 10 must be 10/10 NOT_FOUND). **Fail on any one of:** a false
+      NOT_FOUND, a missed closure, an episode with no terminal log, an
+      unexplained sleep, the Mac staying awake after release, or unrestored
+      audio. UNKNOWN **≤2%**, each explained. Closures cross-counted
+      independently against `pmset -g log` (a closure with no app episode,
+      or vice versa, is a missed/extra episode — investigate, don't
+      average away). Any state-machine or Bluetooth change **restarts the
+      week** (the ≥50 count restarts with it). Chime-only never exercises
+      the siren, so headphones/mute/kill/power-change/3-minute-cap stay
+      separate Phase 2 + MANUAL-QA P0 tests.
+- [ ] **Release criterion (ChatGPT, final section — Phase 1 exit is not
+      release):** **100 consecutive real-world lid-close cycles** without
+      an unexplained sleep failure, false alarm, stuck sleep hold or
+      unrecoverable process state, **followed by deliberate fault
+      injection** — Bluetooth disabled, phone powered off, network
+      unavailable, process killed, battery critically low. Count continues
+      from the soak above; any failure resets the consecutive count.
+      Required before the Phase 3 `v1.0` tag / siren-as-default decision.
 
 ---
 

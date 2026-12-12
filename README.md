@@ -5,16 +5,16 @@ it listens for your phone before it screams. Native Swift menu-bar app for
 MacBook Pro M1 Pro + Samsung Galaxy S24. No Android app, no continuous
 scanning, no accounts/analytics/location/camera/mic.
 
-Design: `docs/BAT-design.md`. This app implements it. (Renamed from Sentinel;
-binary/directory rename lands with the hardening commit.)
+Design: `docs/BAT-design.md`. This app implements it. (The binary/directory
+rename lands with the stage-2 commit.)
 
 ## How it works
 
-1. While the lid is **open**, Sentinel disables _clamshell sleep only_
+1. While the lid is **open**, BAT disables _clamshell sleep only_
    (undocumented `IOPMrootDomain` selector 12, no root; confirmed via
    `AppleClamshellCausesSleep`). Idle sleep still works.
 2. When the lid **closes** (real clamshell event, not display sleep),
-   Sentinel locks the screen and pages your phone's Bluetooth address
+   BAT locks the screen and pages your phone's Bluetooth address
    directly (`IOBluetoothDevice.openConnection`, 5 s timeout, up to 3 tries).
    - **FOUND** → log, release the hold, sleep the Mac. Done.
    - **NOT_FOUND** → notify the phone immediately, then a 10 s warning
@@ -24,7 +24,8 @@ binary/directory rename lands with the hardening commit.)
 3. The siren loops a generated two-tone tone on the built-in speakers at
    max volume (forced via CoreAudio, re-applied every 0.5 s, previous
    output/volume restored after), until unlock, the time limit
-   (default 3 min), or the battery floor.
+   (default 3 min), or the battery floor (default 10%, battery only —
+   on AC power the floor does not stop the siren).
 4. Docked use (external display connected) skips the check entirely.
    Removing the external display with the lid closed runs the check.
 
@@ -32,7 +33,7 @@ binary/directory rename lands with the hardening commit.)
 
 ```sh
 cd ~/sentinel
-./build.sh            # swift build -c release + assemble Sentinel.app (ad-hoc signed)
+./build.sh            # swift build -c release + assemble BAT.app (ad-hoc signed)
 ./build.sh install    # also copies to /Applications + installs LaunchAgent (KeepAlive)
 ```
 
@@ -44,7 +45,7 @@ CLI (same binary):
 .build/release/Sentinel probe aa-bb-cc-dd-ee-ff lid    # Gate B: close lid, stays awake 60 s?
 .build/release/Sentinel enroll aa-bb-cc-dd-ee-ff       # 5 test pages; saves address if ≥4 answer
 .build/release/Sentinel selftest                       # simulated state-machine tests (§10)
-.build/release/Sentinel status                         # armed / lid / phone / mode
+.build/release/Sentinel status                         # phone / lid / armed / external / mode
 ```
 
 ## Setup
@@ -52,26 +53,38 @@ CLI (same binary):
 1. **Pair the phone**: System Settings → Bluetooth → pair the S24.
    Get its address: phone Settings → About phone → Status information.
 2. **Run the gates before trusting it** (spec §9):
-   `probe <addr>` with the phone locked and idle (want ≥19/20), again with
-   phone Bluetooth off (want 0/20). Then `probe <addr> lid`: close the lid,
-   listen for beeps every 5 s for 60 s... (wants: no time gaps, audible).
-   If Gate B fails (selector 12), the fallback is `pmset disablesleep`
-   via a sudoers rule — the app shows NOT ARMED and tells you.
-3. **Allow Bluetooth**: when prompted, allow Sentinel (or Terminal for CLI
+   - **Gate A** — `probe <addr>` (20 pages each): phone beside the Mac,
+     locked; locked and idle 30+ minutes; in a pocket or bag; next room;
+     out of range; Bluetooth off. Want ≥19/20 in the first three and
+     0/20 for out of range and Bluetooth off (next room is recorded,
+     not pass/fail).
+   - **Gate B** — `probe <addr> lid`: on battery, no external display
+     (unplug power and displays), close the lid, listen for beeps every
+     5 s for 60 s (want: no time gaps, audible). Repeat while plugging
+     and unplugging power. Ctrl-C restores lid sleep cleanly.
+   - If Gate B fails (selector 12): there is **no implemented
+     `pmset disablesleep` fallback** — the app shows NOT ARMED; the
+     probe CLI only prints advice to use that fallback.
+3. **Allow Bluetooth**: when prompted, allow BAT (or Terminal for CLI
    probes) under System Settings → Privacy & Security → Bluetooth.
 4. **Lock immediately**: System Settings → Lock Screen → "Require password:
-   After screen closes" (so `displaysleepnow` actually locks).
+   Immediately" (so `displaysleepnow` actually locks). Verify with
+   `sysadminctl -screenLock status`. If it is not set to Immediately, the
+   app logs a `screenlock_not_immediate` warning and arms anyway.
 5. **Enroll** from the menu bar (shield icon → Settings → Enroll), or CLI.
 6. **Start in chime-only mode** (default). Run a week, count false alarms
    in the log, then enable the siren in Settings.
 
 ## Phone notification (no Android app)
 
-- **ntfy web push** (default-friendly): pick a topic in Settings, open
+Default is **None**: until you choose a method in Settings, no phone
+notification is sent (the chime/siren and log still run).
+
+- **ntfy web push**: pick a topic in Settings, open
   `https://ntfy.sh/<topic>` in the phone browser and subscribe. No install.
-- **Email**: Gmail SMTP (port 465, implicit TLS) with an app password
-  stored in Keychain. Use a separate sender account; mail to yourself
-  may not notify.
+- **Email**: Gmail SMTP locked to `smtp.gmail.com:465` (implicit TLS) —
+  the app refuses any other host/port — with an app password stored in
+  Keychain. Use a separate sender account; mail to yourself may not notify.
 - Offline? Notifications queue and retry on next wake; the siren is
   never blocked by notification state.
 
@@ -93,7 +106,7 @@ CLI (same binary):
 - Phone Bluetooth off / flat battery = false alarm.
 - Forcing power-off stops the siren. Nothing runs before login.
 - Selector 12 is undocumented; a macOS update could break it (app shows
-  NOT ARMED). Keep FileVault + Find My Mac on — Sentinel doesn't replace them.
+  NOT ARMED). Keep FileVault + Find My Mac on — BAT doesn't replace them.
 
 ## Logs
 
@@ -107,9 +120,11 @@ the menu). Settings in `UserDefaults`; SMTP app password only in Keychain.
   private); other reports on 26.3 say it covers only the external-display
   path and the Mac still sleeps on battery. `AppleClamshellCausesSleep`
   reading "disabled" is _not_ proof. Gate B (`probe <addr> lid`) on this
-  exact Mac is decisive; if it fails, the fallback is `pmset disablesleep`
-  (see spec §4). Sentinel now resets selector 12 unconditionally at launch
-  so a crash can't strand the hold.
+  exact Mac is decisive; if it fails, there is no implemented
+  `pmset disablesleep` fallback (spec §4 marks it a proposal) — the app
+  shows NOT ARMED and the probe CLI only prints that advice. BAT now
+  resets selector 12 unconditionally at launch so a crash can't strand
+  the hold.
 - **Persistence:** the LaunchAgent uses `KeepAlive={SuccessfulExit:false}`
   (relaunch on crash, not on clean Quit) + 10 s throttle. `SMAppService`
   "Launch at login" does NOT relaunch after crashes — don't rely on it alone.
@@ -118,11 +133,11 @@ the menu). Settings in `UserDefaults`; SMTP app password only in Keychain.
 - **Screen lock check:** `displaysleepnow` only locks if "Require password"
   is _Immediately_ — verify with `sysadminctl -screenLock status`.
 - Retry pacing matters: back-to-back pages can fail ~50% even beside the
-  phone; Sentinel spaces attempts ~2–3 s apart.
+  phone; BAT spaces attempts ~2–3 s apart.
 
 ## Tests
 
-`sentinel selftest` runs the simulated §10 scenarios (FOUND, NOT_FOUND→
+`.build/release/Sentinel selftest` runs the simulated §10 scenarios (FOUND, NOT_FOUND→
 warning, UNKNOWN, unlock-cancel, lid-reopen-cancel, notify-failure) with a
 fake detector. Hardware scenarios (external display, headphones/muted,
 kill-mid-check) are manual — see spec §10.

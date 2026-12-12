@@ -10,6 +10,14 @@ private func humanResult(_ raw: String) -> String {
     }
 }
 
+private let shieldImage = NSImage(systemSymbolName: "shield", accessibilityDescription: "BAT") ?? NSImage()
+private let shieldFillImage = NSImage(systemSymbolName: "shield.fill", accessibilityDescription: "BAT") ?? NSImage()
+
+private func postAnnouncement(_ message: String) {
+    NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                         userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high])
+}
+
 @MainActor
 private func statusTintColor(for engine: Engine) -> NSColor? {
     switch engine.state {
@@ -35,18 +43,19 @@ final class UIController: NSObject {
     private var dashboard: DashboardViewController!
     private var settingsWindow: SettingsWindowController?
     private var logWindow: LogWindowController?
-    private var pollTimer: Timer?
     private var lastTestResult: String?
+    private var lastAnnouncedState: EngineState?
+    private var currentShieldName = "shield"
 
     init(engine: Engine) {
         self.engine = engine
         super.init()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
-            button.image = NSImage(systemSymbolName: "shield", accessibilityDescription: "Sentinel")
+            button.image = shieldImage
             button.imagePosition = .imageLeading
-            button.title = "Sentinel"
-            button.toolTip = "Sentinel — click for dashboard, right-click for menu"
+            button.title = "BAT"
+            button.toolTip = "BAT — click for dashboard, right-click for menu"
             button.target = self
             button.action = #selector(togglePopover)
             button.sendAction(on: [.leftMouseDown, .rightMouseDown])
@@ -60,23 +69,31 @@ final class UIController: NSObject {
         popover.contentViewController = dashboard
         popover.behavior = .transient
         engine.onChange = { [weak self] in self?.refresh() }
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
-        }
         refresh()
     }
 
     private func refresh() {
+        if engine.state != lastAnnouncedState {
+            switch engine.state {
+            case .warning: postAnnouncement("BAT warning — phone did not answer. Unlock to cancel.")
+            case .alarming: postAnnouncement("BAT alarming — unlock the Mac to stop.")
+            default: break
+            }
+            lastAnnouncedState = engine.state
+        }
         let name = engine.armed ? "shield.fill" : "shield"
-        statusItem.button?.image = NSImage(systemSymbolName: name, accessibilityDescription: "Sentinel")
+        if name != currentShieldName {
+            currentShieldName = name
+            statusItem.button?.image = name == "shield.fill" ? shieldFillImage : shieldImage
+        }
         statusItem.button?.contentTintColor = statusTintColor(for: engine)
         let enrolled = !engine.settings.phoneAddress.isEmpty
         let a11y: String
-        if engine.state == .alarming { a11y = "Sentinel, alarming" }
-        else if engine.state == .warning { a11y = "Sentinel, warning" }
-        else if !enrolled { a11y = "Sentinel, not enrolled" }
-        else if !engine.armed { a11y = "Sentinel, not armed" }
-        else { a11y = "Sentinel, armed and watching" }
+        if engine.state == .alarming { a11y = "BAT, alarming" }
+        else if engine.state == .warning { a11y = "BAT, warning" }
+        else if !enrolled { a11y = "BAT, not enrolled" }
+        else if !engine.armed { a11y = "BAT, not armed" }
+        else { a11y = "BAT, armed and watching" }
         statusItem.button?.setAccessibilityLabel(a11y)
         dashboard.externalTestResult = lastTestResult
         dashboard.refresh()
@@ -100,13 +117,13 @@ final class UIController: NSObject {
         if !enrolled {
             menu.addItem(withTitle: "Enroll phone…", action: #selector(openSettings), keyEquivalent: "").target = self
         }
-        menu.addItem(withTitle: engine.armed ? "Disarm" : "Arm now", action: #selector(toggleArm), keyEquivalent: "").target = self
+        menu.addItem(withTitle: engine.armed ? "Turn protection off" : "Turn protection on", action: #selector(toggleArm), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Test page", action: #selector(testPage), keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Log…", action: #selector(openLog), keyEquivalent: "").target = self
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit Sentinel", action: #selector(quit), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Quit BAT", action: #selector(quit), keyEquivalent: "").target = self
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: 0), in: statusItem.button)
     }
 
@@ -119,6 +136,7 @@ final class UIController: NSObject {
             let s = "\(humanResult(out.result.rawValue)) — \(out.detail) (\(String(format: "%.1f", out.elapsed))s)"
             self.lastTestResult = s
             self.dashboard.externalTestResult = s
+            postAnnouncement(s)
             self.refresh()
         }
     }
@@ -150,7 +168,21 @@ final class DashboardViewController: NSViewController {
     private var statusLabel: NSTextField!
     private var shieldIcon: NSImageView!
     private var testButton: NSButton!
+    private var armButton: NSButton!
+    private var panicButton: NSButton!
+    private var snoozeButton: NSButton!
+    private var testNotifyButton: NSButton!
+    private var currentShieldName = "shield.fill"
     var externalTestResult: String?
+
+    private func setLabel(_ id: String, _ key: String, _ value: String) {
+        guard let f = labels[id], f.stringValue != value else { return }
+        f.stringValue = value
+        f.setAccessibilityLabel("\(key): \(value)")
+    }
+    private func setText(_ field: NSTextField?, _ value: String) {
+        if let field, field.stringValue != value { field.stringValue = value }
+    }
 
     init(engine: Engine, onSettings: @escaping () -> Void, onLog: @escaping () -> Void, onTestResult: @escaping (String) -> Void) {
         self.engine = engine
@@ -162,23 +194,24 @@ final class DashboardViewController: NSViewController {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func loadView() {
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 398))
-        var y: CGFloat = 370
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 440))
+        var y: CGFloat = 412
         func sep(_ y: CGFloat) {
             let b = NSBox(frame: NSRect(x: 14, y: y, width: 312, height: 1))
             b.boxType = .separator
             view.addSubview(b)
         }
-        shieldIcon = NSImageView(image: NSImage(systemSymbolName: "shield.fill", accessibilityDescription: nil) ?? NSImage())
+        shieldIcon = NSImageView(image: shieldFillImage)
         shieldIcon.frame = NSRect(x: 14, y: y - 5, width: 22, height: 22)
         shieldIcon.contentTintColor = .labelColor
         view.addSubview(shieldIcon)
-        let title = NSTextField(labelWithString: "Sentinel")
+        let title = NSTextField(labelWithString: "BAT")
         title.font = .systemFont(ofSize: 15, weight: .semibold)
         title.frame = NSRect(x: 42, y: y, width: 180, height: 20)
         view.addSubview(title)
         pill = NSTextField(labelWithString: "NOT ARMED")
         pill.isBezeled = true; pill.isEditable = false; pill.isSelectable = false
+        pill.drawsBackground = true
         pill.font = .systemFont(ofSize: 11, weight: .bold); pill.alignment = .center
         pill.frame = NSRect(x: 242, y: y, width: 84, height: 20)
         view.addSubview(pill)
@@ -228,6 +261,12 @@ final class DashboardViewController: NSViewController {
         _ = button("Settings…", 112, 84, action: #selector(openSettings))
         _ = button("Log…", 202, 64, action: #selector(openLog))
         _ = button("Quit", 272, 54, action: #selector(quit))
+        y -= 32
+        armButton = button("Turn protection on", 14, 116, action: #selector(toggleArm))
+        panicButton = button("Sound alarm", 134, 66, action: #selector(panic))
+        snoozeButton = button("Snooze", 204, 54, action: #selector(snooze))
+        testNotifyButton = button("Test notify", 262, 64, action: #selector(testNotify))
+        for b in [armButton!, panicButton!, snoozeButton!, testNotifyButton!] { b.font = .systemFont(ofSize: 11) }
         self.view = view
         refresh()
     }
@@ -235,10 +274,6 @@ final class DashboardViewController: NSViewController {
     func refresh() {
         guard isViewLoaded else { return }
         let enrolled = !engine.settings.phoneAddress.isEmpty
-        func set(_ id: String, _ key: String, _ value: String) {
-            labels[id]?.stringValue = value
-            labels[id]?.setAccessibilityLabel("\(key): \(value)")
-        }
         let stateText: String
         switch engine.state {
         case .idle: stateText = "Watching"
@@ -247,45 +282,54 @@ final class DashboardViewController: NSViewController {
         case .alarming: stateText = "Unlock to stop"
         case .recovering: stateText = "Recovering…"
         }
-        set("state", "State", stateText)
-        set("lid", "Lid", engine.lidClosedNow ? "closed" : "open")
-        set("phone", "Phone", enrolled ? "Enrolled" : "not enrolled")
+        setLabel("state", "State", stateText)
+        setLabel("lid", "Lid", engine.lidClosedNow ? "closed" : "open")
+        setLabel("phone", "Phone", enrolled ? "Enrolled" : "not enrolled")
         labels["phone"]?.textColor = enrolled ? .labelColor : .systemRed
-        set("lastCheck", "Last check", engine.lastCheckAt)
-        set("result", "Result", humanResult(engine.lastResult))
+        setLabel("lastCheck", "Last check", engine.lastCheckAt)
+        setLabel("result", "Result", humanResult(engine.lastResult))
         let rssi = engine.lastRSSI.trimmingCharacters(in: .whitespaces)
-        set("rssi", "RSSI", Int(rssi) != nil ? "\(rssi) dBm" : engine.lastRSSI)
-        set("lastAlarm", "Last alarm", engine.lastAlarmAt == "never" ? "—" : engine.lastAlarmAt)
-        set("notify", "Notification", engine.settings.notifyMethod == .none ? "Off" : engine.notifyStatus)
-        set("mode", "Mode", engine.settings.alarmMode.rawValue)
-        if let externalTestResult { resultLabel.stringValue = externalTestResult }
-        // Status line (spec §7): priority alarming > warning > not enrolled > not armed > armed.
+        setLabel("rssi", "RSSI", Int(rssi) != nil ? "\(rssi) dBm" : engine.lastRSSI)
+        setLabel("lastAlarm", "Last alarm", engine.lastAlarmAt == "never" ? "—" : engine.lastAlarmAt)
+        setLabel("notify", "Notification", engine.settings.notifyMethod == .none ? "Off" : engine.notifyStatus)
+        setLabel("mode", "Mode", engine.settings.alarmMode.rawValue)
+        if let externalTestResult { setText(resultLabel, externalTestResult) }
+        else if resultLabel.stringValue.isEmpty { setText(resultLabel, engine.recentSummary) }
+        // Status line (spec §7): priority alarming > warning > not enrolled > screen-lock > not armed > armed.
         if engine.state == .alarming {
-            statusLabel.stringValue = "ALARMING — unlock the Mac to stop"; statusLabel.textColor = .systemRed
+            setText(statusLabel, "ALARMING — unlock the Mac to stop"); statusLabel.textColor = .systemRed
         } else if engine.state == .warning {
-            statusLabel.stringValue = "Warning — phone not found nearby. Unlock to cancel."; statusLabel.textColor = .systemOrange
+            setText(statusLabel, "Warning — phone not found nearby. Unlock to cancel."); statusLabel.textColor = .systemOrange
         } else if !enrolled {
-            statusLabel.stringValue = "Not protected yet — enroll your phone in Settings"; statusLabel.textColor = .systemRed
+            setText(statusLabel, "Not protected yet — enroll your phone in Settings"); statusLabel.textColor = .systemRed
+        } else if !engine.screenLockImmediate {
+            setText(statusLabel, "Screen lock is not immediate — set Require password: Immediately in System Settings"); statusLabel.textColor = .systemOrange
         } else if !engine.armed {
-            statusLabel.stringValue = "Not armed — protection is off"; statusLabel.textColor = .labelColor
+            setText(statusLabel, "Not armed — protection is off"); statusLabel.textColor = .labelColor
         } else if engine.settings.alarmMode == .chimeOnly {
-            statusLabel.stringValue = "Protected — chime only (no siren yet)"; statusLabel.textColor = .secondaryLabelColor
+            setText(statusLabel, "Protected — chime only (no siren yet)"); statusLabel.textColor = .secondaryLabelColor
         } else {
-            statusLabel.stringValue = "Protected — siren on"; statusLabel.textColor = .secondaryLabelColor
+            setText(statusLabel, "Protected — siren on"); statusLabel.textColor = .secondaryLabelColor
         }
         if engine.state == .alarming {
-            pill?.stringValue = "ALARMING"; pill?.backgroundColor = .systemRed
+            setText(pill, "ALARMING"); pill?.backgroundColor = .systemRed
         } else if engine.state == .warning {
-            pill?.stringValue = "WARNING"; pill?.backgroundColor = .systemOrange
+            setText(pill, "WARNING"); pill?.backgroundColor = .systemOrange
         } else if engine.armed {
-            pill?.stringValue = "ARMED"; pill?.backgroundColor = .systemGreen
+            setText(pill, "ARMED"); pill?.backgroundColor = .systemGreen
         } else {
-            pill?.stringValue = "NOT ARMED"; pill?.backgroundColor = .systemGray
+            setText(pill, "NOT ARMED"); pill?.backgroundColor = .systemGray
         }
         pill?.textColor = .black
-        shieldIcon.image = NSImage(systemSymbolName: engine.armed ? "shield.fill" : "shield", accessibilityDescription: nil)
+        let shieldName = engine.armed ? "shield.fill" : "shield"
+        if shieldName != currentShieldName {
+            currentShieldName = shieldName
+            shieldIcon.image = shieldName == "shield.fill" ? shieldFillImage : shieldImage
+        }
         shieldIcon.contentTintColor = statusTintColor(for: engine) ?? .labelColor
         hintLabel?.isHidden = enrolled
+        let armTitle = engine.snoozed ? "Snoozed — tap to arm" : (engine.armed ? "Turn protection off" : "Turn protection on")
+        if armButton.title != armTitle { armButton.title = armTitle }
     }
 
     @objc private func testPage() {
@@ -299,6 +343,26 @@ final class DashboardViewController: NSViewController {
             self.externalTestResult = s
             self.testButton.isEnabled = true
             self.onTestResult(s)
+            postAnnouncement(s)
+        }
+    }
+    @objc private func toggleArm() {
+        if engine.armed && !engine.snoozed { engine.disarmNow() } else { engine.armNow() }
+        refresh()
+    }
+    @objc private func panic() { engine.panicNow() }
+    @objc private func snooze() { engine.snooze(minutes: 60) }
+    @objc private func testNotify() {
+        testNotifyButton.isEnabled = false
+        resultLabel.stringValue = "sending test notification…"
+        externalTestResult = resultLabel.stringValue
+        engine.sendTestNotification { ok, msg in
+            self.resultLabel.stringValue = msg
+            self.externalTestResult = msg
+            self.testNotifyButton.isEnabled = true
+            self.onTestResult(msg)
+            postAnnouncement(msg)
+            _ = ok
         }
     }
     @objc private func openSettings() { onSettings() }
@@ -338,7 +402,7 @@ final class SettingsWindowController: NSWindowController {
         self.engine = engine
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 470, height: 762),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.title = "Sentinel Settings"
+        window.title = "BAT Settings"
         window.center()
         super.init(window: window)
         window.contentView = buildView()
@@ -497,6 +561,7 @@ final class SettingsWindowController: NSWindowController {
             self.enrollLabel.stringValue = msg
             self.enrollButton.isEnabled = true
             self.addressField.isEnabled = true
+            postAnnouncement(msg)
             if found >= 4 { self.addressField.stringValue = self.engine.settings.phoneAddress }
         }
     }
@@ -533,27 +598,53 @@ final class SettingsWindowController: NSWindowController {
         s.ntfyServer = ntfyServerField.stringValue; s.ntfyTopic = ntfyTopicField.stringValue
         s.smtpUser = smtpUserField.stringValue; s.smtpTo = smtpToField.stringValue
         s.smtpHost = smtpHostField.stringValue; s.smtpPort = port
-        // Attempt launch-at-login BEFORE persisting, so a failure cannot leave a partial save.
+        // Attempt launch-at-login BEFORE persisting (pre-check status for idempotence), then persist settings, then password.
+        var launchMessage: String?
+        let loginStatus = SMAppService.mainApp.status
         do {
-            if loginToggle.state == .on { try SMAppService.mainApp.register() }
-            else { try SMAppService.mainApp.unregister() }
+            if loginToggle.state == .on {
+                if loginStatus == .enabled {
+                    // Already registered; skip register().
+                } else if loginStatus == .requiresApproval {
+                    launchMessage = "Launch at login needs approval in System Settings → General → Login Items."
+                } else {
+                    try SMAppService.mainApp.register()
+                }
+            } else if loginStatus == .enabled {
+                try SMAppService.mainApp.unregister()
+            }
         } catch {
-            engine.settings = s
-            persistPasswordAndArmed(wasArmed: wasArmed)
-            errorLabel.stringValue = "Settings saved, but Launch at login couldn't be enabled. Run Sentinel from /Applications (Sentinel.app), or enable it in System Settings → General → Login Items."
-            return
+            launchMessage = "Launch at login couldn't be enabled. Run BAT from /Applications (BAT.app), or enable it in System Settings → General → Login Items."
         }
         engine.settings = s
-        persistPasswordAndArmed(wasArmed: wasArmed)
-        window?.close()
+        let passwordSaved = persistPasswordAndArmed(wasArmed: wasArmed)
+        var messages: [String] = []
+        if let launchMessage { messages.append(launchMessage) }
+        if !passwordSaved {
+            messages.append("Could not save the Gmail app password in Keychain. Unlock your keychain and try again.")
+        }
+        if messages.isEmpty {
+            window?.close()
+        } else {
+            // Settings already persisted; keep window open (password field not cleared on failure).
+            let text = "Settings saved. " + messages.joined(separator: "\n")
+            errorLabel.stringValue = text
+            postAnnouncement(text)
+        }
     }
 
-    private func persistPasswordAndArmed(wasArmed: Bool) {
-        if !passwordField.stringValue.isEmpty, Keychain.setPassword(passwordField.stringValue) {
-            passwordField.stringValue = ""
-            updatePasswordPlaceholder()
+    private func persistPasswordAndArmed(wasArmed: Bool) -> Bool {
+        var ok = true
+        if !passwordField.stringValue.isEmpty {
+            if Keychain.setPassword(passwordField.stringValue) {
+                passwordField.stringValue = ""
+                updatePasswordPlaceholder()
+            } else {
+                ok = false
+            }
         }
         if wasArmed { engine.armNow() } else { engine.disarmNow() }
+        return ok
     }
 }
 
@@ -565,7 +656,7 @@ final class LogWindowController: NSWindowController {
     init() {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 440),
                               styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-        window.title = "Sentinel — Event Log"
+        window.title = "BAT — Event Log"
         window.center()
         super.init(window: window)
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 680, height: 440))
