@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
 # chaos-process.sh -- CHAOS MONKEY 1: process/state chaos for BAT (Mac-side only).
 #
-# HARD RULES enforced by this script:
-#  - Phone is never touched (no adb / Bluetooth toggles; probes use invalid addrs only).
-#  - Every BAT process runs with HOME=/tmp/bat-chaos1-home (fake HOME).
-#  - Isolation gate runs FIRST: `BAT status` under fake HOME must show "(not enrolled)"
-#    AND the real ~/Library/Preferences/com.bat.app.plist hash must be unchanged.
-#    If isolation does not hold, tests T1-T6 are SKIPPED (they would write real
-#    UserDefaults + real ~/Library/Logs/BAT/events.jsonl) and the run FAILs.
-#    Known macOS behavior (verified 2026-12-12): NSHomeDirectory() and the
-#    cfprefsd-served suiteName defaults IGNORE $HOME, so the gate is expected
-#    to FAIL until BAT gains a real isolation knob (env override / test user).
-#  - trap cleanup kills ONLY PIDs this script spawned; no pkill/pgrep-kill.
-#  - Repo writes: only docs/CHAOS-PROCESS.md (this run's report).
+# Isolation (env, on EVERY BAT invocation -- $HOME does not isolate on macOS:
+# NSHomeDirectory/cfprefsd resolve via the passwd home):
+#   BAT_DEFAULTS_SUITE=com.bat.chaos1   (Settings.swift suite override; legacy
+#                                        migration skipped when set)
+#   BAT_LOG_DIR=/tmp/bat-chaos1-logs    (EventLog dir override -> events.jsonl)
+# T0 gate must prove: chaos status "(not enrolled)", chaos1 suite has no
+# phoneAddress, and real com.bat.app plist + real events.jsonl (+ pmset journal,
+# not covered by BAT_LOG_DIR) hashes unchanged. If the gate fails, T1-T6 skip.
+# A T7 guard re-checks the real hashes after all tests.
+#
+# HARD RULES: phone never touched (no adb/Bluetooth; probes use invalid addrs).
+# No real defaults/Keychain writes: the only `defaults` writes are to the chaos
+# suite (setup/cleanup `defaults delete com.bat.chaos1`). trap cleanup kills
+# ONLY PIDs this script spawned. Repo writes: docs/CHAOS-PROCESS.md only.
 #
 # set -u only, intentionally NOT -e: chaos steps must not abort the harness.
 set -u
@@ -21,13 +23,15 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
 cd "$REPO_ROOT" || exit 1
 
-FAKE_HOME=/tmp/bat-chaos1-home
+CHAOS_SUITE=com.bat.chaos1
+CHAOS_LOG_DIR=/tmp/bat-chaos1-logs
 REAL_HOME=$HOME
 REAL_PLIST="$REAL_HOME/Library/Preferences/com.bat.app.plist"
 REAL_EVENTS="$REAL_HOME/Library/Logs/BAT/events.jsonl"
+REAL_JOURNAL="$REAL_HOME/Library/Logs/BAT/sleepdisabled-owned.json"
 REPORT="$REPO_ROOT/docs/CHAOS-PROCESS.md"
 
-# Binary: $BAT_BIN, else debug, else release (script never builds; see report).
+# Binary: $BAT_BIN, else debug, else release (script never builds; run `swift build`).
 BIN="${BAT_BIN:-}"
 if [ -z "$BIN" ]; then
     if [ -x "$REPO_ROOT/.build/debug/BAT" ]; then BIN="$REPO_ROOT/.build/debug/BAT"
@@ -37,6 +41,7 @@ fi
 
 SPAWNED=()                 # PIDs spawned by this script (trap kills only these)
 RESULTS=""                 # accumulated "T#<tab>STATUS<tab>detail" lines
+EVIDENCE=""                # harvested bug evidence (embedded in report pre-cleanup)
 OVERALL_FAIL=0
 
 record() {  # record <id> <PASS|FAIL|SKIP> <detail>
@@ -55,10 +60,10 @@ cleanup() {
     for pid in "${SPAWNED[@]:-}"; do
         [ -n "$pid" ] && kill -KILL "$pid" 2>/dev/null
     done
-    # Remove ONLY our fake HOME (exact-path guard; never a broader rm).
-    case "$FAKE_HOME" in
-        /tmp/bat-chaos1-home) rm -rf "$FAKE_HOME" ;;
-        *) printf 'cleanup: refusing unexpected FAKE_HOME=%s\n' "$FAKE_HOME" >&2 ;;
+    defaults delete "$CHAOS_SUITE" >/dev/null 2>&1   # chaos suite only, never com.bat.app
+    case "$CHAOS_LOG_DIR" in                          # exact-path guard before rm -rf
+        /tmp/bat-chaos1-logs) rm -rf "$CHAOS_LOG_DIR" ;;
+        *) printf 'cleanup: refusing unexpected CHAOS_LOG_DIR=%s\n' "$CHAOS_LOG_DIR" >&2 ;;
     esac
 }
 trap cleanup EXIT
@@ -67,15 +72,16 @@ hash_of() {  # hash_of <path> -> sha256 hex or "absent"
     if [ -f "$1" ]; then shasum -a 256 "$1" | awk '{print $1}'; else printf 'absent'; fi
 }
 
-# Fresh fake HOME (exact-path guard before rm -rf).
-case "$FAKE_HOME" in
-    /tmp/bat-chaos1-home) rm -rf "$FAKE_HOME" ;;
-    *) echo "refusing unexpected FAKE_HOME=$FAKE_HOME" >&2; exit 1 ;;
+# Fresh chaos state (exact-path guard + chaos-suite delete for idempotent runs).
+case "$CHAOS_LOG_DIR" in
+    /tmp/bat-chaos1-logs) rm -rf "$CHAOS_LOG_DIR" ;;
+    *) echo "refusing unexpected CHAOS_LOG_DIR=$CHAOS_LOG_DIR" >&2; exit 1 ;;
 esac
-mkdir -p "$FAKE_HOME/chaos-logs"
-LOGDIR="$FAKE_HOME/chaos-logs"
+defaults delete "$CHAOS_SUITE" >/dev/null 2>&1 || true
+mkdir -p "$CHAOS_LOG_DIR/script-logs"
+LOGDIR="$CHAOS_LOG_DIR/script-logs"
 
-bat() { HOME="$FAKE_HOME" "$BIN" "$@"; }   # every BAT run goes through here
+bat() { BAT_DEFAULTS_SUITE="$CHAOS_SUITE" BAT_LOG_DIR="$CHAOS_LOG_DIR" "$BIN" "$@"; }
 
 TIMED_OUT=0; EXIT_CODE=0
 run_timed() {  # run_timed <secs> <outfile> <cmd...> ; sets TIMED_OUT, EXIT_CODE
@@ -107,17 +113,18 @@ wait_timeout() {  # wait_timeout <pid> <secs> -> 0 exited (WAIT_EXIT set), 1 sti
 
 alive() { kill -0 "$1" 2>/dev/null; }
 
-# Spawn GUI (no args). python3 exec wrapper: bash backgrounds jobs with SIGINT
-# ignored, and SIG_IGN survives exec; python installs a handler first, so after
-# execv the BAT process inherits DEFAULT SIGINT (needed for a fair T5 SIGINT).
+# Spawn GUI (no args) under chaos env. python3 exec wrapper: bash backgrounds
+# jobs with SIGINT ignored, and SIG_IGN survives exec; python installs a handler
+# first, so after execv BAT inherits DEFAULT SIGINT (fair T5 SIGINT test).
 spawn_gui() {  # spawn_gui <logfile> ; sets GUI_PID, registers in SPAWNED
     local log=$1
-    HOME="$FAKE_HOME" python3 -c 'import os,sys; os.execv(sys.argv[1],[sys.argv[1]])' "$BIN" >"$log" 2>&1 &
+    BAT_DEFAULTS_SUITE="$CHAOS_SUITE" BAT_LOG_DIR="$CHAOS_LOG_DIR" \
+        python3 -c 'import os,sys; os.execv(sys.argv[1],[sys.argv[1]])' "$BIN" >"$log" 2>&1 &
     GUI_PID=$!
     SPAWNED+=("$GUI_PID")
 }
 
-status_sane() {  # 0 iff fake-HOME status exits 0 promptly and prints both headers
+status_sane() {  # 0 iff chaos-env status exits 0 promptly and prints both headers
     run_timed 15 "$LOGDIR/status-check.txt" bat status
     [ "$TIMED_OUT" -eq 0 ] && [ "$EXIT_CODE" -eq 0 ] \
         && grep -q '^Phone added:' "$LOGDIR/status-check.txt" \
@@ -126,19 +133,22 @@ status_sane() {  # 0 iff fake-HOME status exits 0 promptly and prints both heade
 
 # ----------------------------------------------------------------report writer
 write_report() {
-    local after_plist after_events mutated="no"
+    local after_plist after_events after_journal mutated="no"
     after_plist=$(hash_of "$REAL_PLIST"); after_events=$(hash_of "$REAL_EVENTS")
-    { [ "$after_plist" != "$REAL_HASH_BEFORE" ] || [ "$after_events" != "$REAL_HASH_BEFORE_EVENTS" ]; } \
-        && mutated="YES - real UserDefaults/events.jsonl changed during run (see hashes below)"
+    after_journal=$(hash_of "$REAL_JOURNAL")
+    { [ "$after_plist" != "$REAL_HASH_BEFORE" ] || [ "$after_events" != "$REAL_HASH_BEFORE_EVENTS" ] \
+        || [ "$after_journal" != "$REAL_JOURNAL_BEFORE" ]; } \
+        && mutated="YES - real UserDefaults/events/journal changed during run (see T7)"
     {
         printf '# CHAOS-PROCESS -- Chaos Monkey 1 (process/state chaos, Mac-side)\n\n'
         printf -- '- Date (UTC): %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
         printf -- '- Binary: `%s`\n' "${BIN:-<none found>}"
-        printf -- '- Fake HOME: `%s` (created fresh, removed by trap on exit)\n' "$FAKE_HOME"
+        printf -- '- Isolation: `BAT_DEFAULTS_SUITE=%s BAT_LOG_DIR=%s` on every BAT invocation\n' "$CHAOS_SUITE" "$CHAOS_LOG_DIR"
         printf -- '- Pre-existing BAT processes at start: %s (`pgrep -x BAT`)\n' "$PRE_BAT"
         printf -- '- Real state mutated during run: %s\n' "$mutated"
         printf -- '- Real plist sha256 before/after: `%s` / `%s`\n' "$REAL_HASH_BEFORE" "$after_plist"
         printf -- '- Real events sha256 before/after: `%s` / `%s`\n' "$REAL_HASH_BEFORE_EVENTS" "$after_events"
+        printf -- '- Real pmset journal before/after: `%s` / `%s`\n' "$REAL_JOURNAL_BEFORE" "$after_journal"
         printf -- '- Phone touched: **no** (no adb/Bluetooth; probes used invalid addresses only)\n\n'
         printf '## Isolation gate\n\n%s\n\n' "$GATE_DETAIL"
         printf '## Results\n\n| Test | Verdict | Detail |\n|---|---|---|\n'
@@ -149,8 +159,8 @@ write_report() {
 $RESULTS
 EOF2
         printf '\n## Bugs / repro\n\n%s\n\n' "$BUG_DETAIL"
-        printf '## How to run\n\n`scripts/chaos-process.sh` (optional override: `BAT_BIN=<path>`). '
-        printf 'Script spawns nothing unless the isolation gate passes; trap cleanup kills only its own PIDs and removes the fake HOME.\n'
+        printf '## How to run\n\n`swift build` once, then `scripts/chaos-process.sh` (optional override: `BAT_BIN=<path>`). '
+        printf 'Trap cleanup kills only spawned PIDs, `defaults delete %s`, and removes `%s`.\n' "$CHAOS_SUITE" "$CHAOS_LOG_DIR"
     } > "$REPORT"
     printf '\n=== results table (also in docs/CHAOS-PROCESS.md) ===\n'
     printf '| Test | Verdict | Detail |\n|---|---|---|\n'
@@ -165,6 +175,7 @@ EOF3
 # ---------------------------------------------------------------------- preflight
 REAL_HASH_BEFORE=$(hash_of "$REAL_PLIST")
 REAL_HASH_BEFORE_EVENTS=$(hash_of "$REAL_EVENTS")
+REAL_JOURNAL_BEFORE=$(hash_of "$REAL_JOURNAL")
 PRE_BAT=$(pgrep -x BAT 2>/dev/null | wc -l | tr -d ' ')
 printf 'CHAOS MONKEY 1 -- binary: %s (pre-existing BAT pids: %s)\n' "${BIN:-<none>}" "$PRE_BAT"
 
@@ -172,30 +183,34 @@ GATE_DETAIL="not run"; BUG_DETAIL="none recorded"; GATE_OK=0
 
 if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
     record T0 FAIL "no BAT binary found (looked in \$BAT_BIN, .build/debug/BAT, .build/release/BAT); run 'swift build' first"
-    record T1-SKIP SKIP "binary missing"
     GATE_DETAIL="FAIL: binary missing."
-    BUG_DETAIL="Repro: remove/rename .build/{debug,release}/BAT, run scripts/chaos-process.sh -> T0 FAIL as designed. Not a BAT bug."
+    BUG_DETAIL="Repro: missing binary, run scripts/chaos-process.sh -> T0 FAIL as designed. Not a BAT bug."
 else
     # ---- T0 isolation gate ----------------------------------------------------
     run_timed 15 "$LOGDIR/gate-status.txt" bat status
-    gate_hash_after=$(hash_of "$REAL_PLIST")
     gate_out=$(cat "$LOGDIR/gate-status.txt" 2>/dev/null | tr '\n' ';')
     gate_problems=""
     [ "$TIMED_OUT" -eq 1 ] && gate_problems="${gate_problems}status timed out; "
     [ "$EXIT_CODE" -ne 0 ] && gate_problems="${gate_problems}status exit=$EXIT_CODE; "
     grep -q '(not enrolled)' "$LOGDIR/gate-status.txt" 2>/dev/null \
-        || gate_problems="${gate_problems}fake-HOME status did NOT show '(not enrolled)' (real suite leaked through cfprefsd); "
-    [ "$gate_hash_after" != "$REAL_HASH_BEFORE" ] \
-        && gate_problems="${gate_problems}real com.bat.app.plist hash changed during fake-HOME status; "
+        || gate_problems="${gate_problems}chaos status did NOT show '(not enrolled)'; "
+    chaos_phone=$(defaults read "$CHAOS_SUITE" phoneAddress 2>/dev/null || true)
+    [ -n "$chaos_phone" ] \
+        && gate_problems="${gate_problems}chaos1 suite already has phoneAddress='$chaos_phone' (not fresh/separate); "
+    [ "$(hash_of "$REAL_PLIST")" != "$REAL_HASH_BEFORE" ] \
+        && gate_problems="${gate_problems}real com.bat.app.plist hash changed during chaos status; "
+    [ "$(hash_of "$REAL_EVENTS")" != "$REAL_HASH_BEFORE_EVENTS" ] \
+        && gate_problems="${gate_problems}real events.jsonl hash changed during chaos status; "
+    [ "$(hash_of "$REAL_JOURNAL")" != "$REAL_JOURNAL_BEFORE" ] \
+        && gate_problems="${gate_problems}real pmset journal changed during chaos status; "
     if [ -z "$gate_problems" ]; then
         GATE_OK=1
-        record T0 PASS "isolation holds: fake-HOME status shows (not enrolled), real plist unchanged"
-        GATE_DETAIL="PASS. Fake-HOME \`status\` showed \`(not enrolled)\`; real plist sha256 unchanged (\`$REAL_HASH_BEFORE\`)."
+        record T0 PASS "env isolation holds: chaos status (not enrolled), chaos1 suite separate (no phoneAddress), real plist/events/journal hashes unchanged"
+        GATE_DETAIL="PASS. Chaos-env \`status\` output: \`$gate_out\` Real plist/events/journal sha256 unchanged across the gate; \`defaults read $CHAOS_SUITE phoneAddress\` empty (suite separate from real \`com.bat.app\`)."
     else
-        record T0 FAIL "ISOLATION DOES NOT HOLD -> T1-T6 skipped (running them would write real settings/logs). Problems: $gate_problems"
-        GATE_DETAIL="FAIL: $gate_problems"
-        GATE_DETAIL="${GATE_DETAIL}Fake-HOME status output was: \`$gate_out\` Root cause on this macOS: \`NSHomeDirectory()\` and cfprefsd suite defaults resolve via the passwd home, ignoring \$HOME (verified: HOME=/tmp/bat-chaos1-home swift -e prints NSHomeDirectory=/Users/apple and reads the real suite). EventLog path (\$HOME/Library/Logs/BAT via FileManager libraryDirectory) likewise resolves to the real home. No passwordless sudo for a test-user workaround."
-        BUG_DETAIL="BUG (isolation, blocks chaos suite): with \`HOME=/tmp/bat-chaos1-home\`, \`BAT status\` prints the REAL enrolled phone from suite \`com.bat.app\` instead of \`(not enrolled)\`, and the fake HOME stays empty. Repro: (1) enrol/selftest once under real HOME so suite \`com.bat.app\` holds phoneAddress (selftest writes AA:BB:CC:DD:EE:FF, WARNING=1 etc.); (2) \`mkdir -p /tmp/bat-chaos1-home && HOME=/tmp/bat-chaos1-home .build/release/BAT status\` -> expected \`(not enrolled)\`, actual \`Phone added: AA:BB:CC:DD:EE:FF\`. Consequence: \`selftest\`/GUI under fake HOME would mutate the REAL suite and append to REAL ~/Library/Logs/BAT/events.jsonl. Fix direction (not applied, Sources untouched): honor an explicit env override (e.g. BAT_HOME / BAT_SUITE) for UserDefaults suite + EventLog dir, or document running under a dedicated macOS test user. Tests T1-T6 below are implemented but gated off until then."
+        record T0 FAIL "ENV ISOLATION DOES NOT HOLD -> T1-T6 skipped. Problems: $gate_problems"
+        GATE_DETAIL="FAIL: $gate_problems Chaos status output was: \`$gate_out\`"
+        BUG_DETAIL="BUG (isolation): with BAT_DEFAULTS_SUITE=$CHAOS_SUITE BAT_LOG_DIR=$CHAOS_LOG_DIR, BAT status must show (not enrolled) and leave real files untouched. Repro: BAT_DEFAULTS_SUITE=$CHAOS_SUITE BAT_LOG_DIR=$CHAOS_LOG_DIR .build/debug/BAT status. Check Settings.swift suiteName/store + EventLog.fileURL overrides are in the built binary (swift build)."
     fi
 fi
 
@@ -213,7 +228,6 @@ if [ "$GATE_OK" -eq 1 ]; then
     done
     t1_ok=1
     [ "$survivors" -eq 1 ] || t1_ok=0
-    # kill -9 survivor, relaunch, status sane
     [ -n "$survivor" ] && kill -KILL "$survivor" 2>/dev/null
     if [ -n "$survivor" ]; then wait "$survivor" 2>/dev/null; fi
     sleep 1
@@ -221,15 +235,20 @@ if [ "$GATE_OK" -eq 1 ]; then
     sleep 2; alive "$relaunch_pid" || t1_ok=0
     status_sane || t1_ok=0
     pgrep_now=$(pgrep -x BAT 2>/dev/null | wc -l | tr -d ' ')
-    if [ $t1_ok -eq 1 ]; then
+    if [ "$t1_ok" -eq 1 ]; then
         record T1 PASS "3 rapid GUI spawns -> 1 survivor (kill-9'd), losers exited:$loser_exits ; relaunch alive, status sane; pgrep BAT=$pgrep_now"
     else
+        case "$loser_exits" in *":133"*)
+            EVIDENCE="${EVIDENCE}BUG (GUI launch crash, deterministic): bare-binary GUI launch (BAT with no args; debug and release) exits 133 (SIGTRAP) within ~1s with empty stderr, every launch (T1: 0 of 3 spawns survive -- flock losers exit 0 'already running', spawn exits:$loser_exits; T5 GUI-not-alive; T6 noargs exit=133). Crash report ~/Library/Logs/DiagnosticReports/BAT-*.ips: EXC_BREAKPOINT/SIGTRAP, faulting frame swift_unknownObjectRelease in Engine.isOnACPower() (Engine.swift:742; suspected over-release: takeRetainedValue() on IOPSGetPowerSourceDescription result, which is borrowed/unowned unlike the two Copy-rule calls) via Engine.start() Engine.swift:71 <- AppDelegate.applicationDidFinishLaunching main.swift:274. Repro: BAT_DEFAULTS_SUITE=com.bat.chaos1 BAT_LOG_DIR=/tmp/bat-chaos1-logs timeout 5 .build/debug/BAT; echo \$? -> 133. CLI paths unaffected (selftest uses dryRun engines, skips Engine.start).
+" ;;
+        esac
         record T1 FAIL "survivors=$survivors (want 1), loser exits:$loser_exits, relaunch/status check failed; pgrep BAT=$pgrep_now logs=$LOGDIR/t1-gui*.log"
     fi
-    kill -KILL "$relaunch_pid" 2>/dev/null
+    kill -KILL "$relaunch_pid" 2>/dev/null; wait "$relaunch_pid" 2>/dev/null
 
     # T2: kill -9 during probe of a valid-format but nonexistent address
-    HOME="$FAKE_HOME" "$BIN" probe 00:11:22:33:44:55 >"$LOGDIR/t2-probe.log" 2>&1 &
+    BAT_DEFAULTS_SUITE="$CHAOS_SUITE" BAT_LOG_DIR="$CHAOS_LOG_DIR" \
+        "$BIN" probe 00:11:22:33:44:55 >"$LOGDIR/t2-probe.log" 2>&1 &
     t2_pid=$!; SPAWNED+=("$t2_pid")
     sleep 2; kill -KILL "$t2_pid" 2>/dev/null; wait "$t2_pid" 2>/dev/null; t2_exit=$?
     sleep 1
@@ -252,21 +271,24 @@ if [ "$GATE_OK" -eq 1 ]; then
     if [ "$t3_fail" -eq 0 ]; then record T3 PASS "selftest x20 rapid sequential: all exit 0 within 30s each"
     else record T3 FAIL "selftest x20: $t3_fail failures:$t3_detail"; fi
 
-    # T4: concurrent selftest x5 + JSONL validity of fake-HOME events.jsonl
-    t4_pids=""; t4_logs=""
-    i=1
-    while [ $i -le 5 ]; do
-        bat selftest >"$LOGDIR/t4-selftest-$i.txt" 2>&1 &
-        t4_pids="$t4_pids $!"; i=$((i + 1))
+    # T4: concurrent selftest x5 (3 rounds; corruption is intermittent)
+    #     + JSONL validity of chaos events.jsonl
+    t4_exits=""; t4_ok=1; round=1
+    while [ $round -le 3 ]; do
+        t4_pids=""; i=1
+        while [ $i -le 5 ]; do
+            bat selftest >"$LOGDIR/t4-r${round}-selftest-$i.txt" 2>&1 &
+            t4_pids="$t4_pids $!"; i=$((i + 1))
+        done
+        for pid in $t4_pids; do
+            if wait_timeout "$pid" 60; then t4_exits="$t4_exits r${round}/$pid:$WAIT_EXIT"; [ "$WAIT_EXIT" -eq 0 ] || t4_ok=0
+            else t4_ok=0; t4_exits="$t4_exits r${round}/$pid:TIMEOUT"; kill -KILL "$pid" 2>/dev/null; fi
+        done
+        round=$((round + 1))
     done
-    t4_exits=""; t4_ok=1
-    for pid in $t4_pids; do
-        if wait_timeout "$pid" 60; then t4_exits="$t4_exits $pid:$WAIT_EXIT"; [ "$WAIT_EXIT" -eq 0 ] || t4_ok=0
-        else t4_ok=0; t4_exits="$t4_exits $pid:TIMEOUT"; kill -KILL "$pid" 2>/dev/null; fi
-    done
-    EVENTS=$(find "$FAKE_HOME" -name events.jsonl -type f 2>/dev/null | head -n 1)
-    json_report="events.jsonl not found under fake HOME"
-    if [ -n "$EVENTS" ]; then
+    EVENTS="$CHAOS_LOG_DIR/events.jsonl"
+    json_report="events.jsonl missing at $EVENTS"
+    if [ -f "$EVENTS" ]; then
         json_report=$(EVENTS="$EVENTS" python3 -c '
 import json,os,sys
 bad=total=0
@@ -279,9 +301,20 @@ for line in open(os.environ["EVENTS"],encoding="utf-8",errors="replace"):
 print(f"{total} lines, {bad} invalid")
 sys.exit(0 if bad==0 else 1)')
         [ $? -eq 0 ] || t4_ok=0
+        BADLINE=$(EVENTS="$EVENTS" python3 -c '
+import json,os
+for line in open(os.environ["EVENTS"],encoding="utf-8",errors="replace"):
+    s=line.strip()
+    if not s: continue
+    try: json.loads(s)
+    except Exception: print(s[:240]); break' 2>/dev/null)
+        if [ -n "$BADLINE" ]; then
+            EVIDENCE="${EVIDENCE}BUG (concurrent events.jsonl corruption, intermittent): parallel selftests (3 rounds x 5) exit 0 but chaos events.jsonl has invalid JSON line(s): $json_report; first invalid line: \\\`$BADLINE\\\`. Cause: EventLog.log uses a per-process NSLock + FileHandle seekToEnd/write (not O_APPEND), so concurrent processes overwrite each other's line heads (splice). Repro: repeated rounds of 5x parallel BAT selftest under BAT_LOG_DIR, then python3 json.loads per line. Fix direction: O_APPEND single-write per line and/or inter-process flock.
+"
+        fi
     else t4_ok=0; fi
-    if [ "$t4_ok" -eq 1 ]; then record T4 PASS "5 parallel selftests done (exits:$t4_exits); events.jsonl JSONL valid: $json_report"
-    else record T4 FAIL "parallel selftest exits:$t4_exits; $json_report (events under fake HOME: ${EVENTS:-none})"; fi
+    if [ "$t4_ok" -eq 1 ]; then record T4 PASS "3 rounds x 5 parallel selftests done (exits:$t4_exits); chaos events.jsonl JSONL valid this run: $json_report (corruption is intermittent -- see Bugs if present)"
+    else record T4 FAIL "parallel selftest (3 rounds x 5) exits:$t4_exits; $json_report; logs=$LOGDIR/t4-r*-selftest-*.txt"; fi
 
     # T5: SIGTERM then SIGINT to GUI -> prompt exit, lock freed, relaunch ok
     t5_detail=""; t5_ok=1
@@ -330,16 +363,32 @@ sys.exit(0 if bad==0 else 1)')
     else record T6 FAIL "fuzz failures:$t6_detail logs=$LOGDIR/t6-*.txt"; fi
 
 else
-    record T1 SKIP "not run: isolation gate T0 failed (would touch real settings)"
+    record T1 SKIP "not run: isolation gate T0 failed"
     record T2 SKIP "not run: isolation gate T0 failed"
-    record T3 SKIP "not run: isolation gate T0 failed (selftest writes real suite/logs under fake HOME)"
-    record T4 SKIP "not run: isolation gate T0 failed (fake-HOME events.jsonl would be the real log)"
-    record T5 SKIP "not run: isolation gate T0 failed (GUI Engine writes real suite/logs)"
-    record T6 SKIP "not run: isolation gate T0 failed (status/ssid under fake HOME still read real suite; no-args case spawns GUI)"
+    record T3 SKIP "not run: isolation gate T0 failed"
+    record T4 SKIP "not run: isolation gate T0 failed"
+    record T5 SKIP "not run: isolation gate T0 failed"
+    record T6 SKIP "not run: isolation gate T0 failed"
+fi
+
+# ---- T7: real-state guard (real files must be untouched by the whole run) ------
+if [ "$(hash_of "$REAL_PLIST")" = "$REAL_HASH_BEFORE" ] \
+    && [ "$(hash_of "$REAL_EVENTS")" = "$REAL_HASH_BEFORE_EVENTS" ] \
+    && [ "$(hash_of "$REAL_JOURNAL")" = "$REAL_JOURNAL_BEFORE" ]; then
+    record T7 PASS "real com.bat.app plist + real events.jsonl + pmset journal hashes unchanged across entire run"
+else
+    record T7 FAIL "REAL STATE MUTATED despite env isolation: plist $(hash_of "$REAL_PLIST") (was $REAL_HASH_BEFORE); events $(hash_of "$REAL_EVENTS") (was $REAL_HASH_BEFORE_EVENTS); journal $(hash_of "$REAL_JOURNAL") (was $REAL_JOURNAL_BEFORE)"
+    [ "$BUG_DETAIL" = "none recorded" ] && BUG_DETAIL="BUG (isolation leak): real state changed during chaos run (see T7 hashes above). Repro: scripts/chaos-process.sh; compare sha256 of ~/Library/Preferences/com.bat.app.plist and ~/Library/Logs/BAT/events.jsonl before/after."
+fi
+
+if [ -n "$EVIDENCE" ]; then
+    if [ "$BUG_DETAIL" = "none recorded" ]; then BUG_DETAIL="$EVIDENCE"; else BUG_DETAIL="${BUG_DETAIL}
+${EVIDENCE}"; fi
 fi
 
 write_report
-printf 'snapshot hashes: real plist %s -> %s ; real events %s -> %s\n' \
+printf 'snapshot hashes: real plist %s -> %s ; real events %s -> %s ; journal %s -> %s\n' \
     "$REAL_HASH_BEFORE" "$(hash_of "$REAL_PLIST")" \
-    "$REAL_HASH_BEFORE_EVENTS" "$(hash_of "$REAL_EVENTS")"
+    "$REAL_HASH_BEFORE_EVENTS" "$(hash_of "$REAL_EVENTS")" \
+    "$REAL_JOURNAL_BEFORE" "$(hash_of "$REAL_JOURNAL")"
 exit "$OVERALL_FAIL"

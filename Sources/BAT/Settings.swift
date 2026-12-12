@@ -245,13 +245,18 @@ enum EventLog {
         if !fm.fileExists(atPath: url.path) {
             _ = fm.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
         }
-        if let handle = try? FileHandle(forWritingTo: url) {
-            defer { try? handle.close() }
-            // Only write after a successful seek — never corrupt the head.
-            if (try? handle.seekToEnd()) != nil { try? handle.write(contentsOf: Data(line.utf8)) }
-        } else {
-            try? line.write(to: url, atomically: true, encoding: .utf8)
-            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        // O_APPEND: kernel positions at EOF per write, so concurrent processes
+        // cannot splice each other's line heads (chaos T4). Single write call
+        // for the whole line; loop only absorbs partial writes.
+        let fd = Darwin.open(url.path, Darwin.O_WRONLY | Darwin.O_CREAT | Darwin.O_APPEND, 0o600)
+        guard fd >= 0 else { return }
+        defer { Darwin.close(fd) }
+        let bytes = [UInt8](Data(line.utf8))
+        var written = 0
+        while written < bytes.count {
+            let n = bytes.withUnsafeBufferPointer { Darwin.write(fd, UnsafeRawPointer($0.baseAddress!.advanced(by: written)), bytes.count - written) }
+            if n <= 0 { break }
+            written += n
         }
     }
 
