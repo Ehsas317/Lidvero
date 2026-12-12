@@ -30,6 +30,8 @@ final class LidController {
     private var lastClosed: Bool?
     private var pollTimer: Timer?
     private var displayCallback: CGDisplayReconfigurationCallBack?
+    var onDevicePlugged: ((String) -> Void)?
+    private var plugIterators: [io_iterator_t] = []
     private var lidStateReadFailureLogged = false
     // Lid-angle HID sensor (undocumented; additive peek signal only).
     private var lidAngleManager: IOHIDManager?
@@ -486,6 +488,27 @@ final class LidController {
     private var observing = false
     private var lastDeliveredClosed: Bool?
 
+    /// Plug notifications (Wave B): matched-notification push for USB/HID/
+    /// block-storage arrivals. Registration priming drains synchronously
+    /// so already-present devices don't fire; later matches deliver.
+    private func registerPlugNotifications() {
+        guard let port = notifyPort else { return }
+        let ref = Unmanaged.passUnretained(self).toOpaque()
+        for className in ["IOUSBHostDevice", "IOUSBDevice", "IOHIDDevice", "IOBlockStorageDevice"] {
+            var iter: io_iterator_t = 0
+            let result = IOServiceAddMatchingNotification(port, kIOFirstMatchNotification, IOServiceMatching(className), batDeviceMatched, ref, &iter)
+            guard result == KERN_SUCCESS else { continue }
+            plugIterators.append(iter)
+            while case let entry = IOIteratorNext(iter), entry != 0 {
+                IOObjectRelease(entry)
+            }
+        }
+    }
+
+    fileprivate func deliverDevicePlugged(_ className: String) {
+        onDevicePlugged?(className)
+    }
+
     func startObserving() {
         guard !observing else { return }
         observing = true
@@ -528,6 +551,7 @@ final class LidController {
         displayCallback = batDisplayReconfiguration
         CGDisplayRegisterReconfigurationCallback(batDisplayReconfiguration,
                                                    Unmanaged.passUnretained(self).toOpaque())
+        registerPlugNotifications()
         lastClosed = lidClosedIfKnown()
         lastDeliveredClosed = lastClosed
         if pmsetHold { startHoldTimer() } // restart watchdog after stop/start (audit F2)
@@ -575,6 +599,8 @@ final class LidController {
             IOObjectRelease(notifyObject)
             notifyObject = 0
         }
+        for iter in plugIterators { IOObjectRelease(iter) }
+        plugIterators.removeAll()
         if let port = notifyPort {
             let source = IONotificationPortGetRunLoopSource(port).takeUnretainedValue()
             CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
@@ -662,6 +688,21 @@ final class LidController {
     func sleepNow() -> Bool { Shell.runAsync("/usr/bin/pmset", ["sleepnow"]) }
 }
 
+
+/// @convention(c) plug matched callback (captures nothing).
+private func batDeviceMatched(_ userInfo: UnsafeMutableRawPointer?, _ iterator: io_iterator_t) {
+    guard let userInfo else { return }
+    let controller = Unmanaged<LidController>.fromOpaque(userInfo).takeUnretainedValue()
+    var entry = IOIteratorNext(iterator)
+    while entry != 0 {
+        var nameBuf = [CChar](repeating: 0, count: 128)
+        _ = IOObjectGetClass(entry, &nameBuf)
+        let className = String(cString: nameBuf)
+        IOObjectRelease(entry)
+        DispatchQueue.main.async { [weak controller] in controller?.deliverDevicePlugged(className) }
+        entry = IOIteratorNext(iterator)
+    }
+}
 
 /// @convention(c) display reconfiguration handler (captures nothing).
 private func batDisplayReconfiguration(_: CGDirectDisplayID, flags: CGDisplayChangeSummaryFlags, userInfo: UnsafeMutableRawPointer?) {

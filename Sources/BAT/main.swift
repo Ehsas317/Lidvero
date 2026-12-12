@@ -996,6 +996,66 @@ enum CLI {
             eD.handleUnlock()
         }
 
+        // A18. Wave B batch 1: per-port yank/counter tamper, adapter swap,
+        // device-plug push. Locked+idle checks; plug-in alone only logs.
+        do {
+            let eW = makeEngine([outcome(.notFound)])
+            var sW = eW.settings; sW.warningSeconds = 30; eW.settings = sW
+            eW.lockStateProvider = { true }
+            eW.handlePortSnapshot(["Port-USB-C@2": Engine.PortState(active: true, plugEvents: 42)])
+            let baseIdle = eW.state == .idle
+            eW.handlePortSnapshot(["Port-USB-C@2": Engine.PortState(active: false, plugEvents: 43)])
+            let yankWarning = await poll(eW, until: { $0 == .warning }, timeout: 3)
+            expect("Port yank while locked checks -> WARNING",
+                   baseIdle && yankWarning,
+                   "state=\(eW.state.rawValue)")
+            eW.handleUnlock()
+        }
+        do {
+            let eW2 = makeEngine([outcome(.notFound)])
+            var sW2 = eW2.settings; sW2.warningSeconds = 30; eW2.settings = sW2
+            eW2.lockStateProvider = { true }
+            eW2.handlePortSnapshot(["Port-USB-C@2": Engine.PortState(active: true, plugEvents: 10)])
+            eW2.handlePortSnapshot(["Port-USB-C@2": Engine.PortState(active: true, plugEvents: 12)])
+            let counterWarning = await poll(eW2, until: { $0 == .warning }, timeout: 3)
+            expect("Plug-counter jump while locked checks -> WARNING",
+                   counterWarning,
+                   "state=\(eW2.state.rawValue)")
+            eW2.handleUnlock()
+            // Plug-in alone never checks.
+            let eW3 = makeEngine([])
+            eW3.lockStateProvider = { true }
+            eW3.handlePortSnapshot(["Port-USB-C@1": Engine.PortState(active: false, plugEvents: 22)])
+            eW3.handlePortSnapshot(["Port-USB-C@1": Engine.PortState(active: true, plugEvents: 23)])
+            expect("Port plug-in alone does not check",
+                   eW3.state == .idle,
+                   "state=\(eW3.state.rawValue)")
+        }
+        do {
+            let eAd = makeEngine([outcome(.notFound)])
+            var sAd = eAd.settings; sAd.warningSeconds = 30; eAd.settings = sAd
+            eAd.lockStateProvider = { true }
+            eAd.handleAdapterFingerprint("SERIAL-A")
+            let baseIdleAd = eAd.state == .idle
+            eAd.handleAdapterFingerprint("SERIAL-B")
+            let adWarning = await poll(eAd, until: { $0 == .warning }, timeout: 3)
+            expect("Adapter serial change while locked checks -> WARNING",
+                   baseIdleAd && adWarning,
+                   "state=\(eAd.state.rawValue)")
+            eAd.handleUnlock()
+        }
+        do {
+            let ePlug = makeEngine([outcome(.notFound)])
+            var sPlug = ePlug.settings; sPlug.warningSeconds = 30; ePlug.settings = sPlug
+            ePlug.lockStateProvider = { true }
+            ePlug.handleDevicePlugged(className: "IOUSBHostDevice")
+            let plugWarning = await poll(ePlug, until: { $0 == .warning }, timeout: 3)
+            expect("Device plugged while locked checks -> WARNING",
+                   plugWarning,
+                   "state=\(ePlug.state.rawValue)")
+            ePlug.handleUnlock()
+        }
+
         // A5. Cleanup idempotence / stale-ID: literal cleanup(episodeID:...) is private in
         // Engine.swift (no internal/testing seam), and every internal caller guards on the
         // current episodeID before calling it, so a second/stale call cannot be issued from

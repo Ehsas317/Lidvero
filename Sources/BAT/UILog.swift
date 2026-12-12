@@ -279,6 +279,17 @@ enum LogEventMapper {
         case "display_reconfigured":
             return .init(category: .system, plainText: "Display configuration changed")
 
+        case "device_plugged":
+            return .init(category: .checks, plainText: "A device was plugged in")
+        case "port_unplugged":
+            return .init(category: .checks, plainText: "A cable was unplugged")
+        case "port_plugged":
+            return .init(category: .system, plainText: "A cable was plugged in")
+        case "port_plug_event":
+            return .init(category: .system, plainText: "Cable plug events changed")
+        case "adapter_changed":
+            return .init(category: .checks, plainText: "Charger changed")
+
         default:
             // Known-but-internal events get a short sentence by prefix; truly
             // unknown names fall through to the raw name (never a crash).

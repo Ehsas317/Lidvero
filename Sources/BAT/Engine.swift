@@ -84,6 +84,14 @@ final class Engine {
     private var pairedBaseline: Set<String>?
     private var connectedBaseline: Set<String>?
     private var lastBTSampleAt = Date.distantPast
+    private var lastPortSampleAt = Date.distantPast
+    private(set) var portBaseline: [String: PortState]?
+    private(set) var adapterBaselineSerial: String?
+    private var lastPortCheckAt = Date.distantPast
+    private var lastPlugCheckAt = Date.distantPast
+    /// Injectable port/adapter seams for selftests.
+    var portSnapshotProvider: (() -> [String: PortState])?
+    var adapterFingerprintProvider: (() -> String?)?
     /// Injectable paired-BT seam for selftests.
     var pairedBTProvider: (() -> (paired: Set<String>, connected: Set<String>))?
     private var idleTimer: Timer?
@@ -270,6 +278,7 @@ final class Engine {
         lid.onLidClosed = { [weak self] in Task { @MainActor in self?.handleLidClosed() } }
         lid.onLidOpened = { [weak self] in Task { @MainActor in self?.handleLidOpened() } }
         lid.onDisplayAdded = { [weak self] in Task { @MainActor in self?.handleDisplayAdded() } }
+        lid.onDevicePlugged = { [weak self] className in Task { @MainActor in self?.handleDevicePlugged(className: className) } }
         lid.onExternalDisplayRemovedWhileClosed = { [weak self] in Task { @MainActor in self?.handleLidClosed() } }
         lid.startObserving()
         lidClosedNow = lid.lidClosed()
@@ -724,6 +733,11 @@ final class Engine {
             let sample = pairedBTProvider?() ?? currentPairedBT()
             handlePairedBTSample(paired: sample.paired, connected: sample.connected)
         }
+        if Date().timeIntervalSince(lastPortSampleAt) > 5 {
+            lastPortSampleAt = Date()
+            handlePortSnapshot(portSnapshotProvider?() ?? currentPortSnapshot())
+            handleAdapterFingerprint(adapterFingerprintProvider?() ?? currentAdapterSerial())
+        }
         // Angle only matters with the lid shut / episode live; input-poke
         // counters also matter at idle+lid-open+locked (login screen).
         let pokeRelevant = lidClosedNow || state != .idle || currentLockState() == true
@@ -969,6 +983,102 @@ final class Engine {
         runCheck(trigger: "display_added")
     }
 
+    // MARK: - Wave B batch 1 (per-port charger fingerprint, plug push)
+
+    struct PortState: Equatable {
+        var active: Bool
+        var plugEvents: Int
+    }
+
+    /// Per-port USB-C/MagSafe state from IOPort registry entries (public
+    /// reads): catches PD-only cables the USB-device probe cannot see.
+    private func currentPortSnapshot() -> [String: PortState] {
+        var out: [String: PortState] = [:]
+        var iter: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOPort"), &iter) == KERN_SUCCESS else { return out }
+        defer { IOObjectRelease(iter) }
+        while case let entry = IOIteratorNext(iter), entry != 0 {
+            var nameBuf = [CChar](repeating: 0, count: 128)
+            IORegistryEntryGetName(entry, &nameBuf)
+            let name = String(cString: nameBuf)
+            let active = (IORegistryEntryCreateCFProperty(entry, "ConnectionActive" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Bool) ?? false
+            let plugs = (IORegistryEntryCreateCFProperty(entry, "Plug Event Count" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber)?.intValue ?? 0
+            out[name] = PortState(active: active, plugEvents: plugs)
+            IOObjectRelease(entry)
+        }
+        return out
+    }
+
+    private func currentAdapterSerial() -> String? {
+        let battery = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
+        guard battery != 0 else { return nil }
+        defer { IOObjectRelease(battery) }
+        guard let prop = IORegistryEntryCreateCFProperty(battery, "AdapterDetails" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSDictionary,
+              let serial = prop["SerialString"] as? String, !serial.isEmpty else { return nil }
+        return serial
+    }
+
+    /// Owner-present evidence (unlock / phone FOUND): ports + adapter are baseline.
+    private func learnPortBaseline() {
+        portBaseline = portSnapshotProvider?() ?? currentPortSnapshot()
+        if let serial = adapterFingerprintProvider?() ?? currentAdapterSerial() {
+            adapterBaselineSerial = serial
+        }
+    }
+
+    /// Per-port diff: cable yank or plug-counter jump while locked =
+    /// physical handling — check. Plug-in alone is logged only.
+    func handlePortSnapshot(_ snapshot: [String: PortState]) { // internal: selftest drives it
+        guard let baseline = portBaseline else { portBaseline = snapshot; return }
+        var yanked: String?
+        var counterJumped: String?
+        for (name, now) in snapshot {
+            guard let was = baseline[name] else { continue }
+            if was.active && !now.active { yanked = name }
+            if now.plugEvents - was.plugEvents >= 2 { counterJumped = name }
+            if !was.active && now.active {
+                EventLog.log(event: "port_plugged", fields: ["port": name])
+            }
+        }
+        portBaseline = snapshot
+        if let yanked {
+            EventLog.log(event: "port_unplugged", fields: ["port": yanked])
+        } else if let counterJumped {
+            EventLog.log(event: "port_plug_event", fields: ["port": counterJumped])
+        }
+        let tampered = yanked != nil || counterJumped != nil
+        guard tampered, !snoozed, state == .idle, currentLockState() == true else { return }
+        guard Date().timeIntervalSince(lastPortCheckAt) > 10 else { return }
+        lastPortCheckAt = Date()
+        runCheck(trigger: yanked != nil ? "port_unplug" : "port_counter")
+    }
+
+    /// Adapter identity (serial) diff: a swap while locked means someone
+    /// changed chargers on the unattended Mac — check. One event per swap.
+    func handleAdapterFingerprint(_ serial: String?) { // internal: selftest drives it
+        guard let serial, !serial.isEmpty else { return }
+        guard let baseline = adapterBaselineSerial else { adapterBaselineSerial = serial; return }
+        guard serial != baseline else { return }
+        EventLog.log(event: "adapter_changed", fields: ["from": baseline, "to": serial])
+        adapterBaselineSerial = serial
+        guard !snoozed, state == .idle, currentLockState() == true else { return }
+        guard Date().timeIntervalSince(lastPortCheckAt) > 10 else { return }
+        lastPortCheckAt = Date()
+        runCheck(trigger: "adapter_change")
+    }
+
+    /// Push from IOService matching (USB/HID/block-storage arrival).
+    /// Locked + idle = physical interaction — check now (the check's USB
+    /// probe classifies next). Wake-storm suppressed by the grace gate.
+    func handleDevicePlugged(className: String) { // internal: selftest drives it
+        EventLog.log(checkID: episodeID, event: "device_plugged", fields: ["class": className])
+        guard !snoozed, state == .idle, currentLockState() == true else { return }
+        guard Date().timeIntervalSince(lastPlugCheckAt) > 10,
+              Date().timeIntervalSince(lastWakeAt) > 6 else { return }
+        lastPlugCheckAt = Date()
+        runCheck(trigger: "device_plug")
+    }
+
     func handleLidAngleSample(_ angle: Int?) { // internal: selftest drives crossings directly
         guard let angle else { return }
         let prev = lastLidAngle
@@ -1015,6 +1125,7 @@ final class Engine {
         lockCheckWork?.cancel(); lockCheckWork = nil // unlock beats the delayed lock-check
         lastInputCounters = nil; lastPokeAt = Date.distantPast // next sample re-baselines
         learnHomeNetworkTuple() // owner present: current network is home
+        learnPortBaseline() // owner present: ports/adapter are baseline
         if state == .checking {
             EventLog.log(checkID: episodeID, event: "check_cancelled_unlock")
             cleanup(episodeID: teardownEpisodeID(), reason: "unlocked", destination: .idle)
@@ -1194,6 +1305,7 @@ final class Engine {
         case .found:
             EventLog.log(checkID: episodeID, event: "phone_found")
             learnHomeNetworkTuple() // owner present: current network is home
+            learnPortBaseline() // owner present: ports/adapter are baseline
             cleanup(episodeID: episodeID, reason: "found", destination: .sleep)
         case .notFound:
             // Transition immediately; notification is fire-and-forget in
