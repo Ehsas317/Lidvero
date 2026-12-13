@@ -228,6 +228,13 @@ final class Engine {
     private var wasOnAC: Bool?
     private var batteryNotifyBucket = -1
     private var lastInputAt = Date()
+    /// Idle-seconds seam for selftest (A40): nil ⇒ live CGEventSource +
+    /// lastInputAt computation in checkIdleGuard.
+    var idleSecondsProvider: (() -> TimeInterval)?
+    /// Idle-guard latch: set on fire, cleared when a tick observes input
+    /// activity (idle ≤ threshold) or on unlock — one page per idle
+    /// period instead of every 60 s while away (found live 2026-12-13).
+    private var idleGuardLatched = false
     /// Wake-transition guard: lock reads flap (absent key) for seconds
     /// after a wake — battery lid-close / AC-unplug forced sleeps hit this
     /// (production 2026-12-12: siren cancelled as "unlocked" 2 s in).
@@ -613,20 +620,33 @@ final class Engine {
         resumeProtectionAfterSnooze()
     }
 
-    private func checkIdleGuard() {
-        guard !dryRun, state == .idle, !lidClosedNow, !snoozed,
+    func checkIdleGuard() { // internal: selftest drives it (A40)
+        guard state == .idle, !lidClosedNow, !snoozed,
               settings.idleGuardMinutes > 0, !hasExternalDisplay() else { return }
         // Lidvero never locks the screen itself (owner, 2026-12-13): it only
         // re-checks once the owner/macOS already locked it.
         guard currentLockState() == true else { return }
         // Global NSEvent monitors are permission-gated; if undelivered, lastInputAt
         // goes stale and would false-trigger. CGEventSource HID idle needs no monitor trust.
-        let cgIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .null)
-        let idleSeconds = min(Date().timeIntervalSince(lastInputAt), cgIdle > 0 ? cgIdle : .infinity)
-        if idleSeconds > Double(settings.idleGuardMinutes * 60) {
-            EventLog.log(event: "idle_guard_triggered", fields: ["idleSeconds": idleSeconds, "minutes": settings.idleGuardMinutes])
-            runCheck(trigger: "idle_guard")
+        let idleSeconds: TimeInterval
+        if let idleSecondsProvider {
+            idleSeconds = idleSecondsProvider()
+        } else {
+            let cgIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .null)
+            idleSeconds = min(Date().timeIntervalSince(lastInputAt), cgIdle > 0 ? cgIdle : .infinity)
         }
+        // Latch: one page per idle period. Re-armed only when a tick
+        // observes activity (idle ≤ threshold) or on unlock — without
+        // this, an away-and-locked Mac re-paged every 60 s forever
+        // (live-found 2026-12-13, 15 s radio each time).
+        if idleSeconds <= Double(settings.idleGuardMinutes * 60) {
+            idleGuardLatched = false
+            return
+        }
+        guard !idleGuardLatched else { return }
+        idleGuardLatched = true
+        EventLog.log(event: "idle_guard_triggered", fields: ["idleSeconds": idleSeconds, "minutes": settings.idleGuardMinutes])
+        runCheck(trigger: "idle_guard")
     }
 
     func handleWake() { // internal: selftest drives wake matrix (pr-test audit)
@@ -862,6 +882,7 @@ final class Engine {
     func handleUnlock() {
         guard !isShutdown else { return }
         lockCheckWork?.cancel(); lockCheckWork = nil // unlock beats the delayed lock-check
+        idleGuardLatched = false // owner present: next idle period may page once
         lastInputCounters = nil; lastPokeAt = Date.distantPast // next sample re-baselines
         // Defense in depth (audit F1): presence effects (baselines, unlock
         // pause) only on a corroborated unlock — never while still locked.

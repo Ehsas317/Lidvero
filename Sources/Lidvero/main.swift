@@ -1884,6 +1884,30 @@ enum CLI {
                    ok && pinned, "detail=\(detail) pinned=\(pinned)")
         }
 
+        // A40. Idle-guard latch (live-found): one page per idle period, not
+        // one per 60s tick while away; input activity re-arms it.
+        do {
+            let eIG = makeEngine([outcome(.notFound), outcome(.notFound)])
+            var sIG = eIG.settings; sIG.idleGuardMinutes = 5; sIG.warningSeconds = 0; eIG.settings = sIG
+            eIG.lockStateProvider = { true }
+            var idleSecs: TimeInterval = 600
+            eIG.idleSecondsProvider = { idleSecs }
+            let detIG = eIG.detector as? FakeDetector
+            eIG.checkIdleGuard()
+            _ = await poll(eIG, until: { _ in (detIG?.calls ?? 0) >= 1 && eIG.state == .idle }, timeout: 5)
+            eIG.checkIdleGuard(); eIG.checkIdleGuard() // latched: must not re-page
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            let latchedCalls = detIG?.calls ?? -1
+            idleSecs = 10 // activity observed -> re-arm on next tick
+            eIG.checkIdleGuard()
+            idleSecs = 600
+            eIG.checkIdleGuard()
+            _ = await poll(eIG, until: { _ in (detIG?.calls ?? 0) >= 2 }, timeout: 5)
+            expect("A40 idle-guard latch: one page per idle period, activity re-arms",
+                   latchedCalls == 1 && (detIG?.calls ?? -1) == 2,
+                   "latched=\(latchedCalls) final=\(detIG?.calls ?? -1)")
+        }
+
         // A9. Launch reconcile branches (pr-test audit): CHECKING is
         // terminal UNKNOWN (never a siren, never a fresh page); an expired
         // WARNING goes straight to the alarm/chime end (never restarts the
