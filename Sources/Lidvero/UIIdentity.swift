@@ -82,7 +82,7 @@ enum UIIdentity {
     /// label remain as redundant coding, not the only coding.
     /// Bundled custom template (owner-approved exception, docs §7): the
     /// pre-rasterised PNG set in Resources/MenuBar (masters in
-    /// `assets/logo/`). Nil when the asset is missing (dev runs without a
+    /// `assets/logo/lidvero/`). Nil when the asset is missing (dev runs without a
     /// bundle) — callers fall back to the SF Symbols path.
     private static func bundledMenuBarTemplate(state: EngineState, armed: Bool, snoozed: Bool) -> NSImage? {
         let base: String
@@ -104,36 +104,56 @@ enum UIIdentity {
         return nil
     }
 
+    private struct MenuBarImageKey: Hashable {
+        var state: EngineState
+        var armed: Bool
+        var snoozed: Bool
+        var pointSize: CGFloat
+    }
+
+    // Main-thread only (both callers are `UIController`, @MainActor, and
+    // only assign the result — never mutate it), so a plain dictionary
+    // needs no lock. Built once per (state, armed, snoozed, pointSize)
+    // variant, bundled-template and SF-fallback alike; the shared instance
+    // is returned thereafter.
+    private static var menuBarImageCache: [MenuBarImageKey: NSImage] = [:]
+
     static func menuBarImage(state: EngineState, armed: Bool, snoozed: Bool, pointSize: CGFloat = 18) -> NSImage {
+        let key = MenuBarImageKey(state: state, armed: armed, snoozed: snoozed, pointSize: pointSize)
+        if let cached = menuBarImageCache[key] { return cached }
+        let image: NSImage
         if pointSize == 18, let custom = bundledMenuBarTemplate(state: state, armed: armed, snoozed: snoozed) {
-            return custom
-        }
-        let name: String
-        let weight: NSFont.Weight
-        switch state {
-        case .alarming, .warning:
-            name = statusSymbol(for: state)
-            weight = .semibold
-        case .checking:
-            name = statusSymbol(for: state)
-            weight = .bold
-        case .idle, .recovering:
-            if snoozed {
-                name = snoozedSymbolName
+            image = custom
+        } else {
+            let name: String
+            let weight: NSFont.Weight
+            switch state {
+            case .alarming, .warning:
+                name = statusSymbol(for: state)
                 weight = .semibold
-            } else if armed {
-                name = menuBarSymbolName
-                weight = .regular
-            } else {
-                name = "shield"
-                weight = .semibold
+            case .checking:
+                name = statusSymbol(for: state)
+                weight = .bold
+            case .idle, .recovering:
+                if snoozed {
+                    name = snoozedSymbolName
+                    weight = .semibold
+                } else if armed {
+                    name = menuBarSymbolName
+                    weight = .regular
+                } else {
+                    name = "shield"
+                    weight = .semibold
+                }
             }
+            // `circle.fill` is available on every macOS ≥ 13, so this cannot fail
+            // in practice; the empty image is the never-crash last resort.
+            image = templateImage(named: name, pointSize: pointSize, weight: weight)
+                ?? templateImage(named: "circle.fill", pointSize: pointSize)
+                ?? NSImage()
         }
-        // `circle.fill` is available on every macOS ≥ 13, so this cannot fail
-        // in practice; the empty image is the never-crash last resort.
-        return templateImage(named: name, pointSize: pointSize, weight: weight)
-            ?? templateImage(named: "circle.fill", pointSize: pointSize)
-            ?? NSImage()
+        menuBarImageCache[key] = image
+        return image
     }
 
     // MARK: Phone evidence → symbol

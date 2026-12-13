@@ -176,6 +176,7 @@ final class SensorPanelView: NSView {
     }
 
     func update(rows newRows: [Row]) {
+        guard newRows != rows else { return }
         rows = newRows
         let incomingIDs = Set(newRows.map(\.id))
         for id in rowOrder where !incomingIDs.contains(id) {

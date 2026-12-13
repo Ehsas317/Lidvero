@@ -186,7 +186,33 @@ extension Engine {
 
     func sensorState() -> SensorState {
         var state = SensorState()
-        state.lidAngle = currentLidAngle()
+        // Lid angle via the TTL cache, never a blocking HID read on this
+        // (main-actor) path: fresh (≤1 s) cache wins; on a miss return the
+        // last known cached value (nil when the cache is empty → the UI
+        // honestly shows Unavailable) and dispatch one utility-queue
+        // force-fresh read that refreshes panels only if the value moved.
+        // Deliberately NOT `lastLidAngle`: that poller is relevance-gated
+        // and may be stale/nil at idle-open. The provider/dryRun seams keep
+        // their synchronous semantics (selftest hermeticity).
+        if let lidAngleProvider {
+            state.lidAngle = lidAngleProvider()
+        } else if dryRun {
+            state.lidAngle = nil
+        } else if let cached = lid.cachedLidAngle(maxAge: 1.0) {
+            state.lidAngle = cached
+        } else {
+            let shown = lid.cachedLidAngle(maxAge: .infinity)
+            state.lidAngle = shown
+            nonisolated(unsafe) let lid = self.lid
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                // A concurrent read may already have refreshed the cache.
+                let fresh = lid.cachedLidAngle(maxAge: 1.0) ?? lid.lidAngleDegrees()
+                Task { @MainActor in
+                    guard let self, let fresh, fresh != shown else { return }
+                    self.onChange?() // changed() is private to Engine.swift; onChange is its body
+                }
+            }
+        }
         state.motionState = cmaSensor?.currentState
         state.motionAvailable = cmaSensor?.isAvailable ?? false
         state.imuAvailable = imuSensor?.isAvailable ?? false

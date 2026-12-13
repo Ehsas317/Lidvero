@@ -134,6 +134,21 @@ enum Motion {
     private static let alarmPulseKey = "motion.alarmPulse"
     private static let stateTintKey = "motion.stateTint"
 
+    // Per-view `transitionState` generation counters (main-thread only,
+    // like every helper here): each swap bumps its view's generation and
+    // the exit completion captures it, no-oping when stale — so a rapid
+    // A→B→C sequence can never let B's completion swap text or strip C's
+    // transforms. Keys are never pruned; pill views are long-lived and one
+    // Int per view is the whole cost.
+    private static var transitionGenerations: [ObjectIdentifier: Int] = [:]
+
+    private static func bumpTransitionGeneration(for view: NSView) -> Int {
+        let id = ObjectIdentifier(view)
+        let next = (transitionGenerations[id] ?? 0) + 1
+        transitionGenerations[id] = next
+        return next
+    }
+
     /// Presentation-only transform scaling about the layer's top-left
     /// corner (non-flipped layer coords, matching the dashboard's plain
     /// NSView root; `b.maxY` is the top edge).
@@ -225,6 +240,7 @@ enum Motion {
     static func transitionState(to text: String? = nil, tint: NSColor? = nil,
                                 in view: NSTextField, duration: Token = .standard) {
         if reducedMotionEnabled {
+            _ = bumpTransitionGeneration(for: view) // invalidate any pending animated swap
             if let text { view.stringValue = text }
             if let tint { view.backgroundColor = tint }
             view.alphaValue = 1
@@ -242,6 +258,9 @@ enum Motion {
             view.backgroundColor = tint
         }
         guard let text, view.stringValue != text else { return }
+        // Bump only once a swap actually starts: a tint-only/same-text call
+        // must not strand a pending completion at the exit alpha.
+        let generation = bumpTransitionGeneration(for: view)
         view.wantsLayer = true
         let drift: CGFloat = 4 // transitions.dev --text-swap-translate-y
         let exitDuration = duration.duration * 0.4
@@ -253,15 +272,15 @@ enum Motion {
             exit.duration = exitDuration
             exit.timingFunction = easeInOut
             exit.fillMode = .forwards
-            exit.isRemovedOnCompletion = false
+            exit.isRemovedOnCompletion = true
             layer.add(exit, forKey: "motion.textSwapExit")
         }
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = exitDuration
             ctx.timingFunction = easeInOut
-            view.animator().alphaValue = 0.3
+            view.animator().alphaValue = 0.15
         }, completionHandler: { [weak view] in
-            guard let view else { return }
+            guard let view, transitionGenerations[ObjectIdentifier(view)] == generation else { return }
             view.stringValue = text
             if let layer = view.layer {
                 layer.removeAnimation(forKey: "motion.textSwapExit")
@@ -293,8 +312,16 @@ enum Motion {
         guard !reducedMotionEnabled else { return }
         imageView.wantsLayer = true
         guard let layer = imageView.layer else { return }
+        // Centre-pivot scale (dashboardTransform technique): translate to
+        // the bounds centre, scale, translate back — a bare MakeScale
+        // drifts the glyph ~2.4pt toward a corner as it grows.
+        let bounds = layer.bounds
+        var centreScale = CATransform3DIdentity
+        centreScale = CATransform3DTranslate(centreScale, bounds.midX, bounds.midY, 0)
+        centreScale = CATransform3DScale(centreScale, 0.6, 0.6, 1)
+        centreScale = CATransform3DTranslate(centreScale, -bounds.midX, -bounds.midY, 0)
         let scale = CABasicAnimation(keyPath: "transform")
-        scale.fromValue = NSValue(caTransform3D: CATransform3DMakeScale(0.6, 0.6, 1))
+        scale.fromValue = NSValue(caTransform3D: centreScale)
         scale.toValue = NSValue(caTransform3D: CATransform3DIdentity)
         scale.timingFunction = easeInOut
         let fade = CABasicAnimation(keyPath: "opacity")

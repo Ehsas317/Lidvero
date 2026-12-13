@@ -37,6 +37,10 @@ final class LidController {
     private var lidAngleManager: IOHIDManager?
     private var lidAngleDevice: IOHIDDevice?
     private let lidAngleLock = NSLock()
+    /// Last successful HID read, updated by every successful
+    /// `lidAngleDegrees()` read; served by `cachedLidAngle(maxAge:)`
+    /// so dashboard refreshes never block on the HID lock.
+    private var lastLidAngleRead: (value: Int, at: Date)?
     private var stopped = false
 
     init(reconcileOwnedHold: Bool = true) {
@@ -104,7 +108,10 @@ final class LidController {
         lidAngleLock.lock(); defer { lidAngleLock.unlock() }
         if lidAngleDevice == nil { openLidAngleDeviceLocked() }
         guard let device = lidAngleDevice else { return nil }
-        if let deg = readLidAngleLocked(device) { return deg }
+        if let deg = readLidAngleLocked(device) {
+            lastLidAngleRead = (value: deg, at: Date())
+            return deg
+        }
         // Stale handle: reset so the next call re-scans.
         IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone))
         lidAngleDevice = nil
@@ -113,6 +120,16 @@ final class LidController {
             lidAngleManager = nil
         }
         return nil
+    }
+
+    /// Last successful read if it is at most `maxAge` old, else nil.
+    /// Never touches the HID device (only the lock + timestamp), so it is
+    /// safe on the main thread; `lidAngleDegrees()` stays the force-fresh
+    /// read for peek/close safety paths.
+    func cachedLidAngle(maxAge: TimeInterval) -> Int? {
+        lidAngleLock.lock(); defer { lidAngleLock.unlock() }
+        guard let last = lastLidAngleRead, Date().timeIntervalSince(last.at) <= maxAge else { return nil }
+        return last.value
     }
 
     private func readLidAngleLocked(_ device: IOHIDDevice) -> Int? {
