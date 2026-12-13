@@ -201,6 +201,13 @@ final class Engine {
     /// `handleLidOpened()` so tests can simulate a still-closed lid.
     var lidClosedProvider: (() -> Bool)?
 
+    /// External-display seam (mirrors lidClosedProvider): CI runners expose
+    /// a virtual display, which would dock-skip every lid-close test.
+    /// Tests pin this false; the live probe is authoritative in production.
+    var externalDisplayProvider: (() -> Bool)?
+
+    private func hasExternalDisplay() -> Bool { externalDisplayProvider?() ?? lid.hasExternalDisplay() }
+
     private func lidIsClosed() -> Bool { lidClosedProvider?() ?? lid.lidClosed() }
 
     /// Injectable lid-angle seam for selftests; nil provider ⇒ live HID
@@ -382,7 +389,7 @@ final class Engine {
         if reconcilePersistedEpisodeAtLaunch() {
             refreshArmed()
         } else if lidClosedNow {
-            if lid.hasExternalDisplay() {
+            if hasExternalDisplay() {
                 // Docked: no check, no sleep — a desktop on an external display
                 // must stay up. The hold was already reset above.
                 refreshArmed()
@@ -392,7 +399,7 @@ final class Engine {
                 // run one bounded check, then cleanup releases + sleeps.
                 runCheck(trigger: "lid_close")
             }
-        } else if !lid.hasExternalDisplay(), !snoozed {
+        } else if !hasExternalDisplay(), !snoozed {
             _ = lid.applyHold(); refreshArmed()
         }
         alarm.setCustomSiren(path: settings.customSirenPath)
@@ -449,7 +456,7 @@ final class Engine {
             return
         }
         if wasAC == true, nowAC == false, settings.checkOnPowerDisconnect, !snoozed,
-           state == .idle, !lidClosedNow, !lid.hasExternalDisplay() {
+           state == .idle, !lidClosedNow, !hasExternalDisplay() {
             runCheck(trigger: "power_disconnect")
             return
         }
@@ -551,7 +558,7 @@ final class Engine {
             return
         }
         // Snoozed: never silently re-arm (battery-floor sleep above still allowed).
-        guard !snoozed, state == .idle, !lid.lidClosed(), !lid.hasExternalDisplay() else { return }
+        guard !snoozed, state == .idle, !lid.lidClosed(), !hasExternalDisplay() else { return }
         // A snooze that has expired must bring the recorder and the remote
         // control back with the lid hold (see resumeProtectionAfterSnooze).
         resumeProtectionAfterSnooze()
@@ -559,7 +566,7 @@ final class Engine {
 
     private func checkIdleGuard() {
         guard !dryRun, state == .idle, !lidClosedNow, !snoozed,
-              settings.idleGuardMinutes > 0, !lid.hasExternalDisplay() else { return }
+              settings.idleGuardMinutes > 0, !hasExternalDisplay() else { return }
         // Global NSEvent monitors are permission-gated; if undelivered, lastInputAt
         // goes stale and would false-trigger. CGEventSource HID idle needs no monitor trust.
         let cgIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .null)
@@ -713,7 +720,7 @@ final class Engine {
             EventLog.log(event: "skipped_snoozed")
             return
         }
-        if lid.hasExternalDisplay() {
+        if hasExternalDisplay() {
             // Docked desk use: skip the check entirely (spec §4).
             if !dryRun { lid.releaseHold() }
             refreshArmed()
@@ -772,7 +779,7 @@ final class Engine {
         }
         if state == .recovering { state = .idle } // latch cleared above; rejoin idle handling
         guard state == .idle else { return }
-        if !dryRun, !lid.hasExternalDisplay(), !snoozed { _ = lid.applyHold() }
+        if !dryRun, !hasExternalDisplay(), !snoozed { _ = lid.applyHold() }
         refreshArmed()
         if settings.checkOnLidOpen { runCheck(trigger: "lid_open") }
         else { EventLog.log(event: "lid_opened") }
@@ -1326,7 +1333,7 @@ final class Engine {
             EventLog.log(checkID: episodeID, event: "lid_angle_close_marked", fields: ["angle": degrees, "threshold": settings.lidCloseAngleDegrees])
             return
         }
-        guard !snoozed, !awaitingLidOpenAfterEpisode, state == .idle, !lid.hasExternalDisplay() else {
+        guard !snoozed, !awaitingLidOpenAfterEpisode, state == .idle, !hasExternalDisplay() else {
             EventLog.log(event: "lid_angle_close_ignored", fields: ["state": state.rawValue, "angle": degrees])
             return
         }
@@ -1347,7 +1354,7 @@ final class Engine {
                 EventLog.log(event: "lid_peek_ignored", fields: ["state": state.rawValue, "angle": degrees])
                 return
             }
-            if lid.hasExternalDisplay() {
+            if hasExternalDisplay() {
                 EventLog.log(event: "lid_peek_ignored", fields: ["state": state.rawValue, "angle": degrees, "detail": "docked"])
                 return
             }
@@ -1635,7 +1642,7 @@ final class Engine {
         }
         pendingLidCloseAt = nil
         acquireEpisodeAssertion(episodeID: id, state: "CHECKING")
-        if !dryRun, !lid.hasExternalDisplay() { _ = lid.applyHold() } // episode-start hold (audit S9#2)
+        if !dryRun, !hasExternalDisplay() { _ = lid.applyHold() } // episode-start hold (audit S9#2)
         episodeDeadlineWall = episodeStartedWall.addingTimeInterval(watchdogSeconds)
         episodeDurationSeconds = watchdogSeconds
         writeJournal(state: "CHECKING")
@@ -1909,7 +1916,7 @@ final class Engine {
     /// would say ARMED while the mic stayed off and remote control stayed
     /// dead until the owner toggled the arm manually.
     private func resumeProtectionAfterSnooze() {
-        guard !dryRun, !snoozed, state == .idle, !lid.lidClosed(), !lid.hasExternalDisplay() else { return }
+        guard !dryRun, !snoozed, state == .idle, !lid.lidClosed(), !hasExternalDisplay() else { return }
         if !lid.isArmed { _ = lid.applyHold() }
         startRecorderIfEnabled()
         startTelegramPollingIfNeeded()
@@ -2820,7 +2827,7 @@ final class Engine {
         // ends so movement/info watches keep running while closed (owner,
         // 2026-12-13: closed lid + phone away + laptop gains speed must
         // still siren). Released on unlock/disarm/battery floor as usual.
-        let retainHold = armed && !snoozed && lidClosedNow && reason != "battery_floor" && !lid.hasExternalDisplay()
+        let retainHold = armed && !snoozed && lidClosedNow && reason != "battery_floor" && !hasExternalDisplay()
         if !dryRun {
             if retainHold {
                 EventLog.log(checkID: episodeID, event: "hold_retained_armed_closed")
@@ -2847,10 +2854,10 @@ final class Engine {
 
         // Effective destination: caller asserts, physical lid re-checked.
         var effective = destination
-        if destination == .idle, lidClosedNow, !lid.hasExternalDisplay() {
+        if destination == .idle, lidClosedNow, !hasExternalDisplay() {
             EventLog.log(checkID: episodeID, event: "cleanup_destination_fallthrough_sleep", fields: ["reason": reason])
             effective = .sleep
-        } else if destination == .sleep, !lidClosedNow || lid.hasExternalDisplay() {
+        } else if destination == .sleep, !lidClosedNow || hasExternalDisplay() {
             EventLog.log(checkID: episodeID, event: "cleanup_destination_fallthrough_idle", fields: ["reason": reason])
             effective = .idle
         }
@@ -2922,7 +2929,7 @@ final class Engine {
             state = .idle
             EventLog.log(event: "idle", fields: ["reason": reason])
             lidClosedNow = lid.lidClosed()
-            if !dryRun, !lidClosedNow, !lid.hasExternalDisplay(), !snoozed { _ = lid.applyHold() }
+            if !dryRun, !lidClosedNow, !hasExternalDisplay(), !snoozed { _ = lid.applyHold() }
             refreshArmed()
         }
     }
@@ -2951,7 +2958,7 @@ final class Engine {
                     case .notObserved:
                         if retried {
                             EventLog.log(event: "sleep_retry_failed", fields: ["reason": reason])
-                        } else if self.lid.lidClosed(), !self.lid.hasExternalDisplay() {
+                        } else if self.lid.lidClosed(), !self.hasExternalDisplay() {
                             if self.lid.sleepNow() {
                                 self.scheduleSleepVerify(episodeID: episodeID, reason: reason, verifyAfter: Date(), retried: true)
                             } else {
@@ -2989,7 +2996,7 @@ final class Engine {
         EventLog.log(checkID: episodeID, event: "idle_assertion_refreshed", fields: [
             "event": event, "ok": ok, "refCount": lid.idleAssertionRefCount,
         ])
-        if lid.lidClosed(), !lid.hasExternalDisplay() {
+        if lid.lidClosed(), !hasExternalDisplay() {
             var reapplied = false
             if !dryRun {
                 // Always re-apply: the wake may have cleared the hold even
@@ -3063,7 +3070,7 @@ final class Engine {
         }
 
         // Docked wins over every resume branch (§2 step 3).
-        if lid.hasExternalDisplay() {
+        if hasExternalDisplay() {
             alarm.stopSiren()
             noteSavedAudioUnavailable(journal)
             _ = EpisodeJournalStore.clear(episodeID: id)
@@ -3187,7 +3194,7 @@ final class Engine {
             watchdogWork?.cancel(); warningWork?.cancel(); confirmWork?.cancel(); confirmWork = nil
             confirmWatchdogWork?.cancel(); confirmWatchdogWork = nil
             wakeRecheckWork?.cancel(); wakeRecheckWork = nil
-            if !dryRun, !lid.hasExternalDisplay() { _ = lid.applyHold() }
+            if !dryRun, !hasExternalDisplay() { _ = lid.applyHold() }
             EventLog.log(checkID: id, event: "panic_escalated_from_warning")
             episodeLidCloseAttempted = true // manual panic: owner-explicit, exempt from the siren rule
             state = .alarming
@@ -3216,7 +3223,7 @@ final class Engine {
         lockFallbackArmed = locked != true
         lidClosedAtStart = lidClosedNow
         acquireEpisodeAssertion(episodeID: id, state: "ALARMING")
-        if !dryRun, !lid.hasExternalDisplay() { _ = lid.applyHold() } // panic episodes hold too (audit S9#2)
+        if !dryRun, !hasExternalDisplay() { _ = lid.applyHold() } // panic episodes hold too (audit S9#2)
         EventLog.log(checkID: id, event: "panic_started")
         state = .alarming
         lastAlarmAt = Self.stamp()
@@ -3253,7 +3260,7 @@ final class Engine {
     func armNow() {
         if snoozed { EventLog.log(event: "snooze_cleared") }
         settings.snoozedUntil = nil
-        if !dryRun, !lid.hasExternalDisplay() { _ = lid.applyHold() }
+        if !dryRun, !hasExternalDisplay() { _ = lid.applyHold() }
         refreshArmed()
         alarm.setCustomSiren(path: settings.customSirenPath)
         startRecorderIfEnabled()

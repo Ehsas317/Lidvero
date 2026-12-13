@@ -315,6 +315,7 @@ enum CLI {
             // being locked/unlocked (2026-12-12 flake when run locked).
             // Tests that care override lockStateProvider after makeEngine.
             e.lockStateProvider = { false }
+            e.externalDisplayProvider = { false }
             return e
         }
         func poll(_ engine: Engine, until pred: @escaping (EngineState) -> Bool, timeout: Double = 5) async -> Bool {
