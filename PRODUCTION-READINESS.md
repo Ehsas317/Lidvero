@@ -14,6 +14,12 @@ count, screenshot, probe).
 - [ ] Release-readiness audit (first-run, upgrade, uninstall, crash drills)
 - [ ] Debate: Turn 2 verdicts (A running, C pending), then Turn 3 (C proposes)
 
+## Debate verdicts (discussion.md, complete 2026-12-13)
+
+- [x] T1 ADD Phase 1 only: `phone_found_weak` log-only measurement (nil-RSSI = unmeasured). Phase 2 recheck: DON'T ADD (needs measured rarity + re-debate)
+- [x] T2 ADD: facts-with-ages (`lastCheckDate` ×7 writes incl. UNKNOWN, `check_result` from testPageNow/enroll, dashboard age suffix, CLI status age+screenlock+snooze; no PROVEN)
+- [x] T3 ADD: delete `unknownSirens` — suppress-all both confirm paths (:1519/:1542, selftested) + exactly-once migration for stored `true`. A dissented (dead-man escalator ≥3 UNKNOWNs) — rejected as binding (impure UNKNOWN, unjournaled counter); documented upgrade path if BT-stack silence bites
+
 ## Safety backlog (from audits)
 
 - [ ] F3: recovered ALARMING journal — re-page-confirm before resuming siren (spec pending)
@@ -38,6 +44,9 @@ count, screenshot, probe).
 - [ ] Timer tolerances (hold 30 s tol 5; siren reapply tol 0.1)
 
 ## Live hardware evidence
+
+- [ ] **Page latency 3× nominal (found live)**: real BT page = 15.38s vs 5s `pageTimeoutSeconds` setting (chaos F9 confirmed on hardware). Lid-close→siren worst case ≈ 60–70s (3 retries + confirm). Settings/watchdog math uses nominal — decide: recalibrate slots→seconds on this hardware or document honestly in UI copy.
+- [ ] **Live lid-close siren test still pending** (owner action): phone BT off + lid close → siren; BT on + lid close → FOUND + RSSI reading. LAN-fusion variant ready to re-arm on demand (adb BT toggle + lanProbe defaults flip, 30s).
 
 - [x] **USB phone test (owner plugged Samsung phone, 2026-12-13)**: live registry entry `SAMSUNG_Android`, idVendor 0x04E8, idProduct 0x6860, bDeviceClass 0 (not mass-storage-excluded) → `isPhoneUSBEntry` matcher verified TRUE against real hardware; phone mounts no disk volume (no disk spam); plug logged (`device_plugged`), zero episodes from plug-in while unlocked; `usbProbeEnabled=0` (default off, nothing changed). Serial captured live — deliberately NOT committed; re-capture via ioreg anytime.
 - [ ] F2 fix input ready: bind USB corroboration to (idVendor, idProduct, serial) of the enrolled phone instead of name-substring match
@@ -64,9 +73,12 @@ count, screenshot, probe).
 
 ## Verification ledger
 
-| Date       | Check                                                       | Result                              |
-| ---------- | ----------------------------------------------------------- | ----------------------------------- |
-| 2026-12-13 | Release WAE build + selftest (pre-rename HEAD)              | 186 PASS / 0 FAIL, CI green         |
-| 2026-12-13 | DMG `dd1daa1f…` checksum/codesign/assets                    | VALID (via copy; Finder mount race) |
-| 2026-12-13 | Renamed `Lidvero` binary build + selftest (mid-rename tree) | Build complete; 186 PASS / 0 FAIL   |
-| 2026-12-13 | README image links (6) resolve; set size                    | All OK; 564K total                  |
+| Date       | Check                                                       | Result                                                                     |
+| ---------- | ----------------------------------------------------------- | -------------------------------------------------------------------------- |
+| 2026-12-13 | Release WAE build + selftest (pre-rename HEAD)              | 186 PASS / 0 FAIL, CI green                                                |
+| 2026-12-13 | DMG `dd1daa1f…` checksum/codesign/assets                    | VALID (via copy; Finder mount race)                                        |
+| 2026-12-13 | Renamed `Lidvero` binary build + selftest (mid-rename tree) | Build complete; 186 PASS / 0 FAIL                                          |
+| 2026-12-13 | README image links (6) resolve; set size                    | All OK; 564K total                                                         |
+| 2026-12-13 | Rename commit `82bf252` CI (49120957700)                    | success (first CI on renamed tree)                                         |
+| 2026-12-13 | Lidvero DMG from HEAD `fac5cc45…` mount-verify              | codesign OK, 18 templates, in Finder                                       |
+| 2026-12-13 | Live migration on owner install                             | pairing + hold + settings intact; sensors firing (motion_moving 14:05:57Z) |

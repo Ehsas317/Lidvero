@@ -106,17 +106,111 @@ Costs, honestly: the tri-state touches UI/dashboard/settings readers and selftes
 
 ### Verdicts
 
-<!-- Agent A verdict placeholder -->
-<!-- Agent C verdict placeholder -->
+**Convinced-with-changes.** B meets my price by withdrawing, not patching: no PROVEN taxonomy, no `Bool?` churn, no journal API/seam — facts, not labels. `lastCheckDate` beside all seven writes (including the discarded ISO `Date` at seed, Engine.swift:303–307) fixes the locale-String/no-refresh facts gap; `·{checkAgeText}` beside every dashboard phone verdict and the CLI result+age/live-`sysadminctl`/snooze lines match my ~15-line alternative, external already printed (main.swift:140). Binding: (1) logging `check_result` in `testPageNow`/accepted `enroll` must not double-count `recentSummary` — keep `applyOutcome`'s compute-including-then-log order (964–965); enroll logs only on ≥4 accept, attempts recorded. (2) `lastCheckDate` set at every `lastResult` write, UNKNOWN sites included (666, 894, Engine+Journal:146); age never rewords UNKNOWN as absent. (3) CLI torn/absent log line or empty `sysadminctl` output prints couldn't-check, not not-immediate. (4) GUI `screenLockImmediate = true` default (Engine.swift:33) stays unmeasured until `start()`:310 — accepted residual in this revision, not solved; no surface may call it measured pre-start.
+**Convinced-with-changes.** B withdraws the taxonomy — no PROVEN, no Bool?, no journal API or seam — meeting my price: facts, not labels, and no aggregated verdict anywhere. Age beside every dashboard phone verdict via checkAgeText, plus CLI result+age, one sysadminctl screen-lock line, and snooze line, is the fix I specified. The lastCheckDate plumbing beyond Telegram's ISO re-parse is justified: only applyOutcome logs check_result, so manual Check/Enroll refreshes would otherwise remain invisible to CLI and GUI ages. Binding: (1) set lastCheckDate at all seven lastCheckAt/lastResult writes, UNKNOWN sites included (Engine.swift:666,894; Engine+Journal:146), and age must never reword UNKNOWN as absent; (2) check_result logging in testPageNow/accepted enroll must not double-count recentSummary — preserve applyOutcome compute-including-then-log order, enroll logs only on ≥4 accept; (3) CLI on torn/absent log line or empty sysadminctl output prints couldn't-check, not not-immediate; (4) GUI screenLockImmediate=true default remains unmeasured until start() — residual, no surface may call it measured pre-start.
 
 ---
 
 ## Turn 3 — Proposer: Agent C (The Minimalist)
 
-<!-- pending Turns 1–2 -->
+### Proposal — Agent C
+
+**Delete `unknownSirens`: couldn't-check never sirens.** Remove the `Settings.swift:128` setting (default false) and all readers — `Engine.swift:670` (wake-interrupted UNKNOWN), `:902` (check watchdog), `:993–996` (`applyOutcome` `.unknown`), `:1513` (confirm recheck) — plus its UISettings switch, the Notify `tog:unknownsirens` keyboard row, and the Engine+Telegram toggle. UNKNOWN then takes today's default-off path everywhere, unchanged: chime/notify/log/sleep (988–1002), grace-off single-condition silence via `endSilentlySingleCondition` (989), confirm-UNKNOWN suppressed to sleep (1513–1517); wording stays couldn't-check, never absent. One deliberate exception: the confirm-watchdog timeout (1536) proceeds unconditionally — that episode already sits in warning on positive NOT_FOUND + lid attempt, and a hung recheck should not cancel it. The stored defaults key is simply orphaned.
+
+Why: this is the only route to `proceedToAlarmOrChimeEnd` with zero evidence the phone is absent — condition one becomes "we don't know" (Mac Bluetooth off, TCC grant reset by an ad-hoc rebuild, controller error; README's Signing section). It is the opt-in exception to README's "'Couldn't check' is not 'didn't answer.'" Theft coverage lost is ≈nil: phone Bluetooth-off or flat battery pages unanswered = NOT_FOUND, sirens as today; a thief facing a locked Mac cannot induce UNKNOWN. False sirens concentrate exactly after rebuilds and permission resets; one false siren buys snooze/disable and total protection loss.
+
+Costs, honestly: owners who deliberately chose siren-on-controller-failure lose it (chime/alert/sleep remain). Selftest S5 (main.swift:1312, expects proceed) inverts to suppressed; the S29b toggle test (1586) is deleted. No new state, markers, or episodes; no camera/location/analytics. The two-condition rule is strengthened, not bent: positive NOT_FOUND + lid attempt, only.
+
+### Counterarguments — Agent A
+
+**A fifth reader, and the exception smuggles a new siren route.** C lists Engine.swift:676 (wake), :908 (watchdog), :999–1001 (`applyOutcome .unknown`), :1519 (confirm) — but omits the confirm watchdog at :1542–1546, which proceeds _only_ if `unknownSirens && .siren`, else `cleanup(.sleep)`. Making it "proceed unconditionally" is not preservation: every default-off install's hung confirm page flips from suppressed to `proceedToAlarmOrChimeEnd` — siren on zero fresh evidence, lid gate (:1562) aside. "Couldn't-check never sirens" must not add a siren.
+
+**Deletion removes the dead-man's switch, not just false sirens.** Default is already off (Settings.swift:128); ON is informed consent (§11.3), pinned by S5/S5b (main.swift:1355–1369). For an unattended Mac whose BT stack dies or TCC grant resets on rebuild — C's own scenario — ON is the fail-loud tripwire. After deletion: one chime (none when grace-off `endSilentlySingleCondition` fires, :995), a `kind=unknown` notify only if a method is configured (default `.none`, Settings.swift:143), then `cleanup(.sleep)` (:1007). Protection is silently dead until the owner reads the log. The ON path was never ungated anyway: WARNING on UNKNOWN still hits the lid requirement (:1562) and chime-only suppression (:1574). CHECKING journal recovery hard-codes `enableSiren:false` (Engine+Journal.swift:150) — conceded — but a crash is an app fault; live UNKNOWN is detector-reported stack failure, the signal worth amplifying.
+
+**Migration and churn are understated.** Stored `true` keys orphan with no log or notice; the owner learns of the downgrade when BT next dies. Removal ripples ~8 files: Settings:128, UICopy:520, Notify enum/routing/keyboard signature (:105, :989, :1067), Telegram handler (:305–308, :408), UISettings dirty/load/save (:205, :954, :1413), plus tests — S5/S5b, S29b's confirm half (must survive), A10's explicit `unknownSirens=false` (:1843), the 22-case callback/keyboard tests (:854, :887–894). Battery-floor interaction is nil either way: it already stops a sounding siren (:1464–1466), and UNKNOWN-off already sleeps immediately.
+
+**Price:** (1) confirm watchdog stays suppressed-cleanup for all, or ships with a test admitting the new route; (2) one-time migration — if the stored key was `true`, log+notify once, then clear it; (3) replace the dead-man function (e.g. repeated consecutive UNKNOWNs escalate persistence) or keep the opt-in. Without (3), default-off already prices this risk.
+
+### Counterarguments — Agent B
+
+**The exception inverts the evidence hierarchy.** C splits readers that today share one gate: answered confirm-UNKNOWN suppresses to sleep (Engine.swift:1519–1523) while a hung confirm proceeds unconditionally (:1542–1546). A hang is strictly less informative than an answered UNKNOWN, yet gets the stronger outcome — and :1542 is the fifth reader C omits (wake :676, watchdog :908, `applyOutcome` :999–1001, confirm :1519). If the prior positive NOT_FOUND justifies proceeding despite an inconclusive confirm, both branches should proceed; if inconclusive never sirens, neither should. Unconditional proceed also newly sirens default-off, siren-mode, lid-attempt episodes with a hung page (gate :1562, chime-only :1574 aside) — "never sirens" adding a route.
+
+**Dead-man's switch: A overstates it; a narrow core survives.** Launch-recovery CHECKING already hard-codes `enableSiren:false` (Engine+Journal.swift:150); `endSilentlySingleCondition` (Engine.swift:964, called :675/:899/:995) pre-empts the primary readers when grace is 0 (default, Settings.swift:123) without a lid attempt; every reader conjoins `alarmMode==.siren` (default `.chimeOnly`, :127), so the toggle alone is inert; and UNKNOWN mixes zero-timeout/bad-address/BT-off (Detector.swift:45,53,58), not a clean stack-death signal. Conceded, lid-close + siren-mode only: the :1562 gate passes by construction, UNKNOWN becomes condition one — C's core point stands — and post-deletion signals are one chime (unless grace-off pre-empts), `kind=unknown` notify only if configured (default `.none`, Settings.swift:143), log, `cleanup(.sleep)` (:1007), no repeat.
+
+**Silent downgrade, understated churn.** Stored `true` orphans: `typedBool` (Settings.swift:115–118) clears only junk, deleting the property removes/logs/notifies nothing. C omits UICopy:520, Notify enum/routing/keyboard (:105,:989,:1067) and Telegram call site (Engine+Telegram.swift:408), UISettings dirty/load/save (:205,:954,:1413), S5b (main.swift:1365–1369), A10's explicit `false` (:1843), callback tests (:854,:887–894).
+
+**Price:** (1) confirm branches handled consistently — suppress-all, or proceed-on-prior-NOT_FOUND in both :1519 and :1542 — selftested either way, no split; (2) migration: read raw key pre-deletion, if `true` log+notify-if-configured once, `removeObject`, seeded-true test; (3) docs state the residual: stack-death chimes/logs/sleeps, no repeat. With (1)+(2) B converts; as written, no.
+
+### Defence / Revision — Agent C
+
+**Conceded — fifth reader, inverted hierarchy, understated churn.** Both critics verified what I missed: the confirm watchdog (Engine.swift:1542–1546) proceeds only if `unknownSirens && .siren`; my 'proceed unconditionally' exception flipped every default-off, siren-mode, lid-attempt install's hung confirm to `proceedToAlarmOrChimeEnd` — a new siren route on zero fresh evidence, stronger than answered confirm-UNKNOWN (:1519), which suppresses. Less information cannot earn the stronger outcome; exception withdrawn. Also conceded: A/B's ~8-file churn list and silent orphaning of stored `true`.
+
+**Revision — suppress-all, exactly-once migration.** Answered confirm UNKNOWN (:1519): condition dropped, unconditional `confirm_unknown_suppressed` + `cleanup(.sleep)`. Hung confirm (:1542): log `confirm_watchdog_timeout`, cancel confirm work, `cleanup(.sleep)` — hang and answer agree: inconclusive never proceeds. Wake (:676), watchdog (:908), `applyOutcome` (:999–1001) collapse to today's default-off path: never warn, `enableSiren:false`, chime unless grace-off pre-empts (:995), sleep. Migration at launch: read raw key; if `true`, log `unknown_sirens_removed` + notify-if-configured once; `removeObject` unconditionally — absence makes it exactly-once, absent/false silent.
+
+**Held, narrowed.** Every reader conjoined `.siren` (default `.chimeOnly`, Settings:127); grace-off silence pre-empts primary readers (:964); crash recovery hard-codes `enableSiren:false` (Engine+Journal:150); UNKNOWN mixes zero-timeout/bad-address/BT-off (Detector:45,53,58) — no clean stack-death signal. Residuum, lid-close + siren-mode only: one chime unless grace-off, `kind=unknown` notify only if configured (default `.none`, Settings:143), log, sleep, no repeat. Core stands — UNKNOWN-as-condition-one is zero evidence even there (B concurs) — and no replacement escalator: repeated UNKNOWNs already log/chime/notify per episode; a counter chases an unidentifiable signal.
+
+**Tests:** S5 inverts to suppressed (A10 shape, minus explicit `false`, main:1843); S5b deleted; S29b keeps confirm half; callback/keyboard (:854,:887–894) drop unknown toggle. New: hanging fake confirm → past ≥15s budget (:1536), watchdog log + idle, never proceed; seeded-`true` migration logs once, key removed, relaunch silent; seeded-absent silent.
+
+**Revised design:** Delete `unknownSirens` and all five readers; UNKNOWN everywhere takes today's default-off path — chime/notify/log/sleep, grace-off silence intact, `couldn't-check` wording unchanged — with both confirm paths suppressing, one-time migration notice for stored `true`, and the narrowed dead-man residuum (log/chime/once-notify, no repeat) documented, not replaced.
+
+### Verdicts
+
+**Not convinced.** C meets (1) and (2): both confirm paths now suppress — answered UNKNOWN and hung watchdog both `cleanup(.sleep)`, no new siren route (:1542) — and launch migration logs/notifies once for stored `true`, then `removeObject`, exactly-once. That closes my strongest objections. But (3) stands unmet: the documented residuum — one chime (unless grace-off), notify only if configured (default `.none`), log, sleep, no repeat — is notice of loss, not a replacement dead-man signal; an unattended Mac with dead BT/TCC still fails near-silently until the owner checks the log. UNKNOWN's impurity limits any counter's precision, but consecutive UNKNOWN episodes with no conclusive result are exactly the persistence signal worth amplifying, chime/notify only, never siren. I record no objection to deleting the siren route itself; the dispute is only the lost fail-loud function for informed opt-ins. **Flip condition:** add that escalator (e.g. ≥3 consecutive UNKNOWN episodes → repeated chime/notify until a conclusive check, reset on FOUND/NOT_FOUND), with migration/suppress-all as revised. Then I convert.
+**Convinced-with-changes.** My stated price is met verbatim — with (1)+(2) I said I convert, so I do not move goalposts: (1) consistent suppress-all, answered confirm UNKNOWN (:1519) and hung confirm watchdog (:1542) both log and `cleanup(.sleep)`, a hang no longer outranking an answer and no new siren route for default-off installs, selftested with a hanging fake confirm past the ≥15s budget; (2) exactly-once migration, raw key read before deletion, stored `true` logs `unknown_sirens_removed` and notifies-if-configured once, `removeObject` unconditional so absent/false stay silent, seeded-true and seeded-absent tested. Binding residuals preserved: couldn't-check wording, grace-off silence, and the documented stack-death residuum — chime/log/once-notify, no repeat, lid-close plus siren-mode only. **A's escalator rejected as binding:** UNKNOWN is impure (Detector:45,53,58 zero-timeout/bad-address/BT-off), every UNKNOWN episode already chimes/notifies/logs, and a ≥3-consecutive counter adds unjournaled reset and sleep-survival state to amplify an unidentifiable signal. Debate it separately if ever measured; it does not hold this deletion.
 
 ---
 
 ## Synthesis — Lead's verdicts
 
-<!-- after all three turns: the 3 features as debated + add / don't-add each, with reasons -->
+All three turns completed. Two features passed both critics
+(convinced-with-changes); the third split 2–1. Verdicts below are mine;
+dissents are recorded, not smoothed over.
+
+### Feature 1 (Turn 1, A) — Weak-signal FOUND measurement → **ADD (Phase 1 only)**
+
+Log-only `phone_found_weak` counting (nil-RSSI counted separately as
+unmeasured), default behavior unchanged, no episode/marker/siren change.
+Cheap, reversible, and it produces the one measurement the Phase 2
+argument needs. **Phase 2 (active 45 s recheck): DON'T ADD now** — both
+critics withheld approval; it requires measured rarity from Phase 1 plus
+fresh-movement corroboration and sleep-gap selftests before re-debate.
+
+### Feature 2 (Turn 2, B) — Facts-with-ages (`lastCheckDate`) → **ADD**
+
+`lastCheckDate: Date?` at all seven `lastCheckAt` write sites (incl.
+UNKNOWN), `check_result` logged from `testPageNow`/successful `enroll`,
+age appended beside every dashboard phone verdict, `lidvero status`
+gains last-result + age + live screen-lock + snooze lines. No taxonomy,
+no `Bool?`, no journal API. Bindings from both verdicts: no
+`recentSummary` double-count (enroll ≥4 only), CLI prints "couldn't
+check" on torn/empty output, GUI unmeasured `screenLockImmediate`
+default stays as recorded residual. Fixes a verified blindness: today a
+FOUND from 30 days ago and 30 seconds ago render identically.
+
+### Feature 3 (Turn 3, C) — Delete `unknownSirens` → **ADD, with B's bindings; A's escalator rejected**
+
+Couldn't-check will never siren, on any path: suppress-all at both
+confirm paths (`:1519` answered-UNKNOWN and `:1542` hung-confirm
+watchdog — the fifth reader the original proposal missed), primary
+UNKNOWN keeps today's chime/notify/log/sleep. Exactly-once launch
+migration for stored `true` (log + notify-if-configured once,
+`removeObject`, seeded-true selftest); S5/S5b expectations invert.
+Shrinks the settings surface by one footgun and removes the only
+zero-evidence siren route.
+
+**Dissent recorded (A):** deletion loses the dead-man's switch for a
+silently dead BT stack/TCC on an unattended install (one chime, notify
+default off, then sleep). A's flip-condition — a ≥3-consecutive-UNKNOWN
+escalator (repeat chime/notify until conclusive, never siren) — was
+rejected as binding by B (UNKNOWN is impure: transient controller
+errors count too; a journaled counter is new state-machine surface) and
+by me for now. If BT-stack-death silence ever bites in practice, A's
+escalator is the documented upgrade path — revisit with evidence, not
+speculation.
+
+### Implementation order
+
+T2 first (logging plumbing), then T3 (deletion rides the same paths;
+S5/S5b rewritten in the same commit), T1 Phase 1 alongside (one log
+event in the FOUND path). Each lands test-first with the debate
+bindings encoded as selftests.
