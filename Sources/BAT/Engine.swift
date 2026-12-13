@@ -662,16 +662,18 @@ final class Engine {
             lastCheckAt = Self.stamp()
             let id = teardownEpisodeID()
             EventLog.log(checkID: id, event: "check_interrupted_by_wake")
-            let toWarning = settings.unknownSirens && settings.alarmMode == .siren
-            if !toWarning, !dryRun { alarm.playChime() } // enterWarning chimes on the warning path
-            sendNotification(episodeID: id, kind: "unknown", enableSiren: toWarning, generation: generation)
-            captureIncidentRecordingIfAvailable(episodeID: id)
-            if toWarning {
-                reapplyEpisodeHolds(episodeID: id, event: "wake")
-                enterWarning(episodeID: id)
-            } else {
-                approveIncidentRecording(episodeID: id)
-                cleanup(episodeID: id, reason: "wake_interrupted", destination: .sleep)
+            if !endSilentlySingleCondition(episodeID: id) {
+                let toWarning = settings.unknownSirens && settings.alarmMode == .siren
+                if !toWarning, !dryRun { alarm.playChime() } // enterWarning chimes on the warning path
+                sendNotification(episodeID: id, kind: "unknown", enableSiren: toWarning, generation: generation)
+                captureIncidentRecordingIfAvailable(episodeID: id)
+                if toWarning {
+                    reapplyEpisodeHolds(episodeID: id, event: "wake")
+                    enterWarning(episodeID: id)
+                } else {
+                    approveIncidentRecording(episodeID: id)
+                    cleanup(episodeID: id, reason: "wake_interrupted", destination: .sleep)
+                }
             }
         case .idle, .recovering:
             if awaitingLidOpenAfterEpisode && lidClosedNow {
@@ -1696,6 +1698,7 @@ final class Engine {
         let wd = DispatchWorkItem { [weak self] in
             Task { @MainActor in
                 guard let self, self.generation == gen, self.state == .checking, self.episodeID == episodeID else { return }
+                if self.endSilentlySingleCondition(episodeID: episodeID) { return }
                 EventLog.log(checkID: episodeID, event: "check_watchdog_timeout")
                 // A hung check is UNKNOWN, never absent (spec §2/§4).
                 self.lastResult = CheckResult.unknown.rawValue
@@ -1752,6 +1755,19 @@ final class Engine {
         }
     }
 
+    /// Grace-off single-condition silence (owner, 2026-12-13): with no
+    /// warning window configured and no lid-close attempt this episode,
+    /// a failed check ends quietly — no chime, no alert, no warning.
+    /// Only the full two-condition match may warn/siren. True = caller
+    /// stops (episode already cleaned up).
+    @discardableResult
+    private func endSilentlySingleCondition(episodeID: String) -> Bool {
+        guard settings.warningSeconds == 0, !episodeLidCloseAttempted else { return false }
+        EventLog.log(checkID: episodeID, event: "siren_suppressed_no_lid_close", fields: ["stage": "check_complete"])
+        cleanup(episodeID: episodeID, reason: "no_lid_close_end", destination: .idle)
+        return true
+    }
+
     private func applyOutcome(_ outcome: CheckOutcome, episodeID: String) {
         lastResult = outcome.result.rawValue
         lastRSSI = outcome.rssi.map { "\($0)" } ?? "—"
@@ -1770,12 +1786,14 @@ final class Engine {
             learnPortBaseline() // owner present: ports/adapter are baseline
             cleanup(episodeID: episodeID, reason: "found", destination: .sleep)
         case .notFound:
+            if endSilentlySingleCondition(episodeID: episodeID) { return }
             // Transition immediately; notification is fire-and-forget in
             // parallel (queued on failure in its own completion).
             sendNotification(episodeID: episodeID, kind: "not_found", enableSiren: settings.alarmMode == .siren, generation: generation)
             captureIncidentRecordingIfAvailable(episodeID: episodeID)
             enterWarning(episodeID: episodeID)
         case .unknown:
+            if endSilentlySingleCondition(episodeID: episodeID) { return }
             // UNKNOWN is never "absent" (spec §2): chime, notify, log, sleep.
             // Only siren if the owner explicitly chose that policy (§11.3).
             if !dryRun { alarm.playChime() }
@@ -3090,12 +3108,14 @@ final class Engine {
             lastRSSI = "—"
             lastCheckAt = Self.stamp()
             EventLog.log(checkID: id, event: "episode_recovered_checking_unknown")
-            if !dryRun { alarm.playChime() }
-            sendNotification(episodeID: id, kind: "unknown", enableSiren: false, generation: generation)
-            captureIncidentRecordingIfAvailable(episodeID: id)
-            approveIncidentRecording(episodeID: id)
-            cleanup(episodeID: id, reason: "recovered_checking_unknown",
-                    destination: lidClosedNow ? .sleep : .idle)
+            if !endSilentlySingleCondition(episodeID: id) {
+                if !dryRun { alarm.playChime() }
+                sendNotification(episodeID: id, kind: "unknown", enableSiren: false, generation: generation)
+                captureIncidentRecordingIfAvailable(episodeID: id)
+                approveIncidentRecording(episodeID: id)
+                cleanup(episodeID: id, reason: "recovered_checking_unknown",
+                        destination: lidClosedNow ? .sleep : .idle)
+            }
         case "WARNING":
             if locked == false {
                 EventLog.log(checkID: id, event: "episode_recovered_unlocked")

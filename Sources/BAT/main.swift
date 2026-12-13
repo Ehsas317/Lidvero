@@ -1192,6 +1192,24 @@ enum CLI {
             eZero.handleUnlock()
         }
 
+        // A30. Grace off + single condition = complete silence (owner,
+        // 2026-12-13): phone absent alone (disk trigger, lid open) ends
+        // the episode without entering WARNING at all.
+        do {
+            let eSilent = makeEngine([outcome(.notFound)])
+            var sSi = eSilent.settings
+            sSi.warningSeconds = 0; sSi.alarmModeRaw = AlarmMode.siren.rawValue; sSi.confirmBeforeSiren = false
+            eSilent.settings = sSi
+            eSilent.lockStateProvider = { true }
+            let suppressedBefore = logEventCount("siren_suppressed_no_lid_close")
+            let warnBefore = logEventCount("warning_started")
+            eSilent.handleDiskAppeared(info: ["bsd": "disk9"])
+            let fired = await poll(eSilent, until: { _ in logEventCount("siren_suppressed_no_lid_close") > suppressedBefore }, timeout: 3)
+            expect("Grace off + single condition: silent end, never warns",
+                   fired && eSilent.state == .idle && logEventCount("warning_started") == warnBefore,
+                   "state=\(eSilent.state.rawValue)")
+        }
+
         // A9. Launch reconcile branches (pr-test audit): CHECKING is
         // terminal UNKNOWN (never a siren, never a fresh page); an expired
         // WARNING goes straight to the alarm/chime end (never restarts the
