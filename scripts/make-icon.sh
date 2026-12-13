@@ -1,5 +1,5 @@
 #!/bin/bash
-# Regenerate Resources/BAT.iconset + Resources/BAT.icns from the 1024x1024 master
+# Regenerate Resources/Lidvero.iconset + Resources/Lidvero.icns from the 1024x1024 master
 # (default: Resources/AppIcon1024.png; override with --source <png>).
 # Requires only sips + iconutil (both ship with macOS; no Xcode needed).
 # Idempotent: the iconset directory is rebuilt from scratch on every run.
@@ -22,7 +22,7 @@ W=$(sips -g pixelWidth  "$MASTER" | awk '/pixelWidth/{print $2}')
 H=$(sips -g pixelHeight "$MASTER" | awk '/pixelHeight/{print $2}')
 [[ "$W" == "1024" && "$H" == "1024" ]] || { echo "error: master must be 1024x1024, got ${W}x${H}: $MASTER" >&2; exit 1; }
 
-ICONSET="Resources/BAT.iconset"
+ICONSET="Resources/Lidvero.iconset"
 rm -rf "$ICONSET"
 mkdir -p "$ICONSET"
 gen() { sips -z "$2" "$2" "$MASTER" --out "$ICONSET/$1" >/dev/null; }
@@ -37,7 +37,7 @@ gen "icon_256x256@2x.png" 512
 gen icon_512x512.png     512
 gen "icon_512x512@2x.png" 1024
 
-iconutil -c icns "$ICONSET" -o Resources/BAT.icns
+iconutil -c icns "$ICONSET" -o Resources/Lidvero.icns
 
 echo "Master: $MASTER ($(stat -f %z "$MASTER" 2>/dev/null || stat -c %s "$MASTER") bytes)"
-ls -l "$ICONSET" Resources/BAT.icns
+ls -l "$ICONSET" Resources/Lidvero.icns

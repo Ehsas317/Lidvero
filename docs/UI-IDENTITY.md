@@ -154,8 +154,9 @@ single `NSSymbolImageRep`):
 - **Custom menu-bar templates (sanctioned exception, §7).** `menuBarImage`
   first tries bundled PNG templates (`Resources/MenuBar/<state>-{18,36,54}.png`,
   alpha-only, `isTemplate = true`); on any miss it falls back to the SF
-  vector path above. Masters: `assets/logo/menubar-*.svg` (regenerator:
-  `assets/logo/generate-logos.py`).
+  vector path above. Masters (ChatGPT-designed "Datum Hinge" set,
+  2026-12-13): `assets/logo/lidvero/svg/menubar/*.svg` (regenerator:
+  `assets/logo/lidvero/build.py`; rationale + transcript alongside).
 - **Exact-height normalisation.** SF glyphs measure taller than their point
   size (font-relative). `symbolImage` rescales `image.size` so height equals
   the requested point size, preserving aspect (§4 measurements). This is a
@@ -198,9 +199,10 @@ these cover the icon's own meaning for icon-only elements.
 ## 7. Do NOT
 
 - No ad-hoc custom glyphs. Exception (owner-approved 2026-12-13): the
-  `assets/logo/` SVG set (six menu-bar templates + app logo/icon) is the
+  `assets/logo/lidvero/` SVG set ("Datum Hinge": six menu-bar templates +
+  app logo/icon, ChatGPT-designed + human-produced vectors) is the
   one sanctioned custom-drawn family — same six state meanings, own
-  geometry, sources + generator in `assets/logo/`. Menu-bar rendering
+  geometry, sources + generator in `assets/logo/lidvero/`. Menu-bar rendering
   tries the bundled template PNGs first and falls back to SF Symbols via
   `symbolImage` if an asset is missing. Any other custom path needs its
   own deliberate amendment here.
@@ -216,7 +218,7 @@ these cover the icon's own meaning for icon-only elements.
 - No second copy of the state→symbol/tint mapping: `UITheme` owns it,
   `UIIdentity` delegates. No hardcoded tint colours outside `UITheme`.
 - No bitmap scaling of symbols. One sanctioned rasterisation: the
-  `assets/logo/` menu-bar PNGs (18/36/54px from the SVG masters) ship in
+  `assets/logo/lidvero/` menu-bar PNGs (18/36/54px from the SVG masters) ship in
   `Resources/MenuBar/`; the app-icon pipeline (`Resources/`) is separate.
 - No symbol name without a `supportedSymbols` entry and a spoken
   description — add both when adding a glyph.

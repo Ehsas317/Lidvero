@@ -15,7 +15,7 @@
 	<key>CFBundleExecutable</key>
 	<string>Lidvero</string>
 	<key>CFBundleIconFile</key>
-	<string>BAT</string>
+	<string>Lidvero</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>LSMinimumSystemVersion</key>

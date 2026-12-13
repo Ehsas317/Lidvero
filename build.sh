@@ -37,7 +37,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Lidvero"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
-cp Resources/BAT.icns "$APP/Contents/Resources/BAT.icns"
+cp Resources/Lidvero.icns "$APP/Contents/Resources/Lidvero.icns"
 mkdir -p "$APP/Contents/Resources/MenuBar"
 cp Resources/MenuBar/*.png "$APP/Contents/Resources/MenuBar/"
 plutil -lint Resources/Info.plist Resources/com.lidvero.app.plist
