@@ -91,6 +91,15 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
     private(set) var sectionHeaderLabels: [NSTextField] = []
     private var a11yOrder: [NSView] = []
     private var switchValuePairs: [(control: NSSwitch, value: NSTextField)] = []
+    // C4 font registries: every font assigned once at build, grouped by
+    // role, so applyFonts() can re-assign the computed theme fonts when
+    // the text size changes (fonts are computed vars; views captured
+    // instances at build). Controls whose fonts were never assigned by
+    // us (default AppKit control fonts) are deliberately not registered.
+    private var fontCaptionLabels: [NSTextField] = []
+    private var fontRowLabels: [NSTextField] = []
+    private var fontButtons: [NSButton] = []
+    private var appliedFontSignature = ""
 
     // Phone
     private var addressField: NSTextField!
@@ -156,6 +165,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
     private var smtpHostField: NSTextField!
     private var smtpPortField: NSTextField!
     private var sirenValueLabel: NSTextField!
+    private var logPathLabel: NSTextField!
     private var pendingSirenURL: URL?
     private var pendingSirenCleared = false
 
@@ -178,6 +188,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         loadValues()
         testDirtyObserver = NotificationCenter.default.addObserver(forName: NSTextField.textDidChangeNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.refreshTestButtonsEnabled() } }
         NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.layoutFooter() } }
+        A11y.observeDisplayOptionsChanged { [weak self] in self?.refresh() }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -239,6 +250,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
 
 
     func present() {
+        applyFonts() // text-size changes made while hidden land here
         NSApp.activate(ignoringOtherApps: true)
         if window?.isVisible == true { window?.makeKeyAndOrderFront(nil); return } // keep unsaved edits (audit L4)
         showWindow(nil)
@@ -248,6 +260,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
     }
 
     override func showWindow(_ sender: Any?) {
+        applyFonts()
         loadValues()
         super.showWindow(sender)
         if let window, !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(window.frame) }) {
@@ -263,11 +276,39 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         }
     }
 
+    /// Re-assign every font captured once at build from the computed
+    /// theme ramp (C4). Fingerprinted: an unchanged ramp (the common
+    /// refresh) is a no-op. The document is AutoLayout stacks, so label
+    /// heights flow automatically; the frame-based footer re-measures
+    /// via layoutFooter(). logPath keeps its monospaced face at the
+    /// caption size (was a frozen 11pt).
+    private func applyFonts() {
+        let signature = "\(UITheme.captionFont.pointSize)|\(UITheme.rowLabelFont.pointSize)|\(UITheme.sectionTitleFont.pointSize)|\(UITheme.buttonFont.pointSize)|\(A11y.isHighContrastEnabled)"
+        guard signature != appliedFontSignature else { return }
+        appliedFontSignature = signature
+        for label in fontCaptionLabels { label.font = UITheme.captionFont }
+        for label in fontRowLabels { label.font = UITheme.rowLabelFont }
+        for header in sectionHeaderLabels { header.font = UITheme.sectionTitleFont }
+        for button in fontButtons { button.font = UITheme.buttonFont }
+        if let cancelButton { cancelButton.font = UITheme.buttonFont }
+        if let saveButton { saveButton.font = UITheme.buttonFont }
+        if let logPathLabel {
+            logPathLabel.font = NSFont.monospacedSystemFont(ofSize: UITheme.captionFont.pointSize, weight: .regular)
+        }
+        if let errorLabel {
+            errorLabel.font = A11y.isHighContrastEnabled
+                ? NSFont.systemFont(ofSize: UITheme.captionFont.pointSize, weight: .semibold)
+                : UITheme.captionFont
+        }
+        layoutFooter()
+    }
+
     /// Re-reads state-dependent text only (screen-lock row, mic status,
     /// last-notify-test time, launch-at-login, switch value words).
     /// Deliberately does NOT overwrite editable fields mid-edit; a full
     /// reload happens on present()/showWindow.
     func refresh() {
+        applyFonts()
         holdApproveButtonStorage?.isEnabled = !holdApproveInFlight && !engine.lidRuleInstalledForUI
         updateScreenLockRow()
         updateMicAccessUI()
@@ -319,6 +360,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         b.setContentHuggingPriority(.required, for: .horizontal)
         A11y.focusRingFix(b)
         a11yOrder.append(b)
+        fontButtons.append(b)
         return b
     }
 
@@ -340,6 +382,20 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         return f
     }
 
+    /// Informational caption label (C3/C4): a static-text AX element in
+    /// its visual position in `a11yOrder` — `A11y.order` replaces the
+    /// document's AX children, so any label not appended is dropped
+    /// from VoiceOver traversal entirely (dashboard pattern) — and
+    /// registered for font re-application. Creation order here is
+    /// visual order, matching the button()/textField() helpers.
+    private func infoLabel(_ text: String) -> NSTextField {
+        let label = UITheme.captionLabel(text)
+        A11y.role(label, .staticText)
+        a11yOrder.append(label)
+        fontCaptionLabels.append(label)
+        return label
+    }
+
     /// Label-left / control-right row with an On/Off value word.
     private func switchRow(title: String, caption: String? = nil) -> NSStackView {
         let sw = NSSwitch()
@@ -357,6 +413,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         value.setContentHuggingPriority(.required, for: .horizontal)
         value.widthAnchor.constraint(equalToConstant: 30).isActive = true
         value.setAccessibilityElement(false) // visual On/Off word only; the switch carries state (audit #18-4)
+        fontCaptionLabels.append(value) // font-only registry; stays out of a11yOrder (above)
 
         let titleField: NSTextField
         if let caption {
@@ -369,6 +426,10 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         }
         titleField.setContentHuggingPriority(.defaultLow, for: .horizontal)
         titleField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // Not in a11yOrder: its text duplicates the switch's AX label.
+        // Font registry only (plain path; the attributed-caption path is
+        // currently unused — no switchRow caller passes a caption).
+        fontRowLabels.append(titleField)
 
         switchValuePairs.append((control: sw, value: value))
         let row = horizontalStack(spacing: UITheme.spacingM)
@@ -418,6 +479,8 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
 
     private func numericRow(label: String) -> (row: NSStackView, field: NSTextField) {
         let l = UITheme.rowLabel(label)
+        // Not in a11yOrder: the field carries this exact AX label.
+        fontRowLabels.append(l)
         l.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let f = numericField(label: label)
         let row = horizontalStack(spacing: UITheme.spacingM)
@@ -503,13 +566,14 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         addressRow.addArrangedSubview(enrollButton)
         stack.addArrangedSubview(addressRow)
 
-        phoneStatusLabel = UITheme.captionLabel("")
+        phoneStatusLabel = infoLabel("")
         phoneStatusLabel.textColor = UITheme.labelColor
         phoneStatusLabel.isHidden = true
+        phoneStatusLabel.setAccessibilityElement(false) // empty until setPhoneStatus speaks
         stack.addArrangedSubview(phoneStatusLabel)
 
-        stack.addArrangedSubview(UITheme.captionLabel(UICopy.Settings.pairPhoneHint))
-        stack.addArrangedSubview(UITheme.captionLabel(UICopy.Settings.appliesOnSaveHint))
+        stack.addArrangedSubview(infoLabel(UICopy.Settings.pairPhoneHint))
+        stack.addArrangedSubview(infoLabel(UICopy.Settings.appliesOnSaveHint))
 
         checkPhoneButton = button(UICopy.Dashboard.checkPhoneButton, action: #selector(checkPhone))
         A11y.label(checkPhoneButton, UICopy.Dashboard.checkPhoneButton)
@@ -532,16 +596,17 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         modePopup.heightAnchor.constraint(equalToConstant: 28).isActive = true
         a11yOrder.append(modePopup)
         let modeLabel = UITheme.rowLabel(UICopy.Settings.alarmModeLabel)
+        fontRowLabels.append(modeLabel) // popup carries this AX label; font registry only
         modeLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let modeRow = horizontalStack(spacing: UITheme.spacingM)
         modeRow.addArrangedSubview(modeLabel)
         modeRow.addArrangedSubview(modePopup)
         stack.addArrangedSubview(modeRow)
-        stack.addArrangedSubview(UITheme.captionLabel(UICopy.Settings.instantSirenDefaultCaption))
-        stack.addArrangedSubview(UITheme.captionLabel(UICopy.Settings.requiredCaption))
+        stack.addArrangedSubview(infoLabel(UICopy.Settings.instantSirenDefaultCaption))
+        stack.addArrangedSubview(infoLabel(UICopy.Settings.requiredCaption))
 
         let holdRow = horizontalStack(spacing: UITheme.spacingM)
-        let holdLabel = UITheme.captionLabel(UICopy.Settings.holdApproveCaption)
+        let holdLabel = infoLabel(UICopy.Settings.holdApproveCaption)
         holdLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let holdButton = button(UICopy.Settings.holdApproveButton, action: #selector(approveHold))
         holdApproveButtonStorage = holdButton
@@ -560,7 +625,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         let angleRow = numericRow(label: UICopy.Settings.lidCloseAngleLabel)
         lidAngleField = angleRow.field
         stack.addArrangedSubview(angleRow.row)
-        stack.addArrangedSubview(UITheme.captionLabel(UICopy.Settings.lidCloseAngleCaption))
+        stack.addArrangedSubview(infoLabel(UICopy.Settings.lidCloseAngleCaption))
 
         let powerRow = switchRow(title: UICopy.Settings.checkOnUnplugToggle)
         powerSwitch = switchValuePairs.last!.control
@@ -573,9 +638,9 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         let instantRow = switchRow(title: UICopy.Settings.instantSirenToggle)
         instantSwitch = switchValuePairs.last!.control
         stack.addArrangedSubview(instantRow)
-        stack.addArrangedSubview(UITheme.captionLabel(UICopy.Settings.instantSirenCaption))
+        stack.addArrangedSubview(infoLabel(UICopy.Settings.instantSirenCaption))
 
-        screenLockLabel = UITheme.captionLabel(UICopy.Dashboard.statusScreenLockNotImmediate)
+        screenLockLabel = infoLabel(UICopy.Dashboard.statusScreenLockNotImmediate)
         screenLockLabel.textColor = UITheme.labelColor // 11pt caption: label color for contrast (audit L2)
         screenLockLabel.isHidden = true
         stack.addArrangedSubview(screenLockLabel)
@@ -585,7 +650,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
     private func buildAlertsSection() -> NSView {
         let stack = section(UICopy.Settings.sectionPhoneAlerts)
 
-        stack.addArrangedSubview(UITheme.captionLabel(UICopy.Settings.alertMeByLabel))
+        stack.addArrangedSubview(infoLabel(UICopy.Settings.alertMeByLabel))
 
         ntfyToggle = UITheme.checkbox(UICopy.Settings.ntfyCheckbox, action: #selector(notifyChanged), target: self)
         smtpToggle = UITheme.checkbox(UICopy.Settings.emailCheckbox, action: #selector(notifyChanged), target: self)
@@ -604,18 +669,20 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         methodsRow.addArrangedSubview(methodsSpacer)
         stack.addArrangedSubview(methodsRow)
 
-        guidanceLabel = UITheme.captionLabel("")
+        guidanceLabel = infoLabel("")
         stack.addArrangedSubview(guidanceLabel)
 
         testNotifyButton = button(UICopy.Dashboard.sendTestAlertButton, action: #selector(sendTestAlert))
-        testNotifyResultLabel = UITheme.captionLabel("")
+        testNotifyResultLabel = infoLabel("")
+        testNotifyResultLabel.setAccessibilityElement(false) // empty until a test speaks
         testNotifyResultLabel.textColor = UITheme.labelColor
         let testRow = horizontalStack()
         testRow.addArrangedSubview(testNotifyButton)
         testRow.addArrangedSubview(testNotifyResultLabel)
         stack.addArrangedSubview(testRow)
 
-        lastNotifyTestLabel = UITheme.captionLabel("")
+        lastNotifyTestLabel = infoLabel("")
+        lastNotifyTestLabel.setAccessibilityElement(false) // empty until a test time exists
         stack.addArrangedSubview(lastNotifyTestLabel)
 
         // ntfy fields (shown only when ntfy is on)
@@ -645,10 +712,10 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
 
         // Telegram fields (shown only when Telegram is on)
         telegramGroup = verticalStack()
-        let tokenLabel = UITheme.captionLabel(UICopy.Settings.telegramTokenLabel)
+        let tokenLabel = infoLabel(UICopy.Settings.telegramTokenLabel)
         telegramTokenField = secureField(placeholder: UICopy.Settings.telegramTokenPlaceholder)
         telegramTokenField.setAccessibilityLabel(UICopy.Settings.telegramTokenLabel)
-        let chatLabel = UITheme.captionLabel(UICopy.Settings.telegramChatIDLabel)
+        let chatLabel = infoLabel(UICopy.Settings.telegramChatIDLabel)
         telegramChatIDField = textField(placeholder: UICopy.Settings.telegramChatIDPlaceholder)
         telegramGroup.addArrangedSubview(tokenLabel)
         telegramGroup.addArrangedSubview(telegramTokenField)
@@ -675,13 +742,14 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         recordingPopup.heightAnchor.constraint(equalToConstant: 28).isActive = true
         a11yOrder.append(recordingPopup)
         let keepLabel = UITheme.rowLabel(UICopy.Settings.keepLastLabel)
+        fontRowLabels.append(keepLabel) // recording popup carries this AX label; font registry only
         keepLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let keepRow = horizontalStack(spacing: UITheme.spacingM)
         keepRow.addArrangedSubview(keepLabel)
         keepRow.addArrangedSubview(recordingPopup)
         stack.addArrangedSubview(keepRow)
 
-        micStatusLabel = UITheme.captionLabel("")
+        micStatusLabel = infoLabel("")
         stack.addArrangedSubview(micStatusLabel)
 
         requestMicButton = button(UICopy.Settings.allowMicrophoneButton, action: #selector(requestMicrophoneAccess))
@@ -692,20 +760,20 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         micRow.addArrangedSubview(micSpacer)
         stack.addArrangedSubview(micRow)
 
-        stack.addArrangedSubview(UITheme.captionLabel(UICopy.Settings.recordingPrivacy))
+        stack.addArrangedSubview(infoLabel(UICopy.Settings.recordingPrivacy))
         return stack
     }
 
     private func buildExtraChecksSection() -> NSView {
         let stack = section(UICopy.Settings.sectionExtraChecks)
 
-        stack.addArrangedSubview(UITheme.captionLabel(UICopy.Settings.presenceChecksWarning))
+        stack.addArrangedSubview(infoLabel(UICopy.Settings.presenceChecksWarning))
 
         let lanRow = switchRow(title: UICopy.Settings.lanCheckToggle)
         lanSwitch = switchValuePairs.last!.control
         stack.addArrangedSubview(lanRow)
 
-        lanKnownIPsLabel = UITheme.captionLabel(UICopy.Settings.phoneIPLabel)
+        lanKnownIPsLabel = infoLabel(UICopy.Settings.phoneIPLabel)
         lanKnownIPsField = textField(placeholder: UICopy.Settings.phoneIPPlaceholder)
         lanKnownIPsField.setAccessibilityLabel(UICopy.Settings.phoneIPLabel)
         lanKnownIPsField.target = self
@@ -716,7 +784,8 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         stretchArrangedWidth(lanStack)
         stack.addArrangedSubview(lanStack)
 
-        lanIPHintLabel = UITheme.captionLabel("")
+        lanIPHintLabel = infoLabel("")
+        lanIPHintLabel.setAccessibilityElement(false) // empty until an invalid IP speaks
         lanIPHintLabel.textColor = UITheme.labelColor // 11pt caption contrast (audit L2)
         stack.addArrangedSubview(lanIPHintLabel)
 
@@ -730,7 +799,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
     /// phone check, never a recording or an upload.
     private func buildExtraSensorsSection() -> NSView {
         let stack = section(UICopy.Settings.sectionExtraSensors)
-        stack.addArrangedSubview(UITheme.captionLabel(UICopy.Settings.extraSensorsCaption))
+        stack.addArrangedSubview(infoLabel(UICopy.Settings.extraSensorsCaption))
 
         let motionRow = switchRow(title: UICopy.Settings.motionSensorToggle)
         motionSwitch = switchValuePairs.last!.control
@@ -752,7 +821,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         cameraSensorSwitch = switchValuePairs.last!.control
         stack.addArrangedSubview(cameraRow)
 
-        stack.addArrangedSubview(UITheme.captionLabel(UICopy.Settings.sensorsUnavailableNote))
+        stack.addArrangedSubview(infoLabel(UICopy.Settings.sensorsUnavailableNote))
         return stack
     }
 
@@ -783,7 +852,13 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
 
         // Custom siren picker (brief §4: Advanced)
         let sirenTitle = UITheme.rowLabel(UICopy.Settings.sirenSoundLabel)
+        A11y.role(sirenTitle, .staticText)
+        a11yOrder.append(sirenTitle) // no control carries this text; it was VO-dropped (C3)
+        fontRowLabels.append(sirenTitle)
         sirenValueLabel = NSTextField(labelWithString: UICopy.Settings.builtInSiren)
+        A11y.role(sirenValueLabel, .staticText)
+        a11yOrder.append(sirenValueLabel)
+        fontRowLabels.append(sirenValueLabel)
         sirenValueLabel.font = UITheme.rowLabelFont
         sirenValueLabel.textColor = UITheme.labelColor
         sirenValueLabel.lineBreakMode = .byTruncatingMiddle
@@ -807,9 +882,10 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
 
         // Diagnostics: event-log path (read-only, no settings key).
         let logRow = horizontalStack(spacing: UITheme.spacingM)
-        let logTitle = UITheme.captionLabel(SettingsChrome.logFileLabel)
-        let logPath = UITheme.captionLabel(EventLog.fileURL.path)
-        logPath.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        let logTitle = infoLabel(SettingsChrome.logFileLabel)
+        let logPath = infoLabel(EventLog.fileURL.path)
+        logPathLabel = logPath // stored for applyFonts() (monospaced at caption size)
+        logPath.font = NSFont.monospacedSystemFont(ofSize: UITheme.captionFont.pointSize, weight: .regular)
         logPath.lineBreakMode = .byTruncatingMiddle
         logPath.isSelectable = true
         logPath.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -1036,11 +1112,13 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         } else if testNotifyResultLabel.stringValue == UICopy.Settings.saveFirstToTest {
             testNotifyResultLabel.stringValue = ""
         }
+        testNotifyResultLabel.setAccessibilityElement(!testNotifyResultLabel.stringValue.isEmpty)
     }
 
     private func updateScreenLockRow() {
         let immediate = engine.screenLockImmediate
         screenLockLabel.isHidden = immediate
+        screenLockLabel.setAccessibilityElement(!immediate)
         if !immediate {
             screenLockLabel.stringValue = UICopy.Dashboard.statusScreenLockNotImmediate
         }
@@ -1049,12 +1127,14 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
     private func updateLastNotifyTestLabel() {
         guard let at = engine.settings.lastNotifyTestAt else {
             lastNotifyTestLabel.stringValue = ""
+            lastNotifyTestLabel.setAccessibilityElement(false)
             return
         }
         let f = DateFormatter()
         f.dateStyle = .none
         f.timeStyle = .short
         lastNotifyTestLabel.stringValue = "Last verified: \(f.string(from: at))"
+        lastNotifyTestLabel.setAccessibilityElement(true)
     }
 
     private func updatePasswordPlaceholder() {
@@ -1104,6 +1184,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
     private func setPhoneStatus(_ text: String) {
         phoneStatusLabel.stringValue = text
         phoneStatusLabel.isHidden = text.isEmpty
+        phoneStatusLabel.setAccessibilityElement(!text.isEmpty)
     }
 
     @objc private func enroll() {
@@ -1192,12 +1273,14 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         testNotifyButton.isEnabled = false
         testNotifyResultLabel.textColor = UITheme.labelColor
         testNotifyResultLabel.stringValue = UICopy.Dashboard.sendingTestAlert
+        testNotifyResultLabel.setAccessibilityElement(true)
         A11y.announce(UICopy.Dashboard.sendingTestAlert)
         testGeneration += 1
         let gen = testGeneration
         engine.sendTestNotification { [weak self] ok, msg in
             guard let self, self.testGeneration == gen else { return }
             self.testNotifyResultLabel.stringValue = msg
+            self.testNotifyResultLabel.setAccessibilityElement(!msg.isEmpty)
             self.testNotifyResultLabel.textColor = ok ? UITheme.labelColor : UITheme.danger
             self.testNotifyButton.isEnabled = true
             self.updateLastNotifyTestLabel()
@@ -1252,6 +1335,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         let raw = lanKnownIPsField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let showHint = !raw.isEmpty && !settingsLanKnownIPsAreValid(raw)
         lanIPHintLabel.stringValue = showHint ? UICopy.Settings.lanIPHintError : ""
+        lanIPHintLabel.setAccessibilityElement(showHint)
         if showHint && !lanHintAnnounced { A11y.announce(UICopy.Settings.lanIPHintError) }
         lanHintAnnounced = showHint
     }

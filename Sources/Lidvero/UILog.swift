@@ -628,6 +628,15 @@ final class StateCardView: NSView {
         UITheme.styleGroupedView(self) // layer CGColors snapshot the old appearance
     }
 
+    /// Re-apply the computed theme fonts (captured once in build()).
+    /// Called from the log's refreshHeader, which present(), refresh()
+    /// and the display-options observer all drive.
+    func refreshFonts() {
+        titleLabel.font = UITheme.captionFont
+        valueLabel.font = UITheme.cardValueFont
+        captionLabel.font = UITheme.captionFont
+    }
+
     /// Sets all three texts and the spoken label ("Title: value, caption").
     func update(title: String, value: String, caption: String? = nil) {
         titleLabel.stringValue = title
@@ -670,10 +679,12 @@ final class LogPanelWindowController: NSWindowController {
     private let searchField = NSSearchField()
     private let updatedLabel = NSTextField(labelWithString: "")
     private var copyLogButton: NSButton?
+    private var revealLogButton: NSButton?
+    private var refreshLogButton: NSButton?
     private var lastAutoRefresh = Date.distantPast
     private let summaryLabel = UITheme.captionLabel("")
     private let pillSlot = NSView()
-    private var lastPillTuple: (state: EngineState, armed: Bool, snoozed: Bool)?
+    private var lastPillTuple: (state: EngineState, armed: Bool, snoozed: Bool, pillFontSize: CGFloat)?
     private var pillWidthConstraint: NSLayoutConstraint?
     private var pillHeightConstraint: NSLayoutConstraint?
     private let pathLabel = UITheme.captionLabel("")
@@ -718,6 +729,10 @@ final class LogPanelWindowController: NSWindowController {
         super.init(window: window)
         buildContent()
         NotificationCenter.default.addObserver(forName: NSTextField.textDidChangeNotification, object: searchField, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.searchChanged() } }
+        // Text-size/display-option changes: refresh() re-applies fonts
+        // (refreshHeader + cell configure) and reloads the table.
+        // present()->refresh() covers changes made while hidden.
+        A11y.observeDisplayOptionsChanged { [weak self] in self?.refresh() }
         window.initialFirstResponder = segmentedFilter
     }
 
@@ -824,6 +839,8 @@ final class LogPanelWindowController: NSWindowController {
         copyButton.isEnabled = false
         A11y.label(copyButton, "Copy", help: "Copy the raw log lines for the events shown")
         let refreshButton = UITheme.secondaryButton("Refresh", action: #selector(refreshButtonClicked), target: self)
+        revealLogButton = revealButton
+        refreshLogButton = refreshButton
         updatedLabel.font = UITheme.captionFont
         updatedLabel.textColor = UITheme.labelColor
         let footer = NSStackView(views: [pathLabel, countLabel, updatedLabel, refreshButton, revealButton, copyButton])
@@ -1012,17 +1029,33 @@ final class LogPanelWindowController: NSWindowController {
     // MARK: Header + cards (engine facts the dashboard dropped)
 
     private func refreshHeader() {
-        for card in [lastCheckCard, signalCard, lastAlarmCard, alertsCard] { UITheme.styleGroupedView(card) } // re-resolve CGColors per appearance (audit #22-2)
+        // Re-apply fonts captured once at build (theme fonts are
+        // computed, so this picks up text-size changes on every
+        // refresh/present/display-options notification).
+        summaryLabel.font = UITheme.captionFont
+        pathLabel.font = UITheme.captionFont
+        countLabel.font = UITheme.captionFont
+        updatedLabel.font = UITheme.captionFont
+        for button in [copyLogButton, revealLogButton, refreshLogButton] { button?.font = UITheme.buttonFont }
+        for card in [lastCheckCard, signalCard, lastAlarmCard, alertsCard] {
+            UITheme.styleGroupedView(card) // re-resolve CGColors per appearance (audit #22-2)
+            card.refreshFonts()
+        }
         // Pill: engine-state axis via the house palette; SNOOZED text is
         // kept honest even though the palette tint has no snoozed style
         // (see docs/UI-LOG.md, known limits).
         let pillInfo = A11y.statusPillAccessibility(state: engine.state, armed: engine.armed)
         let pillText = (engine.snoozed && engine.state == .idle) ? UICopy.Dashboard.pillSnoozed : pillInfo.text
-        // Rebuild only when the (state, armed, snoozed) tuple — which fully
-        // determines the pill's text + style — changed since last build.
-        let pillTuple = (state: engine.state, armed: engine.armed, snoozed: engine.snoozed)
+        // Rebuild only when the (state, armed, snoozed, pillFontSize)
+        // tuple — which fully determines the pill's text, style and
+        // font — changed since last build. The font size is in the
+        // tuple so a text-size change rebuilds the pill (its factory
+        // captures pillFont) at the new size.
+        let pillTuple = (state: engine.state, armed: engine.armed, snoozed: engine.snoozed,
+                         pillFontSize: UITheme.pillFont.pointSize)
         let pillChanged = lastPillTuple.map {
-            !($0.state == pillTuple.state && $0.armed == pillTuple.armed && $0.snoozed == pillTuple.snoozed)
+            !($0.state == pillTuple.state && $0.armed == pillTuple.armed && $0.snoozed == pillTuple.snoozed
+              && $0.pillFontSize == pillTuple.pillFontSize)
         } ?? true
         if pillChanged {
             lastPillTuple = pillTuple
@@ -1037,19 +1070,23 @@ final class LogPanelWindowController: NSWindowController {
             // constraints are created once and updated, never re-added.
             let labelWidth = ceil((pillText as NSString).size(withAttributes: [.font: UITheme.pillFont]).width)
             let pillWidth = UITheme.spacingS * 2 + 12 + UITheme.spacingXS + labelWidth
+            // Factory height math: max(20, label line height + 6).
+            let pillFont = UITheme.pillFont
+            let pillHeight = max(20, ceil(pillFont.ascender - pillFont.descender + pillFont.leading) + 6)
             if let pillWidthConstraint {
                 pillWidthConstraint.constant = pillWidth
+                pillHeightConstraint?.constant = pillHeight
             } else {
                 pillWidthConstraint = pillSlot.widthAnchor.constraint(equalToConstant: pillWidth)
                 pillWidthConstraint?.isActive = true
-                pillHeightConstraint = pillSlot.heightAnchor.constraint(equalToConstant: 20)
+                pillHeightConstraint = pillSlot.heightAnchor.constraint(equalToConstant: pillHeight)
                 pillHeightConstraint?.isActive = true
             }
             NSLayoutConstraint.activate([
                 pill.leadingAnchor.constraint(equalTo: pillSlot.leadingAnchor),
                 pill.topAnchor.constraint(equalTo: pillSlot.topAnchor),
                 pill.widthAnchor.constraint(equalToConstant: pillWidth),
-                pill.heightAnchor.constraint(equalToConstant: 20),
+                pill.heightAnchor.constraint(equalToConstant: pillHeight),
             ])
         }
 
@@ -1234,6 +1271,10 @@ extension LogPanelWindowController: NSTableViewDataSource, NSTableViewDelegate {
         cell.addSubview(timeLabel)
         cell.addSubview(plainLabel)
         cell.addSubview(detailLabel)
+        // C2: the plain NSView cell must itself be an AX element or
+        // VoiceOver may never land on the row (sublabels are excluded;
+        // the cell speaks the composed label once, like StateCardView).
+        A11y.role(cell, .staticText)
         NSLayoutConstraint.activate([
             timeLabel.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: UITheme.spacingS),
             timeLabel.topAnchor.constraint(equalTo: cell.topAnchor, constant: UITheme.spacingS),
@@ -1256,6 +1297,12 @@ extension LogPanelWindowController: NSTableViewDataSource, NSTableViewDelegate {
               let plainLabel = cell.subviews.first(where: { $0.identifier?.rawValue == "plainLabel" }) as? NSTextField,
               let detailLabel = cell.subviews.first(where: { $0.identifier?.rawValue == "detailLabel" }) as? NSTextField else { return }
 
+        // Fonts re-applied per configure (cells are reused; theme fonts
+        // are computed, so this is the live text-size path for cells).
+        timeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: UITheme.captionFont.pointSize, weight: .regular)
+        plainLabel.font = UITheme.valueFont
+        detailLabel.font = UITheme.captionFont
+
         if timeColumn {
             timeLabel.stringValue = item.timeText
             plainLabel.stringValue = ""
@@ -1269,8 +1316,11 @@ extension LogPanelWindowController: NSTableViewDataSource, NSTableViewDelegate {
         // so VoiceOver reads each row once (audit #19-7).
         // Time column speaks only the time; event column the sentence —
         // each row read once across both cells (audit #29).
+        // A11y.role makes the cell an element (C2); set in both creation
+        // (reusableCell) and here so reused cells can never lose it.
         let spoken = timeColumn ? item.accessibilityTime : "\(item.plainText). \(item.detailText)"
-        cell.setAccessibilityLabel(spoken)
+        A11y.role(cell, .staticText)
+        A11y.label(cell, spoken)
         timeLabel.setAccessibilityElement(false)
         plainLabel.setAccessibilityElement(false)
         detailLabel.setAccessibilityElement(false)

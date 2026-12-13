@@ -53,6 +53,25 @@ enum A11y {
         container.setAccessibilityChildrenInNavigationOrder(views)
     }
 
+    /// Observe the genuine macOS accessibility-display-options change
+    /// (`NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification`,
+    /// NSAccessibility.h — posted to the `NSWorkspace` notification
+    /// center, NOT `NotificationCenter.default`). The SDK headers carry
+    /// no dedicated text-size notification (grep of NSWorkspace.h /
+    /// NSAccessibility.h / NSFont.h finds only this one), so surfaces
+    /// re-read the computed `UITheme` fonts here AND on every
+    /// appear/refresh — the appear path is what picks up a text-size
+    /// change made while the surface was hidden. Handler runs on main;
+    /// capture `self` weakly (same pattern as the search/resize
+    /// observers in UILog/UISettings).
+    static func observeDisplayOptionsChanged(_ handler: @escaping () -> Void) {
+        _ = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { handler() }
+        }
+    }
+
     // MARK: - Announcements
 
     /// Post a VoiceOver announcement for a state change the owner must

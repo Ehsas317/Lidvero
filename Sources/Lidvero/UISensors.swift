@@ -31,6 +31,8 @@ final class SensorPanelView: NSView {
         let title: NSTextField
         let value: NSTextField
         let detail: NSTextField
+        let heightConstraint: NSLayoutConstraint
+        let titleRowHeightConstraint: NSLayoutConstraint
     }
 
     private let stack = NSStackView()
@@ -42,11 +44,33 @@ final class SensorPanelView: NSView {
     static let panelWidth: CGFloat = 288
     /// Two text lines (title row + detail) need more than the 28 pt a single
     /// line would: measure the fonts instead of clipping descenders.
-    private static let rowHeight: CGFloat = {
+    /// Computed (was a launch-time `static let`) so a text-size change is
+    /// picked up on the next access — see `refreshFonts()`.
+    private static var rowHeight: CGFloat {
         func lineHeight(_ font: NSFont) -> CGFloat { font.ascender - font.descender + font.leading }
         let titleLine = max(lineHeight(UITheme.rowLabelFont), lineHeight(UITheme.valueFont))
         return max(28, ceil(titleLine + 1 + lineHeight(UITheme.captionFont)))
-    }()
+    }
+
+    private static func titleRowHeight() -> CGFloat {
+        func lineHeight(_ font: NSFont) -> CGFloat { font.ascender - font.descender + font.leading }
+        return ceil(max(lineHeight(UITheme.rowLabelFont), lineHeight(UITheme.valueFont)))
+    }
+
+    /// Re-apply the (computed) theme fonts and the font-derived row
+    /// heights to every existing row. `update(rows:)` early-outs on
+    /// unchanged rows, so a text-size change needs this explicit pass.
+    func refreshFonts() {
+        for views in rowViews.values {
+            views.title.font = UITheme.rowLabelFont
+            views.value.font = UITheme.valueFont
+            views.detail.font = UITheme.captionFont
+            views.heightConstraint.constant = Self.rowHeight
+            views.titleRowHeightConstraint.constant = Self.titleRowHeight()
+        }
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -231,7 +255,8 @@ final class SensorPanelView: NSView {
     private func makeRow() -> RowViews {
         let container = NSView()
         container.translatesAutoresizingMaskIntoConstraints = false
-        container.heightAnchor.constraint(equalToConstant: Self.rowHeight).isActive = true
+        let heightConstraint = container.heightAnchor.constraint(equalToConstant: Self.rowHeight)
+        heightConstraint.isActive = true
         container.widthAnchor.constraint(equalToConstant: Self.panelWidth).isActive = true
 
         let dot = NSView()
@@ -273,13 +298,11 @@ final class SensorPanelView: NSView {
         // unless flipped (the old stack did this implicitly).
         title.translatesAutoresizingMaskIntoConstraints = false
         value.translatesAutoresizingMaskIntoConstraints = false
-        func lineHeight(_ font: NSFont) -> CGFloat { font.ascender - font.descender + font.leading }
-        let titleRowHeight = ceil(max(lineHeight(title.font ?? UITheme.rowLabelFont),
-                                      lineHeight(value.font ?? UITheme.valueFont)))
+        let titleRowHeightConstraint = titleRow.heightAnchor.constraint(equalToConstant: Self.titleRowHeight())
         NSLayoutConstraint.activate([
             title.leadingAnchor.constraint(equalTo: titleRow.leadingAnchor),
             title.topAnchor.constraint(equalTo: titleRow.topAnchor),
-            titleRow.heightAnchor.constraint(equalToConstant: titleRowHeight),
+            titleRowHeightConstraint,
             value.trailingAnchor.constraint(equalTo: titleRow.trailingAnchor),
             value.firstBaselineAnchor.constraint(equalTo: title.firstBaselineAnchor),
             value.topAnchor.constraint(greaterThanOrEqualTo: titleRow.topAnchor),
@@ -313,6 +336,8 @@ final class SensorPanelView: NSView {
         // One accessibility element per row.
         A11y.role(container, .staticText)
         A11y.label(container, "")
-        return RowViews(container: container, dot: dot, title: title, value: value, detail: detail)
+        return RowViews(container: container, dot: dot, title: title, value: value, detail: detail,
+                        heightConstraint: heightConstraint,
+                        titleRowHeightConstraint: titleRowHeightConstraint)
     }
 }

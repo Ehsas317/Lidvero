@@ -67,6 +67,7 @@ final class DashboardPanelViewController: NSViewController {
     private var transientPhoneText: String?
     private var transientBaseStamp: String?
     private var testAlertInFlight = false
+    private var appliedFontSignature = ""
     private var alarmPulseRunning = false
     private var currentPillSymbolName = ""
     private var lastPillBackgroundColor: CGColor?
@@ -210,6 +211,12 @@ final class DashboardPanelViewController: NSViewController {
                     armButton, snoozeButton, checkPhoneButton, testAlertButton,
                     panicButton, settingsButton, logButton])
 
+        // Live text-size/display-option changes: re-read the computed
+        // theme fonts via refresh()->applyFonts(). Reopening the popover
+        // also re-applies (viewDidAppear->refresh), covering changes
+        // made while the popover was hidden.
+        A11y.observeDisplayOptionsChanged { [weak self] in self?.refresh() }
+
         refresh()
     }
 
@@ -250,8 +257,32 @@ final class DashboardPanelViewController: NSViewController {
         SensorPanelView.rows(from: engine.sensorState(), settings: engine.settings)
     }
 
+    /// Re-assign every font loadView captured once. The theme fonts are
+    /// computed (they re-read the preferred sizes on each access), so
+    /// re-assigning here — from refresh(), which viewDidAppear and the
+    /// display-options observer both drive — is what makes a text-size
+    /// change live. Button `sizeToFit` caching and sensor-row fonts are
+    /// only redone when a size actually changed (fingerprint), so the
+    /// common refresh path stays a handful of property sets.
+    private func applyFonts() {
+        titleLabel.font = UITheme.titleFont
+        pillLabel.font = UITheme.pillFont
+        protectionLabel.font = UITheme.valueFont
+        captionLabel.font = UITheme.captionFont
+        phoneLabel.font = UITheme.valueFont
+        alertsLabel.font = UITheme.captionFont
+        for button in allButtons { button.font = UITheme.captionFont }
+        armButton.font = UITheme.sectionTitleFont
+        let signature = "\(UITheme.titleFont.pointSize)|\(UITheme.pillFont.pointSize)|\(UITheme.valueFont.pointSize)|\(UITheme.captionFont.pointSize)|\(UITheme.sectionTitleFont.pointSize)|\(UITheme.rowLabelFont.pointSize)"
+        guard signature != appliedFontSignature else { return }
+        appliedFontSignature = signature
+        lastButtonTitles.removeAll() // stale widths at the old sizes; layout() re-sizeToFits
+        sensorPanel.refreshFonts()
+    }
+
     func refresh() {
         guard isViewLoaded else { return }
+        applyFonts()
         let r = resolvedContent()
 
         // Protection sentence + phone/alerts/caption text (plain sets; the
@@ -723,8 +754,12 @@ final class DashboardPanelViewController: NSViewController {
     // the previous state's text when layout runs.
     private func layout(_ r: Resolved) {
         let contentWidth = width - pad * 2
-        let headerHeight: CGFloat = 24
-        let pillHeight: CGFloat = 20
+        // Pill grows with its font (UITheme.statusPill's max(20, line+6)
+        // precedent) instead of clipping at a fixed 20pt; the header
+        // follows so the pill stays centred in it.
+        let pillFontLineHeight = UITheme.pillFont.ascender - UITheme.pillFont.descender + UITheme.pillFont.leading
+        let pillHeight = max(20, ceil(pillFontLineHeight) + 6)
+        let headerHeight = max(24, pillHeight)
         let pillTextWidth = ceil((r.pillText as NSString)
             .size(withAttributes: [.font: UITheme.pillFont]).width)
         let pillWidth = max(72, UITheme.spacingS * 2 + 12 + UITheme.spacingXS + pillTextWidth)
@@ -757,7 +792,16 @@ final class DashboardPanelViewController: NSViewController {
         // Row 1 wraps the snooze button onto its own row when the armed
         // title ("Turn protection off for 60 minutes") + snooze would
         // overflow the fixed popover width (found via `lidvero uishot`).
+        // Rows 2 and 3 wrap the same way (audit C1): at scaled fonts the
+        // unwrapped buttons clipped past the 320pt popover edge —
+        // focusable but invisible. Row 3's right-aligned Settings/Log
+        // pair drops below Panic as a pair (right alignment kept); if
+        // the pair alone is too wide, Log drops below Settings.
         let snoozeWraps = armButton.frame.width + UITheme.spacingS + snoozeButton.frame.width > contentWidth
+        let testAlertWraps = checkPhoneButton.frame.width + UITheme.spacingS + testAlertButton.frame.width > contentWidth
+        let row3PairWidth = settingsButton.frame.width + UITheme.spacingS + logButton.frame.width
+        let row3PairWraps = panicButton.frame.width + UITheme.spacingS + row3PairWidth > contentWidth
+        let logWraps = row3PairWidth > contentWidth
 
         var y = 12 + headerHeight + UITheme.spacingS
         let protectionTop = y; y += protectionHeight + UITheme.spacingXS
@@ -771,8 +815,14 @@ final class DashboardPanelViewController: NSViewController {
         let row1bTop = y
         if snoozeWraps { y += 28 + UITheme.spacingS }
         let row2Top = y; y += 28 + UITheme.spacingS
+        let row2bTop = y
+        if testAlertWraps { y += 28 + UITheme.spacingS }
         let separator2Top = y; y += 1 + UITheme.spacingS
-        let row3Top = y; y += 28
+        let row3Top = y; y += 28 + (row3PairWraps ? UITheme.spacingS : 0)
+        let row3bTop = y
+        if row3PairWraps { y += 28 + (logWraps ? UITheme.spacingS : 0) }
+        let row3cTop = y
+        if row3PairWraps && logWraps { y += 28 }
         let totalHeight = y + 12
 
         func rect(top: CGFloat, x: CGFloat, w: CGFloat, h: CGFloat) -> NSRect {
@@ -804,19 +854,35 @@ final class DashboardPanelViewController: NSViewController {
 
         armButton.frame = rect(top: row1Top, x: pad, w: min(armButton.frame.width, contentWidth), h: 28)
         if snoozeWraps {
-            snoozeButton.frame = rect(top: row1bTop, x: pad, w: snoozeButton.frame.width, h: 28)
+            snoozeButton.frame = rect(top: row1bTop, x: pad, w: min(snoozeButton.frame.width, contentWidth), h: 28)
         } else {
             snoozeButton.frame = rect(top: row1Top, x: pad + armButton.frame.width + UITheme.spacingS,
                                       w: snoozeButton.frame.width, h: 28)
         }
-        checkPhoneButton.frame = rect(top: row2Top, x: pad, w: checkPhoneButton.frame.width, h: 28)
-        testAlertButton.frame = rect(top: row2Top, x: pad + checkPhoneButton.frame.width + UITheme.spacingS,
-                                     w: testAlertButton.frame.width, h: 28)
-        panicButton.frame = rect(top: row3Top, x: pad, w: panicButton.frame.width, h: 28)
-        let logX = width - pad - logButton.frame.width
-        let settingsX = logX - UITheme.spacingS - settingsButton.frame.width
-        settingsButton.frame = rect(top: row3Top, x: settingsX, w: settingsButton.frame.width, h: 28)
-        logButton.frame = rect(top: row3Top, x: logX, w: logButton.frame.width, h: 28)
+        checkPhoneButton.frame = rect(top: row2Top, x: pad, w: min(checkPhoneButton.frame.width, contentWidth), h: 28)
+        if testAlertWraps {
+            testAlertButton.frame = rect(top: row2bTop, x: pad, w: min(testAlertButton.frame.width, contentWidth), h: 28)
+        } else {
+            testAlertButton.frame = rect(top: row2Top, x: pad + checkPhoneButton.frame.width + UITheme.spacingS,
+                                         w: testAlertButton.frame.width, h: 28)
+        }
+        panicButton.frame = rect(top: row3Top, x: pad, w: min(panicButton.frame.width, contentWidth), h: 28)
+        // Right-aligned pair: on Panic's row when all three fit, else on
+        // the next row (still right-aligned); Log alone on a third row
+        // only if the pair itself overflows. Widths clamp to the content
+        // width so a lone oversized button stays inside the popover.
+        let pairTop = row3PairWraps ? row3bTop : row3Top
+        if row3PairWraps && logWraps {
+            let settingsW = min(settingsButton.frame.width, contentWidth)
+            let logW = min(logButton.frame.width, contentWidth)
+            settingsButton.frame = rect(top: pairTop, x: width - pad - settingsW, w: settingsW, h: 28)
+            logButton.frame = rect(top: row3cTop, x: width - pad - logW, w: logW, h: 28)
+        } else {
+            let logX = width - pad - logButton.frame.width
+            let settingsX = logX - UITheme.spacingS - settingsButton.frame.width
+            settingsButton.frame = rect(top: pairTop, x: settingsX, w: settingsButton.frame.width, h: 28)
+            logButton.frame = rect(top: pairTop, x: logX, w: logButton.frame.width, h: 28)
+        }
 
         storedContentSize = NSSize(width: width, height: totalHeight)
         preferredContentSize = storedContentSize
