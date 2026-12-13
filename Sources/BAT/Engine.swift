@@ -2190,19 +2190,69 @@ final class Engine {
         pollTask = nil
     }
 
+/// Telegram help texts, kept beside the dispatch (move to UICopy once the
+/// UI/UX pass settles). Plain sentences only, per house copy rules.
+enum RemoteHelp {
+    static let full = """
+        BAT remote control — tap buttons or type commands.
+
+        Protection:
+        /arm — protection on
+        /disarm — protection off for 1 hour
+        /snooze [minutes] — pause protection (default 60 min)
+        /silence — stop warning/siren
+        /siren — sound the siren now
+
+        Checks:
+        /check — check the phone right now
+        /status — state, battery, lid, sensors
+        /history — recent phone checks
+
+        Sensing & settings:
+        /sensors — sensor switches (tap to toggle)
+        /settings — switches + values (/set warning 30)
+        /log — recent events in plain words
+        /test — send a test alert
+
+        When does the siren sound? Only when BOTH: phone doesn't answer AND a lid-close attempt (closing the lid, your picked angle, or the laptop moved while shut). Details: /help siren
+        """
+
+    static func topic(_ raw: String) -> String? {
+        switch raw.lowercased() {
+        case "siren", "alarm": return siren
+        case "sensors", "sensor": return sensors
+        case "settings", "set": return settings
+        case "snooze", "pause": return snooze
+        case "check": return check
+        case "status": return status
+        case "log", "history": return log
+        default: return nil
+        }
+    }
+
+    static let siren = "The siren sounds only when BOTH happen: (1) your phone doesn't answer BAT's Bluetooth check, and (2) someone tries to close the lid — closing it, closing to your picked angle, or moving the laptop while it's shut. Either one alone never sirens. Unlocking the Mac or /silence stops it anytime. Right before the siren, BAT silently pages the phone once more (confirm) so a transient Bluetooth miss can't false-alarm."
+    static let sensors = "Extra sensors are opt-in watches: movement, jolt, light, microphone/camera in use, remote logins, disk attach. They only add phone checks — the siren still needs both conditions (/help siren). Tap a sensor in /sensors to turn it on/off. Nothing is recorded or uploaded by sensors; their data never leaves the Mac."
+    static let settings = "Tap the switches in /settings, or type /set <key> <value>. Keys: warning (seconds; 0 = no warning), retries, timeout, batteryfloor (%), alarmseconds, idleguard (minutes), recordingminutes, lidangle (degrees; 0 = fully shut), unlockpause (minutes). Values clamp to safe ranges; BAT replies with the stored value."
+    static let snooze = "Pause turns protection off for a while without changing your setup. /snooze = 60 minutes; /snooze 30 = 30 minutes (10–720). /arm resumes instantly. Unlocking the Mac also starts a short stand-down (unlock pause, default 5 minutes — /set unlockpause <minutes> changes it, 0 disables)."
+    static let check = "/check pages your phone right now and replies with the result (found + signal, didn't answer, or couldn't check). While a check is already running, BAT just says so."
+    static let status = "/status shows protection state, battery, lid angle and your picked close angle, last check result/signal/age, recording, and which extra sensors are on. Tap the buttons under it to act without typing."
+    static let log = "/log [count] shows the newest BAT events in plain words (default 10, max 25). /history [count] shows recent phone-check results. UNKNOWN always means couldn't check — never 'gone'."
+}
+
     func handleRemoteCommand(_ text: String) { // internal: selftest drives it directly
         let parts = text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         // Tolerate "/siren@bat_alerts_374228_bot" (clients append the bot
         // name) and case: normalize to the bare command token.
         let command = parts.first.map { $0.lowercased().split(separator: "@").first.map(String.init) ?? $0.lowercased() }
         guard let command else {
-            replyToOwner(UICopy.Notifications.remoteCommandsHelp, buttons: currentStatusKeyboard())
+            replyToOwner(RemoteHelp.full, buttons: currentStatusKeyboard())
             return
         }
         switch command {
         case "/start", "/help":
             EventLog.log(checkID: episodeID, event: "remote_command", fields: ["command": command, "ok": true])
-            replyToOwner(UICopy.Notifications.remoteCommandsHelp, buttons: currentStatusKeyboard())
+            let topicText = parts.dropFirst().first.flatMap { RemoteHelp.topic($0) }
+            replyToOwner(topicText ?? RemoteHelp.full, buttons: currentStatusKeyboard())
         case "/status":
             EventLog.log(checkID: episodeID, event: "remote_command", fields: ["command": "/status", "ok": true])
             replyToOwner(buildStatusReply(), buttons: currentStatusKeyboard())
@@ -2277,7 +2327,7 @@ final class Engine {
             // (Supplied code consumed before dispatch, above.)
         default:
             EventLog.log(checkID: episodeID, event: "remote_command", fields: ["command": "unknown", "ok": false])
-            replyToOwner(UICopy.Notifications.remoteCommandsHelp, buttons: currentStatusKeyboard())
+            replyToOwner(RemoteHelp.full, buttons: currentStatusKeyboard())
         }
     }
 
@@ -2451,6 +2501,7 @@ final class Engine {
         if let line = Notifier.sensorsStatusLine(settings.enabledSignals) {
             lines.append(line)
         }
+        lines.append("Siren needs: phone not answering + lid-close attempt.")
         return lines.joined(separator: "\n")
     }
 
@@ -2468,7 +2519,7 @@ final class Engine {
     }
 
     private func sensorsPanelText() -> String {
-        var lines = ["Extra sensors (tap to turn on/off):"]
+        var lines = ["Extra sensors — tap to turn on/off. They only add phone checks; the siren still needs both conditions (/help siren):"]
         for signal in SensorSignal.allCases {
             lines.append("\(Notifier.sensorSignalTitle(signal)): \(settings.isSignalEnabled(signal) ? "on" : "off")")
         }

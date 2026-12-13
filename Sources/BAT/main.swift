@@ -1252,6 +1252,21 @@ enum CLI {
                    "value=\(BATSettings().unlockPauseMinutes)")
         }
 
+        // A32. Telegram help: topics resolve, full help lists the groups.
+        do {
+            expect("Help topics resolve (siren/sensors/settings/snooze)",
+                   Engine.RemoteHelp.topic("siren")?.contains("BOTH") == true
+                       && Engine.RemoteHelp.topic("sensors")?.contains("only add") == true
+                       && Engine.RemoteHelp.topic("settings")?.contains("/set") == true
+                       && Engine.RemoteHelp.topic("bogus") == nil
+                       && (Engine.RemoteHelp.topic("SIREN")?.isEmpty == false),
+                   "siren=\(Engine.RemoteHelp.topic("siren")?.prefix(30) ?? "nil")")
+            expect("Full help lists every command group",
+                   Engine.RemoteHelp.full.contains("/sensors") && Engine.RemoteHelp.full.contains("/snooze")
+                       && Engine.RemoteHelp.full.contains("/help siren"),
+                   "len=\(Engine.RemoteHelp.full.count)")
+        }
+
         // A9. Launch reconcile branches (pr-test audit): CHECKING is
         // terminal UNKNOWN (never a siren, never a fresh page); an expired
         // WARNING goes straight to the alarm/chime end (never restarts the
