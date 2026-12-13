@@ -11,10 +11,20 @@ import DiskArbitration
 // MARK: - Lid angle
 
 extension Engine {
+    /// Adaptive poll interval: fast (0.25 s) until 8 consecutive unchanged
+    /// samples, then slow (1.0 s). Any change resets the count (snap back).
+    static func anglePollInterval(stableSamples: Int) -> TimeInterval {
+        stableSamples >= 8 ? 1.0 : 0.25
+    }
+
     func handleLidAngleSample(_ angle: Int?) { // internal: selftest drives crossings directly
-        guard let angle else { return }
+        guard let angle else { angleStableCount += 1; reconcileAngleTimer(); return }
         let prev = lastLidAngle
+        // Unchanged = identical degrees (samples are Int; the 0.2 tolerance
+        // is the slowed timer's, in reconcileAngleTimer).
+        if let prev, prev == angle { angleStableCount += 1 } else { angleStableCount = 0 }
         lastLidAngle = angle
+        reconcileAngleTimer() // slow down when stable / snap back on any change
         guard let prev else { return }
         // Picked close-angle: falling through it is a close attempt (the
         // siren rule's second condition). Sampled only while watching
@@ -77,25 +87,34 @@ extension Engine {
             EventLog.log(checkID: episodeID, event: "lid_peek_ignored", fields: ["state": state.rawValue, "angle": degrees])
         }
     }
-    /// The 0.25s watcher tick only earns its wakeups while armed and not
+    /// The watcher tick only earns its wakeups while armed and not
     /// snoozed (pollLidAngle early-returns otherwise), so invalidate the
     /// timer itself: zero wakeups and ~zero RAM while off/disarmed, and
     /// the picked-angle watch costs nothing extra until the angle moves.
+    /// Adaptive interval: 0.25 s while the angle is changing / recently
+    /// changed, 1.0 s (tolerance 0.2) after 8 consecutive unchanged
+    /// samples; any change snaps back to 0.25 s. Trade: while stable, a
+    /// lid peek or close-angle crossing can be seen up to ~1 s late —
+    /// bounded well inside the check timelines that follow it.
     func reconcileAngleTimer() {
         let wanted = !dryRun && armed && !snoozed
-        guard wanted != angleTimerWanted else { return }
-        angleTimerWanted = wanted
-        if wanted {
-            guard lidAngleTimer == nil else { return }
-            let tick = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
-                Task { @MainActor in self?.pollLidAngle() }
-            }
-            tick.tolerance = 0.05
-            RunLoop.main.add(tick, forMode: .common)
-            lidAngleTimer = tick
-        } else {
+        if !wanted {
+            guard angleTimerWanted || lidAngleTimer != nil else { return }
+            angleTimerWanted = false
             lidAngleTimer?.invalidate(); lidAngleTimer = nil
+            angleStableCount = 0 // next arm starts fast
+            return
         }
+        angleTimerWanted = true
+        let interval = Self.anglePollInterval(stableSamples: angleStableCount)
+        if let timer = lidAngleTimer, timer.timeInterval == interval { return }
+        lidAngleTimer?.invalidate()
+        let tick = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.pollLidAngle() }
+        }
+        tick.tolerance = interval >= 1.0 ? 0.2 : 0.05
+        RunLoop.main.add(tick, forMode: .common)
+        lidAngleTimer = tick
     }
 
     private func pollLidAngle() {
@@ -121,9 +140,11 @@ extension Engine {
         // counters also matter at idle+lid-open+locked (login screen).
         let pokeRelevant = lidClosedNow || state != .idle || currentLockState() == true
         let angleRelevant = lidClosedNow || state != .idle || settings.lidCloseAngleDegrees > 0
-        guard pokeRelevant || angleRelevant else { return }
+        // No angle sample will arrive on these paths: count the tick as
+        // unchanged so the adaptive poll still slows to 1.0 s at idle.
+        guard pokeRelevant || angleRelevant else { angleStableCount += 1; reconcileAngleTimer(); return }
         if pokeRelevant { sampleInputCounters() }
-        guard angleRelevant else { return }
+        guard angleRelevant else { angleStableCount += 1; reconcileAngleTimer(); return }
         // lidAngleDegrees is lock-serialized inside LidController (its own doc).
         nonisolated(unsafe) let lid = self.lid
         DispatchQueue.global(qos: .utility).async { [weak self] in

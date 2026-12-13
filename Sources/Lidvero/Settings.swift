@@ -126,6 +126,8 @@ struct LidveroSettings {
 
     var alarmModeRaw: String { get { d.string(forKey: "alarmMode") ?? AlarmMode.chimeOnly.rawValue } set { d.set(newValue, forKey: "alarmMode") } }
     var checkOnLidOpen: Bool { get { typedBool("checkOnLidOpen", default: false) } set { d.set(newValue, forKey: "checkOnLidOpen") } }
+    /// Quiet menu bar: icon only, no status word (a11y label/tooltip unchanged).
+    var quietMenuBar: Bool { get { typedBool("quietMenuBar", default: false) } set { d.set(newValue, forKey: "quietMenuBar") } }
     /// Picked lid-close angle in degrees (0 = only fully shut counts, the
     /// binary behavior). Above 0, the lid angle falling through this value
     /// is a close attempt for checks and the siren rule. Watched only

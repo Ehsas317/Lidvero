@@ -105,64 +105,114 @@ extension Engine {
         runSensorCheck(trigger: "camera_in_use")
     }
 
+    /// Pure relevance gate (signalEnabled is the caller's job): a stream
+    /// earns its wakeups only while armed, not snoozed, and locked /
+    /// lid-shut / mid-episode. ALS is never relevant with the lid shut
+    /// (the sensor is covered then).
+    static func sensorStreamRelevant(armed: Bool, snoozed: Bool, locked: Bool?, lidClosed: Bool, episodeLive: Bool, isALS: Bool) -> Bool {
+        armed && !snoozed && (locked == true || lidClosed || episodeLive) && !(isALS && lidClosed)
+    }
+
     /// Starts/stops the optional sensor readers to match the current
     /// settings. Sensors that fail to open are simply unavailable — every
     /// other signal keeps working exactly as before.
+    /// Energy gate: an enabled stream starts only when relevant (above);
+    /// a running stream stops only after >30 s continuously irrelevant
+    /// (immediate start, delayed stop — avoids lock-flap churn and the
+    /// SPU re-enable cost). Disabled streams still stop at once.
+    /// Must never call refreshArmed (it calls this; no recursion).
     func reconcileSensors() {
         reconcileAngleTimer() // watcher tick follows arm/snooze/settings
+        guard !dryRun else { return } // predicate unused in dryRun: streams never start there (preserve)
+        let locked = currentLockState()
+        let episodeLive = episodeID != nil
+        func relevant(isALS: Bool) -> Bool {
+            Self.sensorStreamRelevant(armed: armed, snoozed: snoozed, locked: locked, lidClosed: lidClosedNow, episodeLive: episodeLive, isALS: isALS)
+        }
+        // Delayed-stop check for an enabled-but-irrelevant stream: stamp
+        // the first irrelevant sighting, stop only after >30 s of it.
+        func stopExpired(_ key: String) -> Bool {
+            if sensorIrrelevantSince[key] == nil { sensorIrrelevantSince[key] = Date(); return false }
+            return Date().timeIntervalSince(sensorIrrelevantSince[key] ?? Date()) > 30
+        }
         let wantsMotion = settings.isSignalEnabled(.motion)
-        if wantsMotion, cmaSensor == nil {
-            let sensor = CmaSensor()
-            sensor.onState = { [weak self] motionState in
-                Task { @MainActor in self?.handleMotionState(motionState) }
+        if wantsMotion, relevant(isALS: false) {
+            sensorIrrelevantSince["motion"] = nil
+            if cmaSensor == nil {
+                let sensor = CmaSensor()
+                sensor.onState = { [weak self] motionState in
+                    Task { @MainActor in self?.handleMotionState(motionState) }
+                }
+                sensor.start()
+                cmaSensor = sensor
             }
-            sensor.start()
-            cmaSensor = sensor
-        } else if !wantsMotion {
-            cmaSensor?.stop()
-            cmaSensor = nil
-            lastMotionState = nil
+        } else if wantsMotion {
+            if cmaSensor != nil, stopExpired("motion") {
+                cmaSensor?.stop(); cmaSensor = nil; lastMotionState = nil; sensorIrrelevantSince["motion"] = nil
+            }
+        } else {
+            sensorIrrelevantSince["motion"] = nil
+            cmaSensor?.stop(); cmaSensor = nil; lastMotionState = nil
         }
         let wantsImu = settings.isSignalEnabled(.imu)
-        if wantsImu, imuSensor == nil {
-            let sensor = ImuSensor()
-            sensor.onSample = { [weak self] accel, gyro in
-                Task { @MainActor in self?.handleIMUSample(accel: accel, gyro: gyro) }
+        if wantsImu, relevant(isALS: false) {
+            sensorIrrelevantSince["imu"] = nil
+            if imuSensor == nil {
+                let sensor = ImuSensor()
+                sensor.onSample = { [weak self] accel, gyro in
+                    Task { @MainActor in self?.handleIMUSample(accel: accel, gyro: gyro) }
+                }
+                sensor.start()
+                imuSensor = sensor
             }
-            sensor.start()
-            imuSensor = sensor
-        } else if !wantsImu {
-            imuSensor?.stop()
-            imuSensor = nil
-            imuJoltStreak = 0
+        } else if wantsImu {
+            if imuSensor != nil, stopExpired("imu") {
+                imuSensor?.stop(); imuSensor = nil; imuJoltStreak = 0; sensorIrrelevantSince["imu"] = nil
+            }
+        } else {
+            sensorIrrelevantSince["imu"] = nil
+            imuSensor?.stop(); imuSensor = nil; imuJoltStreak = 0
         }
         let wantsLight = settings.isSignalEnabled(.light)
-        if wantsLight, alsSensor == nil {
-            let sensor = AlsSensor()
-            sensor.onLux = { [weak self] lux in
-                Task { @MainActor in self?.handleAmbientLux(lux) }
+        if wantsLight, relevant(isALS: true) {
+            sensorIrrelevantSince["light"] = nil
+            if alsSensor == nil {
+                let sensor = AlsSensor()
+                sensor.onLux = { [weak self] lux in
+                    Task { @MainActor in self?.handleAmbientLux(lux) }
+                }
+                sensor.start()
+                alsSensor = sensor
             }
-            sensor.start()
-            alsSensor = sensor
-        } else if !wantsLight {
-            alsSensor?.stop()
-            alsSensor = nil
-            lastAmbientLux = nil
+        } else if wantsLight {
+            if alsSensor != nil, stopExpired("light") {
+                alsSensor?.stop(); alsSensor = nil; lastAmbientLux = nil; sensorIrrelevantSince["light"] = nil
+            }
+        } else {
+            sensorIrrelevantSince["light"] = nil
+            alsSensor?.stop(); alsSensor = nil; lastAmbientLux = nil
         }
         let wantsCMIO = settings.isSignalEnabled(.microphone) || settings.isSignalEnabled(.camera)
-        if wantsCMIO, cmioObserver == nil {
-            let observer = CmioObserver()
-            observer.onMicRunning = { [weak self] active in
-                Task { @MainActor in self?.handleMicInUse(active) }
+        if wantsCMIO, relevant(isALS: false) {
+            sensorIrrelevantSince["cmio"] = nil
+            if cmioObserver == nil {
+                let observer = CmioObserver()
+                observer.onMicRunning = { [weak self] active in
+                    Task { @MainActor in self?.handleMicInUse(active) }
+                }
+                observer.onCameraRunning = { [weak self] active in
+                    Task { @MainActor in self?.handleCameraInUse(active) }
+                }
+                observer.start()
+                cmioObserver = observer
             }
-            observer.onCameraRunning = { [weak self] active in
-                Task { @MainActor in self?.handleCameraInUse(active) }
+        } else if wantsCMIO {
+            if cmioObserver != nil, stopExpired("cmio") {
+                cmioObserver?.stop(); cmioObserver = nil; sensorIrrelevantSince["cmio"] = nil
             }
-            observer.start()
-            cmioObserver = observer
-        } else if !wantsCMIO {
-            cmioObserver?.stop()
-            cmioObserver = nil
+        } else {
+            sensorIrrelevantSince["cmio"] = nil
+            cmioObserver?.stop(); cmioObserver = nil
         }
     }
 

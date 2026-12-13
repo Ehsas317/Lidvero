@@ -191,6 +191,7 @@ enum UICopy {
         static let chooseSirenButton = "Choose…"
         static let useBuiltInSirenButton = "Use built-in"
         static let checkOnLidOpenToggle = "Also check the phone when the lid opens (warns if the phone is away and the Mac stays locked)"
+        static let quietMenuBarToggle = "Quiet menu bar (icon only, no status word)"
         static let lidCloseAngleLabel = "Lid-close angle (degrees)"
         static let lidCloseAngleCaption = "0 = only fully shut counts (today's behavior). Above 0, closing the lid to this angle also counts as a close attempt for the check and the siren. Watched only while armed — no battery cost while off."
         static let launchAtLoginToggle = "Launch at login"

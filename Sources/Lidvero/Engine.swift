@@ -64,10 +64,11 @@ final class Engine {
     var warningWork: DispatchWorkItem?
     private var alarmWork: DispatchWorkItem?
     private var watchdogWork: DispatchWorkItem?
-    private var reapplyTimer: Timer?
     private var batteryTimer: Timer?
     var lidAngleTimer: Timer?
     var lastLidAngle: Int?
+    /// Consecutive unchanged lid-angle samples (adaptive poll, Engine+LidAngle).
+    var angleStableCount = 0
     var lockCheckWork: DispatchWorkItem?
     /// Delay after a lock push before the corroborated lock check fires
     /// (filters lock/unlock flicker). Internal var so selftest can shrink it.
@@ -404,7 +405,7 @@ final class Engine {
         })
         // Lock push (see handleScreenLockPush): schedules only; CGSession decides.
         observerTokens.append(DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.handleScreenLockPush() }
+            Task { @MainActor in self?.handleScreenLockPush(); self?.reconcileSensors() } // lock push path: relevant streams start now
         })
         let wsCenter = NSWorkspace.shared.notificationCenter
         observerTokens.append(wsCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in EventLog.log(event: "system_will_sleep") })
@@ -425,18 +426,18 @@ final class Engine {
             powerRunLoopSource = source.takeRetainedValue()
             CFRunLoopAddSource(CFRunLoopGetMain(), powerRunLoopSource!, .commonModes)
         }
-        let reapply = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.reapplyHoldIfNeeded() }
+        // One merged 60 s tick (was idle-guard + reapplyHoldIfNeeded timers):
+        // idle guard first, then the reapply body exactly as before.
+        let merged = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.checkIdleGuard()
+                self.reapplyHoldIfNeeded()
+            }
         }
-        reapply.tolerance = 10
-        RunLoop.main.add(reapply, forMode: .common)
-        reapplyTimer = reapply
-        let idle = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.checkIdleGuard() }
-        }
-        idle.tolerance = 10
-        RunLoop.main.add(idle, forMode: .common)
-        idleTimer = idle
+        merged.tolerance = 10
+        RunLoop.main.add(merged, forMode: .common)
+        idleTimer = merged
         // Watcher tick lives only while armed && !snoozed (reconcileAngleTimer,
         // also called from refreshArmed): zero wakeups while off (energy rule).
         reconcileAngleTimer()
@@ -550,8 +551,7 @@ final class Engine {
         confirmWatchdogWork?.cancel(); confirmWatchdogWork = nil
         wakeRecheckWork?.cancel(); wakeRecheckWork = nil
         alarmTimerEpisodeID = nil
-        idleTimer?.invalidate(); idleTimer = nil
-        reapplyTimer?.invalidate(); reapplyTimer = nil
+        idleTimer?.invalidate(); idleTimer = nil // merged 60 s timer (idle guard + reapply)
         batteryTimer?.invalidate(); batteryTimer = nil
         lidAngleTimer?.invalidate(); lidAngleTimer = nil
         angleTimerWanted = false
@@ -570,7 +570,7 @@ final class Engine {
         inputMonitors.removeAll()
     }
 
-    private func refreshArmed() { armed = lid.isArmed; reconcileAngleTimer(); changed() }
+    private func refreshArmed() { armed = lid.isArmed; reconcileSensors(); changed() } // reconcileSensors runs reconcileAngleTimer; must not call back here
 
     /// Verified-bit truth every 60 s tick (audit F1): the cached belief
     /// follows the kernel bit, never the other way round.
@@ -889,6 +889,9 @@ final class Engine {
     var lastAmbientLux: Double?
     var ambientPeakLux: Double? // retained lit peak for gradual-collapse detection (RT1)
     var lastSensorCheckAt = Date.distantPast
+    /// Per-stream first-irrelevant instant (relevance gating, Engine+Sensors):
+    /// a running stream stops only after >30 s continuously irrelevant.
+    var sensorIrrelevantSince: [String: Date] = [:]
 
     func handleUnlock() {
         guard !isShutdown else { return }
@@ -910,6 +913,7 @@ final class Engine {
                 EventLog.log(event: "unlock_pause_started", fields: ["minutes": settings.unlockPauseMinutes])
             }
         }
+        reconcileSensors() // unlocked: streams become irrelevant (30 s delayed stop inside)
         // Wake grace covers CHECKING too (red-team RT5): lock reads flap
         // right after wake, so an unlock-shaped read inside 6s is ignored
         // for every episode state (genuine unlocks still land via the

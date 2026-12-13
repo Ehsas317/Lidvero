@@ -393,6 +393,7 @@ enum CLI {
             // test enables one (the suite shares one defaults domain).
             s.enabledSignals = LidveroSettings.defaultEnabledSignals
             s.lidCloseAngleDegrees = 0
+            s.quietMenuBar = false // hermetic: A41 round-trip must not leak into later engines
             s.unlockPauseMinutes = 5
             s.alarmModeRaw = AlarmMode.chimeOnly.rawValue
             s.confirmBeforeSiren = true
@@ -2088,6 +2089,31 @@ enum CLI {
             expect("A40 idle-guard latch: one page per idle period, activity re-arms",
                    latchedCalls == 1 && (detIG?.calls ?? -1) == 2,
                    "latched=\(latchedCalls) final=\(detIG?.calls ?? -1)")
+        }
+
+        // A41. Set-and-forget energy batch: sensor relevance gate, adaptive
+        // angle poll interval, quiet menu bar setting round-trip.
+        do {
+            let relOK =
+                Engine.sensorStreamRelevant(armed: true, snoozed: false, locked: true, lidClosed: false, episodeLive: false, isALS: false)
+                && !Engine.sensorStreamRelevant(armed: true, snoozed: false, locked: false, lidClosed: false, episodeLive: false, isALS: false)
+                && !Engine.sensorStreamRelevant(armed: true, snoozed: false, locked: true, lidClosed: true, episodeLive: false, isALS: true)
+                && !Engine.sensorStreamRelevant(armed: true, snoozed: true, locked: true, lidClosed: false, episodeLive: false, isALS: false)
+                && Engine.sensorStreamRelevant(armed: true, snoozed: false, locked: false, lidClosed: false, episodeLive: true, isALS: false)
+                && !Engine.sensorStreamRelevant(armed: false, snoozed: false, locked: true, lidClosed: true, episodeLive: true, isALS: false)
+            expect("A41 sensorStreamRelevant table (locked/ALS-closed/snoozed/episode)", relOK)
+            let pollOK = Engine.anglePollInterval(stableSamples: 0) == 0.25
+                && Engine.anglePollInterval(stableSamples: 7) == 0.25
+                && Engine.anglePollInterval(stableSamples: 8) == 1.0
+                && Engine.anglePollInterval(stableSamples: 100) == 1.0
+            expect("A41 anglePollInterval: 0/7 -> 0.25s, 8/100 -> 1.0s", pollOK)
+            let eQ = makeEngine([])
+            var sQ = eQ.settings; sQ.quietMenuBar = true; eQ.settings = sQ
+            let quietOK = LidveroSettings().quietMenuBar == true
+            LidveroSettings.store.removeObject(forKey: "quietMenuBar") // cleanup: hermetic after this test
+            let quietClean = LidveroSettings().quietMenuBar == false
+            expect("A41 quietMenuBar round-trip true, cleanup removes key",
+                   quietOK && quietClean, "set=\(quietOK) clean=\(quietClean)")
         }
 
         // A9. Launch reconcile branches (pr-test audit): CHECKING is

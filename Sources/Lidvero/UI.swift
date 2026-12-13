@@ -156,7 +156,13 @@ final class UIController: NSObject {
         statusItem.button?.image = UIIdentity.menuBarImage(state: engine.state, armed: filledByState, snoozed: ds == .snoozed)
         statusItem.button?.contentTintColor = statusTintColor(for: ds)
         statusItem.button?.setAccessibilityLabel(statusItemAccessibilityLabel(for: ds))
-        statusItem.button?.title = statusItemTitleWord(for: ds) // visible state word, never colour alone (audit M5)
+        if engine.settings.quietMenuBar {
+            statusItem.button?.title = ""
+            statusItem.length = NSStatusItem.variableLength // icon only; a11y label/tooltip below stay set
+        } else {
+            statusItem.length = 148 // fixed length restored with the title word
+            statusItem.button?.title = statusItemTitleWord(for: ds) // visible state word, never colour alone (audit M5)
+        }
         statusItem.button?.toolTip = statusItemAccessibilityLabel(for: ds) + " — click for dashboard, right-click for menu"
         if settingsPanel?.window?.isVisible == true { settingsPanel?.refresh() } // hidden: showWindow loadValues()s on open
         dashboard.refresh()
