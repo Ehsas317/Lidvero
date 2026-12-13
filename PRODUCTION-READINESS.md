@@ -73,6 +73,13 @@ Security follow-up returned 2026-12-13: F1 **sound** (residuals R1a nil-admit, R
 - [ ] `setupHint` (UICopy) still claimed "Lidvero locks the Mac" + warn-first flow — false since no-self-lock/grace-0; replacement text sent to rename agent, verify in its return screenshot
 - [ ] Rename log migration gap: Logs/BAT → Logs/Lidvero chain (events.jsonl + episode.json) — flagged to rename agent
 
+## RAM (owner task 2026-12-13)
+
+Measured: fresh launch footprint **19MB**; aged/long-running **49MB** (RSS 62.5MB) — growth is retained panels/caches, not steady-state design. Malloc Small dirty 28MB dominates aged state.
+
+- [x] Recorder: Float32→Int16 ring (11.5→5.8MB @3min; 38→19MB @10min), stop()/failStart() release ring (was retained forever). Live delta blocked by debug-binary mic TCC (honest); encode path standard AVAudioFile Int16→AAC, unverified-live until first mic-authorized incident.
+- [ ] Batch B: release Settings/Log panels on close (retain→nil), log-model caps, image-cache discipline — target aged ≈ fresh +few MB.
+
 ## Motion backlog (audit returned 2026-12-13, measured)
 
 Batch A (no T-agent collision — dispatched): HID lid-angle TTL cache in LidController + `sensorState()` cached read (509µs median main-thread per refresh today) · SensorPanelView equality early-out · UIIdentity menu-bar image memoisation · transitionState generation guard (re-entrancy pop) · iconSwapIn centre pivot (≈2.4pt corner drift measured).

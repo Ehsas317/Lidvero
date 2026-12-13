@@ -5,8 +5,8 @@ import Foundation
 /// Continuously buffers the microphone into a fixed ring (last `minutes`
 /// minutes) and exports snapshots as 16 kHz mono AAC (.m4a, 32 kbps).
 /// Thread-safe: the tap thread appends while any thread may snapshot.
-/// shortcut: Float32 ring — 10 min = 10*60*16000 samples * 4 B ≈ 38 MB;
-/// upgrade path is Int16 storage (≈19 MB) if memory ever matters.
+/// Int16 ring — 10 min = 10*60*16000 samples * 2 B ≈ 19 MB (3 min ≈ 5.8 MB);
+/// tap Float mono is quantized to Int16 on store, `stop()` releases the ring.
 final class AudioRecorder {
     private let lock = NSLock()
     /// Serial background queue for snapshot encode/write (F1) so the
@@ -18,7 +18,7 @@ final class AudioRecorder {
     private enum State { case idle, starting, recording }
 
     // Ring state (all guarded by `lock`).
-    private var ring: [Float] = []
+    private var ring: [Int16] = []
     private var capacity = 0          // minutes * 60 * 16000
     private var writeIndex = 0        // next slot to overwrite
     private var sampleCount = 0       // valid samples, <= capacity
@@ -80,7 +80,7 @@ final class AudioRecorder {
         sessionGeneration += 1 // new session: stale tap buffers are dropped (audit #12-3)
         currentMinutes = minutes
         capacity = minutes * 60 * Int(sampleRate)
-        ring = [Float](repeating: 0, count: capacity)
+        ring = [Int16](repeating: 0, count: capacity)
         writeIndex = 0
         sampleCount = 0
         didLogUnsupportedFormat = false
@@ -145,6 +145,11 @@ final class AudioRecorder {
         sessionGeneration += 1 // in-flight tap buffers from this session are dropped
         sampleCount = 0 // invalidate ring: previous session is not snapshot-able (audit #12-4)
         writeIndex = 0
+        // Release storage (#RAM): an in-flight snapshot() already captured
+        // its CoW copy under the lock, so clearing the live array cannot
+        // corrupt it; capacity=0 keeps tap's `capacity > 0` guard closed.
+        ring = []
+        capacity = 0
         let hadTap = installedTap
         installedTap = false
         lock.unlock()
@@ -167,7 +172,7 @@ final class AudioRecorder {
         lock.unlock()
         // Build outside the lock (audit #12-8): the RT tap thread must not
         // stall on a multi-MB zero-fill.
-        var newRing = [Float](repeating: 0, count: newCapacity)
+        var newRing = [Int16](repeating: 0, count: newCapacity)
         if keep > 0 { newRing.replaceSubrange(0..<keep, with: kept) }
         lock.lock(); defer { lock.unlock() }
         guard sessionGeneration == gen, state != .idle else { return }
@@ -218,8 +223,8 @@ final class AudioRecorder {
     }
 
     /// Encode + file write. Runs on `encodeQueue`, never on the caller's thread.
-    private static func encodeSnapshot(samples: [Float], sampleRate: Double, to url: URL) -> Bool {
-        guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32,
+    private static func encodeSnapshot(samples: [Int16], sampleRate: Double, to url: URL) -> Bool {
+        guard let format = AVAudioFormat(commonFormat: .pcmFormatInt16,
                                          sampleRate: sampleRate, channels: 1, interleaved: false) else {
             EventLog.log(event: "recording_failed", fields: ["reason": "snapshot_format_failed"])
             return false
@@ -265,7 +270,7 @@ final class AudioRecorder {
             // failure, log a static reason and fail instead of crashing.
             var copied = false
             samples.withUnsafeBufferPointer { ptr in
-                guard let dst = buffer.floatChannelData, let base = ptr.baseAddress else { return }
+                guard let dst = buffer.int16ChannelData, let base = ptr.baseAddress else { return }
                 dst[0].update(from: base.advanced(by: offset), count: count)
                 copied = true
             }
@@ -337,9 +342,17 @@ final class AudioRecorder {
             resampled = out
         }
 
+        // Quantize to Int16 before taking the lock (clamp [-1,1] × 32767,
+        // round; non-finite → 0 so Int16() can never trap on the RT thread).
+        let quantized: [Int16] = resampled.map { s in
+            guard s.isFinite else { return 0 }
+            let c = max(-1, min(1, s))
+            return Int16((c * 32767).rounded())
+        }
+
         lock.lock(); defer { lock.unlock() }
         guard generation == sessionGeneration, state == .recording, capacity > 0, !ring.isEmpty else { return }
-        for sample in resampled {
+        for sample in quantized {
             ring[writeIndex] = sample
             writeIndex += 1
             if writeIndex == capacity { writeIndex = 0 }
@@ -349,15 +362,15 @@ final class AudioRecorder {
 
     // MARK: - Ring helpers (lock held by caller)
 
-    private func chronologicalLocked(count: Int) -> [Float] {
+    private func chronologicalLocked(count: Int) -> [Int16] {
         Self.chronological(ring: ring, writeIndex: writeIndex, sampleCount: sampleCount, capacity: capacity, count: count)
     }
 
-    static func chronological(ring: [Float], writeIndex: Int, sampleCount: Int, capacity: Int, count: Int? = nil) -> [Float] {
+    static func chronological(ring: [Int16], writeIndex: Int, sampleCount: Int, capacity: Int, count: Int? = nil) -> [Int16] {
         let n = count ?? sampleCount
         let keep = min(n, sampleCount, capacity)
         guard keep > 0, capacity > 0 else { return [] }
-        var out = [Float](repeating: 0, count: keep)
+        var out = [Int16](repeating: 0, count: keep)
         let oldest = (writeIndex - keep + capacity) % capacity
         let first = min(keep, capacity - oldest)
         out.replaceSubrange(0..<first, with: ring[oldest..<(oldest + first)])
@@ -370,6 +383,8 @@ final class AudioRecorder {
     private func failStart(reason: String) {
         lock.lock()
         if state == .starting { state = .idle }
+        // Same RAM release as stop(): a failed start must not retain the ring.
+        if state == .idle { ring = []; capacity = 0; sampleCount = 0; writeIndex = 0 }
         lock.unlock()
         if let configObserver { NotificationCenter.default.removeObserver(configObserver); self.configObserver = nil }
         EventLog.log(event: "recording_failed", fields: ["reason": reason])
