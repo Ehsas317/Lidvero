@@ -49,9 +49,12 @@ Two defaults decide whether the automatic siren can sound at all:
   siren button and Telegram `/siren` work in either mode.
 - **"Couldn't check" is not "didn't answer."** If Bluetooth is off, the
   permission was denied, or the controller errors, the check result is
-  UNKNOWN. By default that path chimes, alerts and sleeps. It only reaches
-  the siren if "Also sound the siren if the phone can't be checked"
-  (Settings → Protection) is on **and** siren mode is on.
+  UNKNOWN. That path chimes, alerts and sleeps — it never starts a siren
+  (the old "also siren if the phone can't be checked" setting was
+  removed; couldn't-check is never treated as proof of absence). One
+  exception: in instant-siren mode a siren already sounding for a
+  lid-close attempt keeps sounding while checks are inconclusive —
+  only a found phone, unlocking, or `/silence` stops it.
 
 The siren has no time limit. It stops when you unlock the Mac, tap Stop
 siren, or send `/silence` or `/disarm` on Telegram. On battery power only,
