@@ -27,6 +27,7 @@ final class Engine {
     var lastResult: String = "—" { didSet { changed() } }
     var lastRSSI: String = "—" { didSet { changed() } }
     var lastCheckAt: String = "never" { didSet { changed() } }
+    var lastCheckDate: Date?
     var lastAlarmAt: String = "never" { didSet { changed() } }
     private(set) var notifyStatus: String = "not sent" { didSet { changed() } }
     private(set) var recentSummary: String = "No checks yet"
@@ -232,6 +233,7 @@ final class Engine {
     private var isShutdown = false
     /// Test seams (internal; pr-test audit): nil in production paths.
     var watchdogSecondsOverride: Double?
+    var confirmWatchdogSecondsOverride: Double?
     var batteryPercentProvider: (() -> Int?)?
     var acPowerProvider: (() -> Bool)?
     private(set) var sirenDegraded = false
@@ -285,10 +287,47 @@ final class Engine {
 
     // MARK: - Lifecycle
 
+    /// Seed last-check fields from the newest log check_result (Turn 2):
+    /// reuse the ISO-parsed Date for both the stamp and lastCheckDate.
+    func seedLastCheckFromLog() {
+        if let last = EventLog.checkResults(limit: 1).first {
+            lastResult = last.result
+            let iso = ISO8601DateFormatter()
+            if let d = iso.date(from: last.ts) {
+                lastCheckDate = d
+                lastCheckAt = DateFormatter.localizedString(from: d, dateStyle: .medium, timeStyle: .medium)
+            }
+        }
+    }
+
+    /// Turn 3 exactly-once migration: a stored legacy `unknownSirens == true`
+    /// is logged + notified once, then the key is removed (removal IS the
+    /// once mechanism; absent/false stay silent). The only remaining reader
+    /// of that key string — migration site, plus its selftest seeding it.
+    func migrateUnknownSirensIfNeeded() {
+        let defaults = LidveroSettings.store
+        guard defaults.object(forKey: "unknownSirens") != nil else { return }
+        let wasTrue: Bool = {
+            guard let num = defaults.object(forKey: "unknownSirens") as? NSNumber,
+                  CFGetTypeID(num) == CFBooleanGetTypeID() else { return false }
+            return num.boolValue
+        }()
+        defaults.removeObject(forKey: "unknownSirens")
+        guard wasTrue else { return }
+        EventLog.log(event: "unknownsirens_migrated_off")
+        if settings.notifyMethods.contains(.telegram) {
+            let payload = Notifier.Payload(
+                title: "Lidvero",
+                body: "Setting removed: Lidvero no longer sounds the siren when it can't check the phone. A couldn't-check check now chimes/alerts and sleeps, as before — it never sirens.")
+            Notifier.sendTelegramOnly(settings: settings, payload: payload) { _, _ in }
+        }
+    }
+
     func start() {
         guard !dryRun, !started else { return }
         started = true
         isShutdown = false
+        migrateUnknownSirensIfNeeded()
         lid.onHoldLost = { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
@@ -304,13 +343,7 @@ final class Engine {
         recentSummary = computeRecentSummary()
         // Seed last-check fields from the log so relaunch does not claim
         // "never checked" over real history (audit degraded #1).
-        if let last = EventLog.checkResults(limit: 1).first {
-            lastResult = last.result
-            let iso = ISO8601DateFormatter()
-            if let d = iso.date(from: last.ts) {
-                lastCheckAt = DateFormatter.localizedString(from: d, dateStyle: .medium, timeStyle: .medium)
-            }
-        }
+        seedLastCheckFromLog()
         checkScreenLockImmediateSetting()
         if settings.alarmMode == .siren && !settings.hasAnyNotifyMethod {
             EventLog.log(event: "notify_not_configured", fields: ["detail": "siren enabled but no notification method; siren still allowed"])
@@ -669,21 +702,16 @@ final class Engine {
             watchdogWork?.cancel()
             lastResult = CheckResult.unknown.rawValue
             lastRSSI = "—"
-            lastCheckAt = Self.stamp()
+            let now = Date(); lastCheckDate = now; lastCheckAt = DateFormatter.localizedString(from: now, dateStyle: .medium, timeStyle: .medium)
             let id = teardownEpisodeID()
             EventLog.log(checkID: id, event: "check_interrupted_by_wake")
             if !endSilentlySingleCondition(episodeID: id) {
-                let toWarning = settings.unknownSirens && settings.alarmMode == .siren
-                if !toWarning, !dryRun { alarm.playChime() } // enterWarning chimes on the warning path
-                sendNotification(episodeID: id, kind: "unknown", enableSiren: toWarning, generation: generation)
+                // Turn 3: couldn't-check never enters WARNING (no zero-evidence siren).
+                if !dryRun { alarm.playChime() }
+                sendNotification(episodeID: id, kind: "unknown", enableSiren: false, generation: generation)
                 captureIncidentRecordingIfAvailable(episodeID: id)
-                if toWarning {
-                    reapplyEpisodeHolds(episodeID: id, event: "wake")
-                    enterWarning(episodeID: id)
-                } else {
-                    approveIncidentRecording(episodeID: id)
-                    cleanup(episodeID: id, reason: "wake_interrupted", destination: .sleep)
-                }
+                approveIncidentRecording(episodeID: id)
+                cleanup(episodeID: id, reason: "wake_interrupted", destination: .sleep)
             }
         case .idle, .recovering:
             if awaitingLidOpenAfterEpisode && lidClosedNow {
@@ -920,20 +948,13 @@ final class Engine {
                 // A hung check is UNKNOWN, never absent (spec §2/§4).
                 self.lastResult = CheckResult.unknown.rawValue
                 self.lastRSSI = "—"
-                self.lastCheckAt = Self.stamp()
+                let now = Date(); self.lastCheckDate = now; self.lastCheckAt = DateFormatter.localizedString(from: now, dateStyle: .medium, timeStyle: .medium)
                 if !self.dryRun { self.alarm.playChime() }
-                // Watchdog UNKNOWN honours the owner's unknownSirens policy
-                // like any other UNKNOWN (audit F2) instead of forcing chime-only.
-                let toWarning = self.settings.unknownSirens && self.settings.alarmMode == .siren
-                self.sendNotification(episodeID: episodeID, kind: "unknown", enableSiren: toWarning, generation: gen)
+                // Turn 3: watchdog UNKNOWN never enters WARNING.
+                self.sendNotification(episodeID: episodeID, kind: "unknown", enableSiren: false, generation: gen)
                 self.captureIncidentRecordingIfAvailable(episodeID: episodeID)
-                if toWarning {
-                    self.reapplyEpisodeHolds(episodeID: episodeID, event: "watchdog")
-                    self.enterWarning(episodeID: episodeID)
-                } else {
-                    self.approveIncidentRecording(episodeID: episodeID)
-                    self.cleanup(episodeID: episodeID, reason: "watchdog", destination: .sleep)
-                }
+                self.approveIncidentRecording(episodeID: episodeID)
+                self.cleanup(episodeID: episodeID, reason: "watchdog", destination: .sleep)
             }
         }
         watchdogWork = wd
@@ -986,10 +1007,21 @@ final class Engine {
         return true
     }
 
+    /// Turn 1 Phase 1 (log-only measurement, no behaviour change), shared by
+    /// both FOUND paths (applyOutcome + manual testPageNow): weak band
+    /// matches LogEventMapper.rssiBand (< -70 = "weak"); nil = unmeasured.
+    private func noteFoundEvidence(episodeID: String?, rssi: Int?) {
+        if let rssi {
+            if rssi < -70 { EventLog.log(checkID: episodeID, event: "phone_found_weak", fields: ["rssi": rssi]) }
+        } else {
+            EventLog.log(checkID: episodeID, event: "phone_found_unmeasured")
+        }
+    }
+
     private func applyOutcome(_ outcome: CheckOutcome, episodeID: String) {
         lastResult = outcome.result.rawValue
         lastRSSI = outcome.rssi.map { "\($0)" } ?? "—"
-        lastCheckAt = Self.stamp()
+        let now = Date(); lastCheckDate = now; lastCheckAt = DateFormatter.localizedString(from: now, dateStyle: .medium, timeStyle: .medium)
         recentSummary = computeRecentSummary(including: outcome.result.rawValue)
         EventLog.log(checkID: episodeID, event: "check_result", fields: [
             "result": outcome.result.rawValue, "rssi": outcome.rssi ?? NSNull(),
@@ -1000,6 +1032,7 @@ final class Engine {
         switch outcome.result {
         case .found:
             EventLog.log(checkID: episodeID, event: "phone_found")
+            noteFoundEvidence(episodeID: episodeID, rssi: outcome.rssi)
             learnHomeNetworkTuple() // owner present: current network is home
             learnPortBaseline() // owner present: ports/adapter are baseline
             cleanup(episodeID: episodeID, reason: "found", destination: .sleep)
@@ -1013,18 +1046,14 @@ final class Engine {
         case .unknown:
             if endSilentlySingleCondition(episodeID: episodeID) { return }
             // UNKNOWN is never "absent" (spec §2): chime, notify, log, sleep.
-            // Only siren if the owner explicitly chose that policy (§11.3).
+            // Turn 3: couldn't-check never enters WARNING / sirens.
             if !dryRun { alarm.playChime() }
-            sendNotification(episodeID: episodeID, kind: "unknown", enableSiren: settings.unknownSirens && settings.alarmMode == .siren, generation: generation)
+            sendNotification(episodeID: episodeID, kind: "unknown", enableSiren: false, generation: generation)
             captureIncidentRecordingIfAvailable(episodeID: episodeID)
-            if settings.unknownSirens && settings.alarmMode == .siren {
-                enterWarning(episodeID: episodeID)
-            } else {
-                // No confirm re-check on this path: the episode ends as an
-                // incident, so the captured audio is confirmed for upload.
-                approveIncidentRecording(episodeID: episodeID)
-                cleanup(episodeID: episodeID, reason: "unknown", destination: .sleep)
-            }
+            // No confirm re-check on this path: the episode ends as an
+            // incident, so the captured audio is confirmed for upload.
+            approveIncidentRecording(episodeID: episodeID)
+            cleanup(episodeID: episodeID, reason: "unknown", destination: .sleep)
         }
     }
 
@@ -1535,9 +1564,9 @@ final class Engine {
                     if outcome.result == .found {
                         EventLog.log(checkID: episodeID, event: "confirm_found", fields: ["detail": outcome.detail])
                         self.cleanup(episodeID: episodeID, reason: "confirm_found", destination: .sleep)
-                    } else if outcome.result == .unknown, !(self.settings.unknownSirens && self.settings.alarmMode == .siren) {
-                        // UNKNOWN is not confirmed absence (tri-state): with
-                        // unknownSirens off, never siren on an inconclusive page.
+                    } else if outcome.result == .unknown {
+                        // UNKNOWN is not confirmed absence (tri-state): never
+                        // siren on an inconclusive page (Turn 3 suppress-all).
                         EventLog.log(checkID: episodeID, event: "confirm_unknown_suppressed", fields: ["detail": outcome.detail])
                         self.cleanup(episodeID: episodeID, reason: "confirm_unknown", destination: .sleep)
                     } else {
@@ -1549,23 +1578,19 @@ final class Engine {
             workRef = work
             confirmWork = work
             // Confirm watchdog (audit S9#8/F2): a hung page must never strand
-            // WARNING forever. On timeout proceed (fail-noisy) or terminate
-            // per the unknownSirens policy.
+            // WARNING forever. On timeout always terminate: a hang is less
+            // informative than an answered UNKNOWN, so it never proceeds (Turn 3).
             confirmWatchdogWork?.cancel()
             // Same reality floor as the main watchdog (detector confirm
             // budget is eff-page + name allowance; nominal math fired at
             // 22 s vs a 40 s detector budget — live-found 2026-12-13).
-            let confirmBudget = Self.watchdogSeconds(retries: 1, pageTimeoutSeconds: settings.pageTimeoutSeconds, addressCount: 1)
+            let confirmBudget = confirmWatchdogSecondsOverride ?? Self.watchdogSeconds(retries: 1, pageTimeoutSeconds: settings.pageTimeoutSeconds, addressCount: 1)
             let confirmWD = DispatchWorkItem { [weak self] in
                 Task { @MainActor in
                     guard let self, self.generation == gen, self.episodeID == episodeID, self.state == .warning else { return }
                     EventLog.log(checkID: episodeID, event: "confirm_watchdog_timeout")
                     self.confirmWork?.cancel(); self.confirmWork = nil
-                    if self.settings.unknownSirens, self.settings.alarmMode == .siren {
-                        self.proceedToAlarmOrChimeEnd(episodeID: episodeID)
-                    } else {
-                        self.cleanup(episodeID: episodeID, reason: "confirm_watchdog", destination: .sleep)
-                    }
+                    self.cleanup(episodeID: episodeID, reason: "confirm_watchdog", destination: .sleep)
                 }
             }
             confirmWatchdogWork = confirmWD
@@ -1999,8 +2024,15 @@ final class Engine {
                 // so pill/phone line agree (audit onboarding #2).
                 self.lastResult = out.result.rawValue
                 self.lastRSSI = out.rssi.map { "\($0)" } ?? "—"
-                self.lastCheckAt = Self.stamp()
+                let now = Date(); self.lastCheckDate = now; self.lastCheckAt = DateFormatter.localizedString(from: now, dateStyle: .medium, timeStyle: .medium)
+                // Compute-including BEFORE logging (applyOutcome order): the
+                // including-append + log-derived list would double-count otherwise.
                 self.recentSummary = self.computeRecentSummary(including: out.result.rawValue)
+                EventLog.log(event: "check_result", fields: [
+                    "result": out.result.rawValue, "rssi": out.rssi ?? NSNull(),
+                    "attempts": out.attempts, "elapsed": out.elapsed, "detail": out.detail,
+                ])
+                if out.result == .found { self.noteFoundEvidence(episodeID: nil, rssi: out.rssi) }
                 completion(out)
             }
         }
@@ -2012,9 +2044,13 @@ final class Engine {
             let lockOut = Shell.output("/usr/sbin/sysadminctl", ["-screenLock", "status"]).lowercased()
             let lockImmediate = lockOut.contains("immediate")
             var found = 0
+            var enrollRSSI: Int?
+            var enrollElapsed: TimeInterval = 0
             for _ in 1...5 {
                 // Real pages only: the already-connected shortcut must not count.
-                if detector.checkOnce(address: address, timeoutSlots: slots, allowAlreadyConnected: false).result == .found { found += 1 }
+                let trial = detector.checkOnce(address: address, timeoutSlots: slots, allowAlreadyConnected: false)
+                if trial.result == .found { found += 1; enrollRSSI = trial.rssi }
+                enrollElapsed += trial.elapsed
                 Thread.sleep(forTimeInterval: 1)
             }
             Task { @MainActor in
@@ -2025,7 +2061,13 @@ final class Engine {
                 if found >= 4 {
                     self.settings.phoneAddress = address
                     self.lastResult = CheckResult.found.rawValue
-                    self.lastCheckAt = Self.stamp()
+                    let now = Date(); self.lastCheckDate = now; self.lastCheckAt = DateFormatter.localizedString(from: now, dateStyle: .medium, timeStyle: .medium)
+                    // Compute-including before log (no double-count, as above).
+                    self.recentSummary = self.computeRecentSummary(including: CheckResult.found.rawValue)
+                    EventLog.log(event: "check_result", fields: [
+                        "result": CheckResult.found.rawValue, "rssi": enrollRSSI ?? NSNull(),
+                        "attempts": 5, "elapsed": enrollElapsed, "detail": "enroll \(found)/5",
+                    ])
                 }
                 completion(found, found >= 4 ? "accepted (\(found)/5)" : "rejected (\(found)/5 — need ≥4; check pairing/range)")
             }

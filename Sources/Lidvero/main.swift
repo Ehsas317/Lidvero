@@ -124,14 +124,21 @@ enum CLI {
         var settings = LidveroSettings()
         let detector = BluetoothPageDetector()
         var found = 0
+        var enrollRSSI: Int?
+        var enrollElapsed: TimeInterval = 0
         for i in 1...5 {
             let out = detector.checkOnce(address: args[1], timeoutSlots: settings.pageTimeoutSlots, allowAlreadyConnected: false)
             print("trial \(i): \(out.result.rawValue) \(out.detail) (\(String(format: "%.2f", out.elapsed))s)")
-            if out.result == .found { found += 1 }
+            if out.result == .found { found += 1; enrollRSSI = out.rssi }
+            enrollElapsed += out.elapsed
             if i < 5 { Thread.sleep(forTimeInterval: 1) }
         }
         if found >= 4 {
             settings.phoneAddress = args[1]
+            EventLog.log(event: "check_result", fields: [
+                "result": CheckResult.found.rawValue, "rssi": enrollRSSI ?? NSNull(),
+                "attempts": 5, "elapsed": enrollElapsed, "detail": "enroll \(found)/5",
+            ])
             print("RESULT: accepted (\(found)/5) — saved to settings")
         } else {
             print("RESULT: rejected (\(found)/5) — need ≥4. Pair the phone, keep Bluetooth on, move closer.")
@@ -149,6 +156,28 @@ enum CLI {
         print("pmset rule:   \(lid.pmsetRuleInstalled() ? "installed (/etc/sudoers.d/lidvero)" : "NOT installed — run: lidvero install-hold")")
         print("external: \(lid.hasExternalDisplay() ? "connected (checks skipped)" : "none")")
         print("mode:     \(s.alarmMode.rawValue)")
+        if let last = EventLog.checkResults(limit: 1).first,
+           let d = ISO8601DateFormatter().date(from: last.ts) {
+            let word: String
+            switch last.result {
+            case "FOUND": word = "phone found"
+            case "NOT_FOUND": word = "phone didn't answer"
+            // UNKNOWN is "couldn't check", never absent (Turn 2).
+            default: word = UICopy.TestResults.couldNotCheck.lowercased()
+            }
+            print("last check: \(word) (\(last.result)) · \(Notifier.checkAgeText(Date().timeIntervalSince(d)))")
+        } else {
+            print("last check: couldn't check (no result in log)")
+        }
+        let lockOut = Shell.output("/usr/sbin/sysadminctl", ["-screenLock", "status"]).lowercased()
+        if lockOut.isEmpty {
+            print("screen lock: couldn't check")
+        } else {
+            print("screen lock: \(lockOut.contains("immediate") ? "immediate" : "not immediate")")
+        }
+        if let until = s.snoozedUntil, until > Date() {
+            print("snoozed:    until \(ISO8601DateFormatter().string(from: until)) (\(Notifier.snoozeRemainingText(until.timeIntervalSinceNow)))")
+        }
         exit(lid.sleepDisabledNow() == nil ? 1 : 0)
     }
 
@@ -851,14 +880,14 @@ enum CLI {
                 ("tog:light", .toggleSignal(.light)), ("tog:microphone", .toggleSignal(.microphone)),
                 ("tog:camera", .toggleSignal(.camera)), ("tog:remoteSession", .toggleSignal(.remoteSession)),
                 ("tog:diskAttach", .toggleSignal(.diskAttach)),
-                ("tog:recording", .toggleRecording), ("tog:unknownsirens", .toggleUnknownSirens),
+                ("tog:recording", .toggleRecording), ("tog:unknownsirens", nil), // Turn 3: deleted toggle maps to nil
                 ("tog:confirmbefore", .toggleConfirmBeforeSiren),
                 ("tog:powerdisconnect", .toggleCheckOnPowerDisconnect),
                 ("tog:lanprobe", .toggleLanProbe), ("tog:usbprobe", .toggleUsbProbe),
                 ("bogus", nil), ("act:", nil), ("tog:bogus", nil), ("", nil),
             ]
             let bad = cases.filter { Notifier.remoteAction(fromCallbackData: $0.0) != $0.1 }
-            expect("Callback-data mapping (22 cases)", bad.isEmpty, "bad=\(bad.map(\.0))")
+            expect("Callback-data mapping (21 valid cases, deleted toggle nil)", bad.isEmpty, "bad=\(bad.map(\.0))")
         }
         do {
             func datas(_ kb: [[Notifier.TelegramButton]]) -> [String] { kb.flatMap { $0.map(\.data) } }
@@ -884,11 +913,11 @@ enum CLI {
                    sDatas.contains("tog:imu") && sDatas.contains("tog:camera") && sDatas.contains("tog:microphone")
                        && (motionBtn?.text.hasSuffix("on") ?? false) && (imuBtn?.text.hasSuffix("off") ?? false),
                    "motion=\(motionBtn?.text ?? "nil") imu=\(imuBtn?.text ?? "nil")")
-            let setDatas = datas(Notifier.settingsKeyboard(recording: true, unknownSirens: false,
+            let setDatas = datas(Notifier.settingsKeyboard(recording: true,
                                                            confirmBeforeSiren: true, checkOnPowerDisconnect: true,
                                                            lanProbe: false, usbProbe: false))
-            expect("Settings keyboard: all six boolean toggles present",
-                   setDatas.contains("tog:recording") && setDatas.contains("tog:unknownsirens")
+            expect("Settings keyboard: all five boolean toggles present, deleted toggle absent",
+                   setDatas.contains("tog:recording") && !setDatas.contains("tog:unknownsirens")
                        && setDatas.contains("tog:confirmbefore") && setDatas.contains("tog:powerdisconnect")
                        && setDatas.contains("tog:lanprobe") && setDatas.contains("tog:usbprobe"),
                    "datas=\(setDatas)")
@@ -910,8 +939,9 @@ enum CLI {
             let setOK = Notifier.parseSetCommand(["/set", "warning", "45"])
             let setBadKey = Notifier.parseSetCommand(["/set", "bogus", "3"])
             let setNoVal = Notifier.parseSetCommand(["/set", "warning"])
-            expect("Set-command parse: whitelist + value required",
-                   setOK?.key == "warning" && setOK?.rawValue == "45" && setBadKey == nil && setNoVal == nil,
+            expect("Set-command parse: whitelist + value required (deleted key never accepted)",
+                   setOK?.key == "warning" && setOK?.rawValue == "45" && setBadKey == nil && setNoVal == nil
+                       && Notifier.parseSetCommand(["/set", "unknownsirens", "1"]) == nil,
                    "ok=\(String(describing: setOK)) bad=\(String(describing: setBadKey))")
         }
         do {
@@ -1343,7 +1373,7 @@ enum CLI {
                    eSnz.state == .idle && (det?.calls ?? -1) == 0 && logEventCount("skipped_snoozed") > skipBefore,
                    "state=\(eSnz.state.rawValue) calls=\(det?.calls ?? -1)")
         }
-        do { // S4 + S5: confirm page NOT_FOUND proceeds; confirm UNKNOWN+policy proceeds
+        do { // S4 + S5: confirm NOT_FOUND proceeds; confirm UNKNOWN always suppressed (Turn 3)
             let eCF2 = makeEngine([outcome(.notFound), outcome(.notFound)])
             var sC2 = eCF2.settings; sC2.confirmBeforeSiren = true; sC2.warningSeconds = 1; sC2.alarmModeRaw = AlarmMode.siren.rawValue; eCF2.settings = sC2
             let chimeB = logEventCount("alarm_suppressed_chime_only")
@@ -1352,22 +1382,71 @@ enum CLI {
             expect("S4 confirm NOT_FOUND proceeds to alarm end",
                    proceeded && logEventCount("confirm_not_found") > 0,
                    "state=\(eCF2.state.rawValue)")
+            // Legacy key seeded true: migration clears it first, exactly once.
             let eCU2 = makeEngine([outcome(.notFound), outcome(.unknown)])
-            var sC3 = eCU2.settings; sC3.confirmBeforeSiren = true; sC3.unknownSirens = true; sC3.alarmModeRaw = AlarmMode.siren.rawValue; sC3.warningSeconds = 1; eCU2.settings = sC3
+            var sC3 = eCU2.settings; sC3.confirmBeforeSiren = true; sC3.alarmModeRaw = AlarmMode.siren.rawValue; sC3.warningSeconds = 1; eCU2.settings = sC3
+            LidveroSettings.store.set(true, forKey: "unknownSirens")
+            let migB = logEventCount("unknownsirens_migrated_off")
+            eCU2.migrateUnknownSirensIfNeeded()
+            let miggedOnce = LidveroSettings.store.object(forKey: "unknownSirens") == nil
+                && logEventCount("unknownsirens_migrated_off") == migB + 1
+            eCU2.migrateUnknownSirensIfNeeded()
+            expect("S5 legacy unknownSirens=true migrated off once + logged",
+                   miggedOnce && LidveroSettings.store.object(forKey: "unknownSirens") == nil
+                       && logEventCount("unknownsirens_migrated_off") == migB + 1,
+                   "migged=\(miggedOnce) events=\(logEventCount("unknownsirens_migrated_off") - migB)")
             let chimeB2 = logEventCount("alarm_suppressed_chime_only")
             let suppB2 = logEventCount("confirm_unknown_suppressed")
             eCU2.handleLidClosed()
-            let proceeded2 = await poll(eCU2, until: { _ in logEventCount("alarm_suppressed_chime_only") > chimeB2 }, timeout: 5)
-            expect("S5 confirm UNKNOWN + unknownSirens ON proceeds (not suppressed)",
-                   proceeded2 && logEventCount("confirm_unknown_suppressed") == suppB2,
+            let suppressed2 = await poll(eCU2, until: { _ in logEventCount("confirm_unknown_suppressed") > suppB2 }, timeout: 5)
+            expect("S5 confirm UNKNOWN suppressed even with legacy key seeded true (migrated first)",
+                   suppressed2 && logEventCount("alarm_suppressed_chime_only") == chimeB2,
                    "state=\(eCU2.state.rawValue)")
-            // Main-check UNKNOWN + policy ON enters WARNING (mirror arm).
+            // Main-check UNKNOWN never enters WARNING (legacy key migrated away first).
             let eCU3 = makeEngine([outcome(.unknown)])
-            var sC4 = eCU3.settings; sC4.unknownSirens = true; sC4.alarmModeRaw = AlarmMode.siren.rawValue; sC4.warningSeconds = 30; sC4.confirmBeforeSiren = false; eCU3.settings = sC4
+            var sC4 = eCU3.settings; sC4.alarmModeRaw = AlarmMode.siren.rawValue; sC4.warningSeconds = 30; sC4.confirmBeforeSiren = false; eCU3.settings = sC4
+            LidveroSettings.store.set(true, forKey: "unknownSirens")
+            eCU3.migrateUnknownSirensIfNeeded()
+            var historyU: [EngineState] = []
             eCU3.handleLidClosed()
-            let warnedU = await poll(eCU3, until: { $0 == .warning }, timeout: 3)
-            expect("S5b main-check UNKNOWN + policy ON enters WARNING", warnedU, "state=\(eCU3.state.rawValue)")
-            eCU3.handleUnlock()
+            do {
+                let endU = Date().addingTimeInterval(5)
+                while Date() < endU {
+                    if historyU.last != eCU3.state { historyU.append(eCU3.state) }
+                    if eCU3.state == .idle { break }
+                    try? await Task.sleep(nanoseconds: 20_000_000)
+                }
+            }
+            expect("S5b main-check UNKNOWN never enters WARNING (legacy key migrated)",
+                   !historyU.contains(.warning) && eCU3.state == .idle && eCU3.lastResult == "UNKNOWN",
+                   "state=\(eCU3.state.rawValue) history=\(historyU.map { $0.rawValue })")
+        }
+        do { // S5c: hung confirm page — watchdog always suppresses (Turn 3 fifth reader)
+            final class HangSecondFake: PhoneDetector, @unchecked Sendable {
+                private let lock = NSLock()
+                private var n = 0
+                func checkOnce(address: String, timeoutSlots: UInt16, allowAlreadyConnected: Bool) -> CheckOutcome {
+                    let call = lock.withLock { n += 1; return n }
+                    if call == 1 { return .init(result: .notFound, rssi: nil, attempts: 1, elapsed: 0.05, detail: "fake") }
+                    Thread.sleep(forTimeInterval: 10) // hung confirm page; watchdog must win
+                    return .init(result: .found, rssi: -40, attempts: 1, elapsed: 10, detail: "late fake")
+                }
+                func checkWithRetries(address: String, retries: Int, timeoutSlots: UInt16, allowAlreadyConnected: Bool) -> CheckOutcome {
+                    checkOnce(address: address, timeoutSlots: timeoutSlots, allowAlreadyConnected: allowAlreadyConnected)
+                }
+            }
+            let eHang = makeEngine([])
+            eHang.detector = HangSecondFake()
+            var sH = eHang.settings; sH.confirmBeforeSiren = true; sH.warningSeconds = 1; sH.alarmModeRaw = AlarmMode.siren.rawValue; eHang.settings = sH
+            eHang.confirmWatchdogSecondsOverride = 0.5
+            let wdB = logEventCount("confirm_watchdog_timeout")
+            let chimeB3 = logEventCount("alarm_suppressed_chime_only")
+            eHang.handleLidClosed()
+            let timedOut = await poll(eHang, until: { _ in logEventCount("confirm_watchdog_timeout") > wdB }, timeout: 6)
+            let idleH = await poll(eHang) { $0 == .idle }
+            expect("S5c hung confirm watchdog cleans up, never proceeds",
+                   timedOut && idleH && logEventCount("alarm_suppressed_chime_only") == chimeB3,
+                   "state=\(eHang.state.rawValue)")
         }
         do { // S11: confirm-side LAN fusion parity with main check
             let eF11 = makeEngine([outcome(.notFound), outcome(.notFound)])
@@ -1624,16 +1703,18 @@ enum CLI {
             expect("S27 expired unlock pause no longer suppresses", passed, "state=\(ePx.state.rawValue)")
             ePx.handleUnlock()
         }
-        do { // S29b: safety-key toggle flips reach persisted settings
+        do { // S29b: safety-key toggle flips reach persisted settings (deleted toggle inert)
             let eTg = makeEngine([])
-            let beforeU = eTg.settings.unknownSirens
-            eTg.handleRemoteCallback(Notifier.RemoteCallback(queryID: "qt1", data: "tog:unknownsirens", messageID: 5, updateID: 201))
-            let flippedU = eTg.settings.unknownSirens == !beforeU
             let beforeC = eTg.settings.confirmBeforeSiren
             eTg.handleRemoteCallback(Notifier.RemoteCallback(queryID: "qt2", data: "tog:confirmbefore", messageID: 5, updateID: 202))
             let flippedC = eTg.settings.confirmBeforeSiren == !beforeC
-            expect("S29b unknownSirens/confirm toggles flip persisted settings",
-                   flippedU && flippedC, "unknown=\(beforeU)->\(eTg.settings.unknownSirens) confirm=\(beforeC)->\(eTg.settings.confirmBeforeSiren)")
+            expect("S29b confirm toggle flips persisted setting",
+                   flippedC, "confirm=\(beforeC)->\(eTg.settings.confirmBeforeSiren)")
+            let stateBeforeDeleted = eTg.state
+            eTg.handleRemoteCallback(Notifier.RemoteCallback(queryID: "qt3", data: "tog:unknownsirens", messageID: 5, updateID: 203))
+            expect("S29b deleted tog:unknownsirens callback is inert",
+                   eTg.state == stateBeforeDeleted && LidveroSettings.store.object(forKey: "unknownSirens") == nil,
+                   "state=\(eTg.state.rawValue)")
         }
 
         // A34. Red-team regressions (RT1-RT6) + mutation survivors (#10/#12/#14/#17/dedupe).
@@ -1824,7 +1905,7 @@ enum CLI {
             _ = EpisodeJournalStore.write(makeJournal(state: "CHECKING", startedAgo: 1, deadlineAgo: -60, lockConfirmed: nil, fallback: false))
             let handledC = eC.reconcilePersistedEpisodeAtLaunch()
             expect("WaveA reconcile CHECKING terminal UNKNOWN, journal cleared",
-                   handledC && eC.state == .idle && eC.lastResult == "UNKNOWN" && EpisodeJournalStore.read() == nil,
+                   handledC && eC.state == .idle && eC.lastResult == "UNKNOWN" && eC.lastCheckDate != nil && EpisodeJournalStore.read() == nil,
                    "handled=\(handledC) state=\(eC.state.rawValue) result=\(eC.lastResult)")
 
             resetWaveJournal()
@@ -1849,8 +1930,8 @@ enum CLI {
         }
 
         // A10. Confirm-before-siren (pr-test audit): a FOUND on the confirm
-        // page cancels without alarming; an UNKNOWN confirm with
-        // unknownSirens OFF is suppressed (never siren on inconclusive).
+        // page cancels without alarming; an UNKNOWN confirm is always
+        // suppressed (never siren on inconclusive; Turn 3).
         func eventLogText() -> String {
             (try? Data(contentsOf: eventLogOverrideURL)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
         }
@@ -1869,12 +1950,12 @@ enum CLI {
 
             resetWaveJournal()
             let eCU = makeEngine([outcome(.notFound), outcome(.unknown)])
-            var sCU = eCU.settings; sCU.confirmBeforeSiren = true; sCU.warningSeconds = 1; sCU.unknownSirens = false; eCU.settings = sCU
+            var sCU = eCU.settings; sCU.confirmBeforeSiren = true; sCU.warningSeconds = 1; eCU.settings = sCU
             let detCU = eCU.detector as? FakeDetector
             eCU.handleLidClosed()
             _ = await poll(eCU, until: { $0 == .warning }, timeout: 3)
             let idleCU = await poll(eCU, until: { $0 == .idle }, timeout: 5)
-            expect("Confirm UNKNOWN suppressed when unknownSirens off",
+            expect("Confirm UNKNOWN suppressed (couldn't-check never sirens)",
                    idleCU && EpisodeJournalStore.read() == nil && (detCU?.calls ?? 0) >= 2 && eventLogText().contains("confirm_unknown_suppressed"),
                    "state=\(eCU.state.rawValue) calls=\(detCU?.calls ?? -1)")
             EpisodeJournalStore.fileURLOverride = journalOverrideURL
@@ -1974,7 +2055,7 @@ enum CLI {
             _ = await waitSem(slow14.done, seconds: 3)
             try? await Task.sleep(nanoseconds: 300_000_000)
             expect("Watchdog override times out hung check, late result ignored",
-                   idle14 && e14.state == .idle && e14.lastResult == "UNKNOWN",
+                   idle14 && e14.state == .idle && e14.lastResult == "UNKNOWN" && e14.lastCheckDate != nil,
                    "idle=\(idle14) state=\(e14.state.rawValue) result=\(e14.lastResult)")
         }
 
@@ -2504,6 +2585,94 @@ enum CLI {
             expect("A35 control bogus verb: no state change, logged",
                    eCtl.state == stateBefore && logEventCount("control_unknown_verb") == unknownBefore + 1,
                    "state=\(eCtl.state.rawValue) unknowns=\(logEventCount("control_unknown_verb") - unknownBefore)")
+        }
+
+        // A37. Facts-with-ages (Turn 2): lastCheckDate set at every
+        // lastCheckAt write; manual checks log check_result exactly once.
+        do {
+            for (label, result) in [("FOUND", CheckResult.found), ("NOT_FOUND", CheckResult.notFound), ("UNKNOWN", CheckResult.unknown)] {
+                let e = makeEngine([outcome(result)])
+                e.handleLidClosed()
+                _ = await poll(e) { $0 == .idle }
+                expect("A37 applyOutcome \(label) sets lastCheckDate",
+                       e.lastCheckDate != nil && e.lastCheckAt != "never" && e.lastResult == label,
+                       "date=\(String(describing: e.lastCheckDate)) result=\(e.lastResult)")
+            }
+            // testPageNow sets the date and logs once per manual check.
+            let eManual = makeEngine([outcome(.found), outcome(.found)])
+            let logBefore = logEventCount("check_result")
+            for _ in 0..<2 {
+                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                    eManual.testPageNow { _ in cont.resume() }
+                }
+            }
+            let logDerived = eManual.computeRecentSummary()
+            expect("A37 testPageNow sets lastCheckDate, logs check_result",
+                   eManual.lastCheckDate != nil && logEventCount("check_result") == logBefore + 2,
+                   "date=\(String(describing: eManual.lastCheckDate)) logDelta=\(logEventCount("check_result") - logBefore)")
+            expect("A37 two manual checks counted once (no recentSummary double-count)",
+                   eManual.recentSummary == logDerived,
+                   "summary=\(eManual.recentSummary) logDerived=\(logDerived)")
+            // Seed path: launch reuses the log's ISO date as lastCheckDate.
+            let eSeed = makeEngine([])
+            let seedBefore = Date().addingTimeInterval(-5)
+            EventLog.log(event: "check_result", fields: ["result": "FOUND", "rssi": -50, "attempts": 1, "elapsed": 0.05, "detail": "seed-test"])
+            eSeed.seedLastCheckFromLog()
+            expect("A37 seed path sets lastCheckDate from log ISO ts",
+                   eSeed.lastResult == "FOUND" && eSeed.lastCheckAt != "never"
+                       && (eSeed.lastCheckDate.map { $0 >= seedBefore && $0 <= Date().addingTimeInterval(5) } ?? false),
+                   "date=\(String(describing: eSeed.lastCheckDate)) result=\(eSeed.lastResult) at=\(eSeed.lastCheckAt)")
+            // Wake-interrupted CHECKING sets the date on its UNKNOWN stamp.
+            let slowW = SlowFake()
+            let eWake = makeEngine([])
+            eWake.detector = slowW
+            eWake.handleLidClosed()
+            _ = await poll(eWake, until: { $0 == .checking }, timeout: 3)
+            eWake.handleWake()
+            _ = await poll(eWake, until: { $0 == .idle }, timeout: 3)
+            expect("A37 wake-interrupted sets lastCheckDate",
+                   eWake.lastCheckDate != nil && eWake.lastResult == "UNKNOWN",
+                   "date=\(String(describing: eWake.lastCheckDate)) result=\(eWake.lastResult)")
+            _ = await waitSem(slowW.done, seconds: 3)
+        }
+
+        // A38. Weak-signal FOUND measurement (Turn 1 Phase 1, log-only):
+        // rssi < -70 logs phone_found_weak; nil logs phone_found_unmeasured.
+        do {
+            let weakB = logEventCount("phone_found_weak")
+            let unmeasB = logEventCount("phone_found_unmeasured")
+            let eWeak = makeEngine([CheckOutcome(result: .found, rssi: -75, attempts: 1, elapsed: 0.05, detail: "fake")])
+            eWeak.handleLidClosed()
+            _ = await poll(eWeak) { $0 == .idle }
+            expect("A38 FOUND rssi -75 logs phone_found_weak",
+                   logEventCount("phone_found_weak") == weakB + 1 && logEventCount("phone_found_unmeasured") == unmeasB,
+                   "weakDelta=\(logEventCount("phone_found_weak") - weakB)")
+            let eStrong = makeEngine([outcome(.found)]) // rssi -50
+            eStrong.handleLidClosed()
+            _ = await poll(eStrong) { $0 == .idle }
+            expect("A38 FOUND rssi -50 logs neither weak nor unmeasured",
+                   logEventCount("phone_found_weak") == weakB + 1 && logEventCount("phone_found_unmeasured") == unmeasB,
+                   "weakDelta=\(logEventCount("phone_found_weak") - weakB) unmeasDelta=\(logEventCount("phone_found_unmeasured") - unmeasB)")
+            let eNilRssi = makeEngine([CheckOutcome(result: .found, rssi: nil, attempts: 1, elapsed: 0.05, detail: "fake")])
+            eNilRssi.handleLidClosed()
+            _ = await poll(eNilRssi) { $0 == .idle }
+            expect("A38 FOUND rssi nil logs phone_found_unmeasured",
+                   logEventCount("phone_found_unmeasured") == unmeasB + 1 && logEventCount("phone_found_weak") == weakB + 1,
+                   "unmeasDelta=\(logEventCount("phone_found_unmeasured") - unmeasB)")
+            // Manual path (testPageNow FOUND) shares noteFoundEvidence.
+            let eManualWeak = makeEngine([CheckOutcome(result: .found, rssi: -80, attempts: 1, elapsed: 0.05, detail: "fake")])
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                eManualWeak.testPageNow { _ in cont.resume() }
+            }
+            expect("A38 testPageNow FOUND rssi -80 logs phone_found_weak",
+                   logEventCount("phone_found_weak") == weakB + 2,
+                   "weakDelta=\(logEventCount("phone_found_weak") - weakB)")
+            let descW = LogEventMapper.describe(event: "phone_found_weak", fields: ["rssi": -75])
+            let descU = LogEventMapper.describe(event: "phone_found_unmeasured", fields: [:])
+            expect("A38 weak/unmeasured log sentences are plain system category",
+                   descW.category == .system && descW.plainText.contains("-75")
+                       && descU.category == .system && !descU.plainText.isEmpty,
+                   "weak=\(descW.plainText) unmeasured=\(descU.plainText)")
         }
 
         // A5. Cleanup idempotence / stale-ID: literal cleanup(episodeID:...) is private in

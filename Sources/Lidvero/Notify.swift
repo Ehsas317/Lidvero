@@ -102,7 +102,7 @@ enum Notifier {
         case snooze(minutes: Int)
         case sensors, settings
         case toggleSignal(SensorSignal)
-        case toggleRecording, toggleUnknownSirens, toggleConfirmBeforeSiren
+        case toggleRecording, toggleConfirmBeforeSiren
         case toggleCheckOnPowerDisconnect, toggleLanProbe, toggleUsbProbe
     }
 
@@ -986,7 +986,6 @@ enum Notifier {
         case "act:sensors": return .sensors
         case "act:settings": return .settings
         case "tog:recording": return .toggleRecording
-        case "tog:unknownsirens": return .toggleUnknownSirens
         case "tog:confirmbefore": return .toggleConfirmBeforeSiren
         case "tog:powerdisconnect": return .toggleCheckOnPowerDisconnect
         case "tog:lanprobe": return .toggleLanProbe
@@ -1064,14 +1063,13 @@ enum Notifier {
         }
     }
 
-    static func settingsKeyboard(recording: Bool, unknownSirens: Bool, confirmBeforeSiren: Bool,
+    static func settingsKeyboard(recording: Bool, confirmBeforeSiren: Bool,
                                  checkOnPowerDisconnect: Bool, lanProbe: Bool, usbProbe: Bool) -> [[TelegramButton]] {
         func row(_ title: String, _ on: Bool, _ data: String) -> [TelegramButton] {
             [TelegramButton(text: "\(title) — \(on ? "on" : "off")", data: data)]
         }
         return [
             row(UICopy.Notifications.settingTitleRecording, recording, "tog:recording"),
-            row(UICopy.Notifications.settingTitleUnknownSirens, unknownSirens, "tog:unknownsirens"),
             row(UICopy.Notifications.settingTitleConfirm, confirmBeforeSiren, "tog:confirmbefore"),
             row(UICopy.Notifications.settingTitlePowerDisconnect, checkOnPowerDisconnect, "tog:powerdisconnect"),
             row(UICopy.Notifications.settingTitleLanProbe, lanProbe, "tog:lanprobe"),

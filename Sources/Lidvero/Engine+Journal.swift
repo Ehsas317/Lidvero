@@ -143,7 +143,7 @@ extension Engine {
         case "CHECKING":
             lastResult = CheckResult.unknown.rawValue
             lastRSSI = "—"
-            lastCheckAt = Self.stamp()
+            let now = Date(); lastCheckDate = now; lastCheckAt = DateFormatter.localizedString(from: now, dateStyle: .medium, timeStyle: .medium)
             EventLog.log(checkID: id, event: "episode_recovered_checking_unknown")
             if !endSilentlySingleCondition(episodeID: id) {
                 if !dryRun { alarm.playChime() }

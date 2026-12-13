@@ -85,6 +85,11 @@ enum LogEventMapper {
             return .init(category: .checks, plainText: plainResult(result) + signalSuffix())
         case "phone_found":
             return .init(category: .checks, plainText: "Phone answered — it is nearby")
+        case "phone_found_weak":
+            let rssi = intValue(fields["rssi"])
+            return .init(category: .system, plainText: "Phone answered weakly — signal \(rssi.map { "\($0) dBm" } ?? "weak")")
+        case "phone_found_unmeasured":
+            return .init(category: .system, plainText: "Phone answered — signal not measured")
         case "confirm_found":
             return .init(category: .checks, plainText: "Phone answered on the confirm check")
         case "confirm_not_found":

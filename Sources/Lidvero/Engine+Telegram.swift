@@ -239,7 +239,7 @@ enum RemoteHelp {
         let toast = action == .status ? "Status sent." : reply
         Notifier.answerTelegramCallback(settings: settings, queryID: callback.queryID, text: toast)
         switch action {
-        case .toggleSignal, .toggleRecording, .toggleUnknownSirens, .toggleConfirmBeforeSiren,
+        case .toggleSignal, .toggleRecording, .toggleConfirmBeforeSiren,
              .toggleCheckOnPowerDisconnect, .toggleLanProbe, .toggleUsbProbe:
             let (text, buttons) = panelReply(for: action)
             Notifier.editTelegramMessage(settings: settings, messageID: callback.messageID, text: text, buttons: buttons)
@@ -302,10 +302,6 @@ enum RemoteHelp {
             }
             EventLog.log(event: "remote_toggle", fields: ["key": "recording", "on": settings.recordingEnabled])
             return UICopy.Notifications.remoteToggled(title: UICopy.Notifications.settingTitleRecording, on: settings.recordingEnabled)
-        case .toggleUnknownSirens:
-            settings.unknownSirens.toggle()
-            EventLog.log(event: "remote_toggle", fields: ["key": "unknownSirens", "on": settings.unknownSirens])
-            return UICopy.Notifications.remoteToggled(title: UICopy.Notifications.settingTitleUnknownSirens, on: settings.unknownSirens)
         case .toggleConfirmBeforeSiren:
             settings.confirmBeforeSiren.toggle()
             EventLog.log(event: "remote_toggle", fields: ["key": "confirmBeforeSiren", "on": settings.confirmBeforeSiren])
@@ -405,7 +401,6 @@ enum RemoteHelp {
 
     private func settingsKeyboard() -> [[Notifier.TelegramButton]] {
         Notifier.settingsKeyboard(recording: settings.recordingEnabled,
-                                  unknownSirens: settings.unknownSirens,
                                   confirmBeforeSiren: settings.confirmBeforeSiren,
                                   checkOnPowerDisconnect: settings.checkOnPowerDisconnect,
                                   lanProbe: settings.lanProbeEnabled,

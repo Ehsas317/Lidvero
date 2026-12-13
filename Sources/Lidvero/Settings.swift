@@ -125,7 +125,6 @@ struct LidveroSettings {
     var batteryFloorPercent: Int { get { typedInt("batteryFloor", default: 10, range: 0...100) } set { d.set(min(100, max(0, newValue)), forKey: "batteryFloor") } }
 
     var alarmModeRaw: String { get { d.string(forKey: "alarmMode") ?? AlarmMode.chimeOnly.rawValue } set { d.set(newValue, forKey: "alarmMode") } }
-    var unknownSirens: Bool { get { typedBool("unknownSirens", default: false) } set { d.set(newValue, forKey: "unknownSirens") } }
     var checkOnLidOpen: Bool { get { typedBool("checkOnLidOpen", default: false) } set { d.set(newValue, forKey: "checkOnLidOpen") } }
     /// Picked lid-close angle in degrees (0 = only fully shut counts, the
     /// binary behavior). Above 0, the lid angle falling through this value

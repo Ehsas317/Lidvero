@@ -14,6 +14,10 @@ count, screenshot, probe).
 - [ ] Release-readiness audit (first-run, upgrade, uninstall, crash drills)
 - [ ] Debate: Turn 2 verdicts (A running, C pending), then Turn 3 (C proposes)
 
+## Owner-ordered instant siren (2026-12-13, after T1/T2/T3 lands)
+
+- [ ] **Instant-siren mode** (`instantSiren` setting, default ON per owner order): lid-close-attempt episodes (lid_close / lid_angle_close / adopted shut-lid marker) start the siren immediately at episode birth, then verify in the background — FOUND (incl. fusion/confirm) stops it, NOT_FOUND/UNKNOWN keeps it running (owner: "else keep running it" — explicit override of T3 suppress-all for this mode). Ignored in chime-only mode and during unlock-pause. Lock-fallback + battery floor + unlock/Telegram silence all still stop it via existing paths. Accepted cost: ~2s siren burst on innocent desk lid-closes before the page answers. Tests A39 (siren-before-verdict ordering, FOUND-stops, UNKNOWN-keeps, pause/chime-only exclusions). `/set instantsiren 0|1` + Settings switch + RemoteHelp update.
+
 ## Debate verdicts (discussion.md, complete 2026-12-13)
 
 - [x] T1 ADD Phase 1 only: `phone_found_weak` log-only measurement (nil-RSSI = unmeasured). Phase 2 recheck: DON'T ADD (needs measured rarity + re-debate)
@@ -21,6 +25,14 @@ count, screenshot, probe).
 - [x] T3 ADD: delete `unknownSirens` — suppress-all both confirm paths (:1519/:1542, selftested) + exactly-once migration for stored `true`. A dissented (dead-man escalator ≥3 UNKNOWNs) — rejected as binding (impure UNKNOWN, unjournaled counter); documented upgrade path if BT-stack silence bites
 
 ## Safety backlog (from audits)
+
+Security follow-up returned 2026-12-13: F1 **sound** (residuals R1a nil-admit, R1b future-caller guard — add top-of-`handleUnlock` lock==false guard when next touched, needs selftest teardown flips; R1c ordering), F5 **sound** (residual: trigger-string fragility + camera RT3 arm missing). Priority queue:
+
+1. [ ] **F9 confirm latch** (~3 lines + test): guard `confirmWork == nil` in confirm branch — peek-flap can't restart confirm indefinitely. + idle-peek cooldown.
+2. [ ] **F4 A+B+C**: persist-before-execute + `synchronize()`; toggles → set-to-value (`togset:` data, legacy `tog:` flip-compat); poll-loop offset-jump only when batch completed; drop uid≤0 poison items.
+3. [ ] **F3 re-page**: `recoveredRequiresConfirm` flag; ALARMING recovery → WARNING + forced confirm. Tests per spec (crafted ALARMING + FOUND → no siren, etc.)
+4. [ ] **F6 sender binding**: assert `from.id == configuredChatID` in parser (messages + callbacks) + Tier-C echo alert. F7 (code hash) only if F6 posture changes.
+5. [ ] **N1**: forged-wake suppression guard in `handleWake` .checking branch (proceed only if lock != false).
 
 - [ ] F3: recovered ALARMING journal — re-page-confirm before resuming siren (spec pending)
 - [ ] F4: persist executed-update-id BEFORE execution + synchronize; toggles idempotent
@@ -45,7 +57,12 @@ count, screenshot, probe).
 
 ## Live hardware evidence
 
-- [ ] **Page latency 3× nominal (found live)**: real BT page = 15.38s vs 5s `pageTimeoutSeconds` setting (chaos F9 confirmed on hardware). Lid-close→siren worst case ≈ 60–70s (3 retries + confirm). Settings/watchdog math uses nominal — decide: recalibrate slots→seconds on this hardware or document honestly in UI copy.
+- [x] **Page latency floor measured (2026-12-13)**: `openConnection` elapsed = 15.38s for timeoutSlots 160→12800 (identical) vs fake absent MAC — slots param has NO effect on this stack; `pageTimeoutSeconds` setting is nominal-only (UI copy honesty fix queued). `remoteNameRequest` returns instant false-success on absent devices — never usable as presence proof. Owner delay floor with confirm OFF ≈16s (one page); confirm ON adds a second page (~31s).
+
+- [ ] **Idle guard re-pages every minute while away (found live)**: locked+idle+phone-absent → `idle_guard` check every 60s indefinitely (15:55–15:58Z log series), 15s page each. Spec ready: `idleGuardLatched` bool — set on fire, cleared when a tick observes idle ≤ threshold (activity) or on unlock; + `idleSecondsProvider` seam for deterministic tests (A38: 3 ticks → 1 page; activity → re-arm → next idle fires again). Implement after T1/T2/T3 lands (same files).
+- [x] **First real siren (2026-12-13 15:59:07Z)**: friend closed lid while owner away → page 15.4s NOT_FOUND → grace 0 + confirm OFF (owner setting) → siren 15:59:23Z, stopped by owner unlock 15:59:58Z. Both-conditions rule worked exactly as designed; friend indistinguishable from thief (last owner unlock 15:13:59Z, pause long expired).
+
+- [x] **Watchdog reality-floor bug (found live via control drive, fixed `2a9cabb`)**: Engine watchdogs used nominal page seconds (38s) vs detector budget 85s (20s/page floor) → absent-phone episodes could end watchdog-UNKNOWN instead of NOT_FOUND. Both watchdogs now share `effectivePageSeconds` (A36 pinned). Remaining: UI copy honesty — "page timeout" setting still nominal; worst-case lid-close→siren ≈ 60–90s on this hardware.
 - [ ] **Live lid-close siren test still pending** (owner action): phone BT off + lid close → siren; BT on + lid close → FOUND + RSSI reading. LAN-fusion variant ready to re-arm on demand (adb BT toggle + lanProbe defaults flip, 30s).
 
 - [x] **USB phone test (owner plugged Samsung phone, 2026-12-13)**: live registry entry `SAMSUNG_Android`, idVendor 0x04E8, idProduct 0x6860, bDeviceClass 0 (not mass-storage-excluded) → `isPhoneUSBEntry` matcher verified TRUE against real hardware; phone mounts no disk volume (no disk spam); plug logged (`device_plugged`), zero episodes from plug-in while unlocked; `usbProbeEnabled=0` (default off, nothing changed). Serial captured live — deliberately NOT committed; re-capture via ioreg anytime.
@@ -55,6 +72,11 @@ count, screenshot, probe).
 
 - [ ] `setupHint` (UICopy) still claimed "Lidvero locks the Mac" + warn-first flow — false since no-self-lock/grace-0; replacement text sent to rename agent, verify in its return screenshot
 - [ ] Rename log migration gap: Logs/BAT → Logs/Lidvero chain (events.jsonl + episode.json) — flagged to rename agent
+
+## Motion backlog (audit returned 2026-12-13, measured)
+
+Batch A (no T-agent collision — dispatched): HID lid-angle TTL cache in LidController + `sensorState()` cached read (509µs median main-thread per refresh today) · SensorPanelView equality early-out · UIIdentity menu-bar image memoisation · transitionState generation guard (re-entrancy pop) · iconSwapIn centre pivot (≈2.4pt corner drift measured).
+Batch B (after T1/T2/T3 lands; UIDashboard/UI callers): pill-tint explicit CABasicAnimation + last-colour cache (measured: NSAnimationContext does NOT animate layer.backgroundColor — tint snaps today) · refresh coalescing per runloop turn · layout measurement caching · popover height animate-or-freeze (needs on-screen verify) · delete dead dismissDashboard call · alarm-pulse Reduce-Motion reconcile · Settings visible-only refresh · Log re-present guard + pill rebuild-on-change.
 
 ## UX/animation backlog
 
@@ -73,12 +95,15 @@ count, screenshot, probe).
 
 ## Verification ledger
 
-| Date       | Check                                                       | Result                                                                     |
-| ---------- | ----------------------------------------------------------- | -------------------------------------------------------------------------- |
-| 2026-12-13 | Release WAE build + selftest (pre-rename HEAD)              | 186 PASS / 0 FAIL, CI green                                                |
-| 2026-12-13 | DMG `dd1daa1f…` checksum/codesign/assets                    | VALID (via copy; Finder mount race)                                        |
-| 2026-12-13 | Renamed `Lidvero` binary build + selftest (mid-rename tree) | Build complete; 186 PASS / 0 FAIL                                          |
-| 2026-12-13 | README image links (6) resolve; set size                    | All OK; 564K total                                                         |
-| 2026-12-13 | Rename commit `82bf252` CI (49120957700)                    | success (first CI on renamed tree)                                         |
-| 2026-12-13 | Lidvero DMG from HEAD `fac5cc45…` mount-verify              | codesign OK, 18 templates, in Finder                                       |
-| 2026-12-13 | Live migration on owner install                             | pairing + hold + settings intact; sensors firing (motion_moving 14:05:57Z) |
+| Date       | Check                                                       | Result                                                                                                                             |
+| ---------- | ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-13 | Release WAE build + selftest (pre-rename HEAD)              | 186 PASS / 0 FAIL, CI green                                                                                                        |
+| 2026-12-13 | DMG `dd1daa1f…` checksum/codesign/assets                    | VALID (via copy; Finder mount race)                                                                                                |
+| 2026-12-13 | Renamed `Lidvero` binary build + selftest (mid-rename tree) | Build complete; 186 PASS / 0 FAIL                                                                                                  |
+| 2026-12-13 | README image links (6) resolve; set size                    | All OK; 564K total                                                                                                                 |
+| 2026-12-13 | Rename commit `82bf252` CI (49120957700)                    | success (first CI on renamed tree)                                                                                                 |
+| 2026-12-13 | Lidvero DMG from HEAD `fac5cc45…` mount-verify              | codesign OK, 18 templates, in Finder                                                                                               |
+| 2026-12-13 | Live migration on owner install                             | pairing + hold + settings intact; sensors firing (motion_moving 14:05:57Z)                                                         |
+| 2026-12-13 | Control-plane live drive (DEBUG app, isolated suite)        | status/set/toggle/check/lidclose/unlock verbs verified; FOUND path NOT_FOUND+WARNING after watchdog fix (before: watchdog UNKNOWN) |
+| 2026-12-13 | Control+watchdog commit `2a9cabb` CI + DMG `219634c1…`      | CI success; DMG codesign OK, open in Finder                                                                                        |
+| 2026-12-13 | T1/T2/T3 audit (lead-run build+selftest+grep)               | Release WAE clean; 207 PASS / 0 FAIL; unknownSirens residuals = migration+tests only (10)                                          |

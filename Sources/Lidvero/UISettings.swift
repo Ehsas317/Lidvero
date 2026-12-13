@@ -103,7 +103,6 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
     private var loginSwitch: NSSwitch!
     private var lidSwitch: NSSwitch!
     private var powerSwitch: NSSwitch!
-    private var unknownSwitch: NSSwitch!
     private var confirmSwitch: NSSwitch!
     private var screenLockLabel: NSTextField!
 
@@ -202,7 +201,6 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
             (loginSwitch.state == .on, loginEnabledAtLoad),
             (lidSwitch.state == .on, settings.checkOnLidOpen),
             (powerSwitch.state == .on, settings.checkOnPowerDisconnect),
-            (unknownSwitch.state == .on, settings.unknownSirens),
             (confirmSwitch.state == .on, settings.confirmBeforeSiren),
             (recordingSwitch.state == .on, settings.recordingEnabled),
             (lanSwitch.state == .on, settings.lanProbeEnabled),
@@ -564,10 +562,6 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         let powerRow = switchRow(title: UICopy.Settings.checkOnUnplugToggle)
         powerSwitch = switchValuePairs.last!.control
         stack.addArrangedSubview(powerRow)
-
-        let unknownRow = switchRow(title: UICopy.Settings.sirenOnCouldNotCheckToggle)
-        unknownSwitch = switchValuePairs.last!.control
-        stack.addArrangedSubview(unknownRow)
 
         let confirmRow = switchRow(title: UICopy.Settings.confirmBeforeSirenToggle)
         confirmSwitch = switchValuePairs.last!.control
@@ -951,7 +945,6 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         loginEnabledAtLoad = (SMAppService.mainApp.status == .enabled)
         lidSwitch.state = s.checkOnLidOpen ? .on : .off
         powerSwitch.state = s.checkOnPowerDisconnect ? .on : .off
-        unknownSwitch.state = s.unknownSirens ? .on : .off
         confirmSwitch.state = s.confirmBeforeSiren ? .on : .off
         for pair in switchValuePairs { updateSwitchValueLabel(pair) }
         updateScreenLockRow()
@@ -1410,7 +1403,6 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         s.warningSeconds = warning
         s.batteryFloorPercent = battery
         s.alarmModeRaw = modePopup.titleOfSelectedItem ?? AlarmMode.chimeOnly.rawValue
-        s.unknownSirens = unknownSwitch.state == .on
         s.checkOnLidOpen = lidSwitch.state == .on
         s.confirmBeforeSiren = confirmSwitch.state == .on
         s.checkOnPowerDisconnect = powerSwitch.state == .on

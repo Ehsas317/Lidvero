@@ -504,18 +504,19 @@ final class DashboardPanelViewController: NSViewController {
             return "\(UICopy.EmptyStates.noChecksYet) — press \(UICopy.Dashboard.checkPhoneButton)"
         }
         let stamp = engine.lastCheckAt
+        let age = engine.lastCheckDate.map { " · \(Notifier.checkAgeText(Date().timeIntervalSince($0)))" } ?? ""
         switch engine.lastResult {
         case "FOUND":
             var text = "Phone answered at \(stamp)"
             if let band = signalBandWord() { text += ", signal \(band)" }
-            return text
+            return text + age
         case "NOT_FOUND":
-            return "\(UICopy.TestResults.phoneDidNotAnswer) — last check \(stamp)"
+            return "\(UICopy.TestResults.phoneDidNotAnswer) — last check \(stamp)\(age)"
         case "UNKNOWN":
-            return "\(UICopy.TestResults.couldNotCheck) — last check \(stamp)"
+            return "\(UICopy.TestResults.couldNotCheck) — last check \(stamp)\(age)"
         default:
             return unknown
-                ? "\(UICopy.TestResults.couldNotCheck) — last check \(stamp)"
+                ? "\(UICopy.TestResults.couldNotCheck) — last check \(stamp)\(age)"
                 : "\(UICopy.EmptyStates.noChecksYet) — press \(UICopy.Dashboard.checkPhoneButton)"
         }
     }
