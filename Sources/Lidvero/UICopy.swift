@@ -190,6 +190,8 @@ enum UICopy {
         static let lidCloseAngleCaption = "0 = only fully shut counts (today's behavior). Above 0, closing the lid to this angle also counts as a close attempt for the check and the siren. Watched only while armed — no battery cost while off."
         static let launchAtLoginToggle = "Launch at login"
         static let confirmBeforeSirenToggle = "Check the phone again before the siren (on = a re-check can cancel the siren)"
+        static let instantSirenToggle = "Sound the siren as soon as a lid-close check starts (the phone check still runs; the siren stops if the phone answers)"
+        static let instantSirenCaption = "With this on, closing the lid sounds the siren right away, before the phone check finishes. If the phone answers, the siren stops — expect a brief burst (about 2 seconds) on an innocent lid close. If the phone doesn't answer, or the check can't be completed, the siren keeps sounding until you unlock, silence it, or the battery floor is reached. Needs Siren mode; ignored during the unlock pause."
         static let checkOnUnplugToggle = "Check the phone when power is unplugged"
 
         // Numeric fields
@@ -407,6 +409,12 @@ enum UICopy {
     enum Notifications {
         // Incident alert (phone didn't answer, or couldn't check)
         static let alertTitlePhoneDidNotAnswer = "Lidvero: your phone didn't answer"
+        // Instant-siren start: honest copy — the siren is sounding while the
+        // phone check runs; absence is NOT yet proven.
+        static let instantSirenTitle = "Lidvero: siren sounding — phone check running"
+        static func instantSirenBody(time: String) -> String {
+            "Lidvero started the siren at \(time) because the lid was being closed, and is checking the phone now. This does not yet mean the phone is away. If the phone answers, the siren will stop. Unlock the Mac to stop it now."
+        }
         static let alertTitleCouldNotCheck = "Lidvero: Lidvero couldn't check your phone"
         static func alertBodyPhoneDidNotAnswer(time: String, sirenWillSound: Bool, confirmReCheck: Bool, recent: String) -> String {
             "Lidvero checked the phone at \(time) and it didn't answer. The siren \(sirenWillSound ? "is expected to sound after the warning period, unless you unlock the Mac\(confirmReCheck ? " or the phone answers the re-check before the siren" : "")" : "is off (chime only)"). If this is you, unlock the Mac to cancel.\(recent)"
@@ -493,7 +501,7 @@ enum UICopy {
         static let remoteCheckNoPhone = "Lidvero: phone not set up. Open Settings on the Mac."
         static func remoteSnoozed(minutes: Int) -> String { "Lidvero: protection paused for \(minutes) min." }
         static func remoteSettingSet(label: String, value: String) -> String { "Lidvero: \(label) is now \(value)." }
-        static let remoteSettingHint = "Lidvero: use /set warning 30. Keys: warning, retries, timeout, batteryfloor, alarmseconds, idleguard, recordingminutes, lidangle."
+        static let remoteSettingHint = "Lidvero: use /set warning 30. Keys: warning, retries, timeout, batteryfloor, alarmseconds, idleguard, recordingminutes, lidangle, unlockpause, instantsiren."
         static let remoteTestSent = "Lidvero: test alert sent."
         static let remoteTestFailed = "Lidvero: test alert failed — check Settings → Phone alerts."
         static func remoteToggled(title: String, on: Bool) -> String { "\(title) \(on ? "on" : "off")." }

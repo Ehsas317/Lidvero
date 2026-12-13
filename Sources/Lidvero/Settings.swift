@@ -278,6 +278,12 @@ struct LidveroSettings {
     }
     var idleGuardMinutes: Int { get { typedInt("idleGuardMinutes", default: 5, range: 0...60) } set { d.set(min(60, max(0, newValue)), forKey: "idleGuardMinutes") } }
     var confirmBeforeSiren: Bool { get { typedBool("confirmBeforeSiren", default: true) } set { d.set(newValue, forKey: "confirmBeforeSiren") } }
+    /// Owner-ordered instant siren (2026-12-13): lid-close-attempt episodes
+    /// sound the siren at episode birth while verification runs in the
+    /// background; FOUND stops it, NOT_FOUND/UNKNOWN keep it running.
+    /// Default ON per owner order. Ignored in chime-only mode and during
+    /// unlock pause (see Engine.runCheck).
+    var instantSiren: Bool { get { typedBool("instantSiren", default: true) } set { d.set(newValue, forKey: "instantSiren") } }
     var checkOnPowerDisconnect: Bool { get { typedBool("checkOnPowerDisconnect", default: true) } set { d.set(newValue, forKey: "checkOnPowerDisconnect") } }
     var lanProbeEnabled: Bool { get { typedBool("lanProbeEnabled", default: false) } set { d.set(newValue, forKey: "lanProbeEnabled") } }
     var lanKnownIPs: String { get { d.string(forKey: "lanKnownIPs") ?? "" } set { d.set(newValue, forKey: "lanKnownIPs") } }

@@ -396,6 +396,7 @@ enum CLI {
             s.unlockPauseMinutes = 5
             s.alarmModeRaw = AlarmMode.chimeOnly.rawValue
             s.confirmBeforeSiren = true
+            s.instantSiren = false // hermetic: existing tests keep classic semantics; A39 opts in per-engine
             s.snoozedUntil = nil // shared suite: an earlier test's snooze must not skip later episodes
             e.settings = s
             // Hermetic lock state: tests must not depend on the host screen
@@ -2673,6 +2674,124 @@ enum CLI {
                    descW.category == .system && descW.plainText.contains("-75")
                        && descU.category == .system && !descU.plainText.isEmpty,
                    "weak=\(descW.plainText) unmeasured=\(descU.plainText)")
+        }
+
+        // A39. Owner-ordered instant siren (2026-12-13): siren starts at
+        // episode birth (before the verdict), FOUND stops it, NOT_FOUND /
+        // UNKNOWN keep it running; pause + chime-only + setting-off exclusions.
+        do {
+            func instantEngine(_ script: [CheckOutcome]) -> Engine {
+                let e = makeEngine(script)
+                var s = e.settings
+                s.instantSiren = true; s.alarmModeRaw = AlarmMode.siren.rawValue
+                s.warningSeconds = 0; s.confirmBeforeSiren = false
+                e.settings = s
+                return e
+            }
+            func tweak(_ e: Engine, _ mutate: (inout LidveroSettings) -> Void) {
+                var s = e.settings; mutate(&s); e.settings = s
+            }
+            do { // siren before verdict; NOT_FOUND (confirm off) keeps alarming
+                let e = instantEngine([outcome(.notFound)])
+                let chimeB = logEventCount("alarm_suppressed_chime_only")
+                e.handleLidClosed()
+                _ = await poll(e) { $0 == .alarming }
+                _ = await poll(e, until: { _ in e.lastResult == "NOT_FOUND" }, timeout: 5)
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                let lines = EventLog.recentLines(limit: 2000)
+                let iIdx = lines.firstIndex { $0.contains("\"event\":\"siren_instant_started\"") }
+                let cIdx = iIdx.flatMap { lines[$0...].firstIndex { $0.contains("\"event\":\"check_result\"") } }
+                expect("A39 instant: siren before verdict, NOT_FOUND keeps alarming",
+                       iIdx != nil && cIdx != nil && iIdx! < cIdx! && e.state == .alarming
+                           && logEventCount("alarm_suppressed_chime_only") > chimeB,
+                       "state=\(e.state.rawValue) instantIdx=\(String(describing: iIdx)) checkIdx=\(String(describing: cIdx)) chimeDelta=\(logEventCount("alarm_suppressed_chime_only") - chimeB)")
+                e.handleUnlock()
+            }
+            do { // FOUND on the main check stops it
+                let e = instantEngine([outcome(.found)])
+                let startB = logEventCount("siren_instant_started")
+                let stopB = logEventCount("siren_stopped_phone_found")
+                e.handleLidClosed()
+                let idle = await poll(e) { $0 == .idle }
+                expect("A39 instant FOUND (main): started then stopped, idle",
+                       idle && logEventCount("siren_instant_started") == startB + 1
+                           && logEventCount("siren_stopped_phone_found") == stopB + 1 && e.lastResult == "FOUND",
+                       "state=\(e.state.rawValue) started=\(logEventCount("siren_instant_started") - startB) stopped=\(logEventCount("siren_stopped_phone_found") - stopB)")
+            }
+            do { // FOUND on the confirm page stops it
+                let e = instantEngine([outcome(.notFound), outcome(.found)])
+                tweak(e) { $0.confirmBeforeSiren = true }
+                let stopB = logEventCount("siren_stopped_phone_found")
+                let confB = logEventCount("confirm_found")
+                e.handleLidClosed()
+                let idle = await poll(e) { $0 == .idle }
+                expect("A39 instant confirm FOUND: siren stops at confirm",
+                       idle && logEventCount("confirm_found") == confB + 1
+                           && logEventCount("siren_stopped_phone_found") == stopB + 1,
+                       "state=\(e.state.rawValue) confirm=\(logEventCount("confirm_found") - confB) stopped=\(logEventCount("siren_stopped_phone_found") - stopB)")
+            }
+            do { // UNKNOWN on the main check keeps it (owner override of T3, this mode only)
+                let e = instantEngine([outcome(.unknown)])
+                let keptB = logEventCount("siren_kept_unknown")
+                e.handleLidClosed()
+                let kept = await poll(e, until: { _ in logEventCount("siren_kept_unknown") > keptB }, timeout: 5)
+                let keptAlarming = e.state == .alarming
+                e.handleUnlock()
+                expect("A39 instant UNKNOWN (main): siren kept, unlock ends it",
+                       kept && keptAlarming && e.state == .idle && e.lastResult == "UNKNOWN",
+                       "state=\(e.state.rawValue) keptAlarming=\(keptAlarming)")
+            }
+            do { // unlock pause excludes instant start (classic silent end)
+                let e = instantEngine([outcome(.notFound)])
+                var lockNow = true
+                e.lockStateProvider = { lockNow }
+                e.lidClosedProvider = { true }
+                lockNow = false
+                e.handleUnlock() // owner present -> 5 min pause starts
+                lockNow = true
+                let startB = logEventCount("siren_instant_started")
+                let suppB = logEventCount("siren_suppressed_no_lid_close")
+                e.handleLidClosed()
+                let fired = await poll(e, until: { _ in logEventCount("siren_suppressed_no_lid_close") > suppB }, timeout: 5)
+                expect("A39 instant excluded by unlock pause: no instant start, silent end",
+                       fired && e.state == .idle && logEventCount("siren_instant_started") == startB,
+                       "state=\(e.state.rawValue) instantDelta=\(logEventCount("siren_instant_started") - startB)")
+            }
+            do { // chime-only excludes instant start (classic warning path)
+                let e = instantEngine([outcome(.notFound)])
+                tweak(e) { $0.alarmModeRaw = AlarmMode.chimeOnly.rawValue }
+                let startB = logEventCount("siren_instant_started")
+                let warnB = logEventCount("warning_started")
+                e.handleLidClosed()
+                let idle = await poll(e) { $0 == .idle }
+                expect("A39 instant excluded in chime-only: classic path, no instant start",
+                       idle && logEventCount("warning_started") == warnB + 1
+                           && logEventCount("siren_instant_started") == startB,
+                       "state=\(e.state.rawValue) warnDelta=\(logEventCount("warning_started") - warnB)")
+            }
+            do { // setting OFF: classic grace-0 path (hermetic default), no instant start
+                let e = makeEngine([outcome(.notFound)])
+                tweak(e) { $0.alarmModeRaw = AlarmMode.siren.rawValue; $0.warningSeconds = 0; $0.confirmBeforeSiren = false }
+                let startB = logEventCount("siren_instant_started")
+                let chimeB = logEventCount("alarm_suppressed_chime_only")
+                e.handleLidClosed()
+                let fired = await poll(e, until: { _ in logEventCount("alarm_suppressed_chime_only") > chimeB }, timeout: 5)
+                expect("A39 instant OFF: classic grace-0 path, no instant start",
+                       fired && e.state == .idle && logEventCount("siren_instant_started") == startB,
+                       "state=\(e.state.rawValue) instantDelta=\(logEventCount("siren_instant_started") - startB)")
+            }
+            do { // default ON + Telegram /set round-trip with stored on/off reply
+                let e = makeEngine([])
+                LidveroSettings.store.removeObject(forKey: "instantSiren")
+                let defaultOn = LidveroSettings().instantSiren == true
+                let reply0 = Notifier.parseSetCommand(["/set", "instantsiren", "0"]).flatMap { e.applySetCommand($0) }
+                let offOK = e.settings.instantSiren == false && (reply0?.contains("off") ?? false)
+                let reply1 = Notifier.parseSetCommand(["/set", "instantsiren", "1"]).flatMap { e.applySetCommand($0) }
+                let onOK = e.settings.instantSiren == true && (reply1?.contains("on") ?? false)
+                expect("A39 default ON + /set instantsiren 0|1 stored reply",
+                       defaultOn && offOK && onOK,
+                       "default=\(defaultOn) off=\(offOK) on=\(onOK) reply0=\(reply0 ?? "nil") reply1=\(reply1 ?? "nil")")
+            }
         }
 
         // A5. Cleanup idempotence / stale-ID: literal cleanup(episodeID:...) is private in

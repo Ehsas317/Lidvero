@@ -124,9 +124,9 @@ enum RemoteHelp {
         }
     }
 
-    static let siren = "The siren sounds only when BOTH happen: (1) your phone doesn't answer Lidvero's Bluetooth check, and (2) someone tries to close the lid — closing it, closing to your picked angle, or moving the laptop while it's shut. Either one alone never sirens. Unlocking the Mac or /silence stops it anytime. Right before the siren, Lidvero silently pages the phone once more (confirm) so a transient Bluetooth miss can't false-alarm."
+    static let siren = "The siren sounds only when BOTH happen: (1) your phone doesn't answer Lidvero's Bluetooth check, and (2) someone tries to close the lid — closing it, closing to your picked angle, or moving the laptop while it's shut. Either one alone never sirens. Unlocking the Mac or /silence stops it anytime. Right before the siren, Lidvero silently pages the phone once more (confirm) so a transient Bluetooth miss can't false-alarm. With instant siren on (the default; /set instantsiren 0|1), a lid-close attempt starts the siren right away and the phone check runs after: the phone answering stops it, and if the check can't be completed the siren keeps sounding until you unlock or /silence. Expect a brief burst on an innocent lid close."
     static let sensors = "Extra sensors are opt-in watches: movement, jolt, light, microphone/camera in use, remote logins, disk attach. They only add phone checks — the siren still needs both conditions (/help siren). Tap a sensor in /sensors to turn it on/off. Nothing is recorded or uploaded by sensors; their data never leaves the Mac."
-    static let settings = "Tap the switches in /settings, or type /set <key> <value>. Keys: warning (seconds; 0 = no warning), retries, timeout, batteryfloor (%), alarmseconds, idleguard (minutes), recordingminutes, lidangle (degrees; 0 = fully shut), unlockpause (minutes). Values clamp to safe ranges; Lidvero replies with the stored value."
+    static let settings = "Tap the switches in /settings, or type /set <key> <value>. Keys: warning (seconds; 0 = no warning), retries, timeout, batteryfloor (%), alarmseconds, idleguard (minutes), recordingminutes, lidangle (degrees; 0 = fully shut), unlockpause (minutes), instantsiren (0/1). Values clamp to safe ranges; Lidvero replies with the stored value."
     static let snooze = "Pause turns protection off for a while without changing your setup. /snooze = 60 minutes; /snooze 30 = 30 minutes (10–720). /arm resumes instantly. Unlocking the Mac also starts a short stand-down (unlock pause, default 5 minutes — /set unlockpause <minutes> changes it, 0 disables)."
     static let check = "/check pages your phone right now and replies with the result (found + signal, didn't answer, or couldn't check). While a check is already running, Lidvero just says so."
     static let status = "/status shows protection state, battery, lid angle and your picked close angle, last check result/signal/age, recording, and which extra sensors are on. Tap the buttons under it to act without typing."
@@ -421,6 +421,7 @@ enum RemoteHelp {
             "Lidvero settings (tap a switch to change it):",
             "Warning time: \(s.warningSeconds)s · retries ×\(s.retries) · wait \(s.pageTimeoutSeconds)s",
             "Battery floor: \(s.batteryFloorPercent)% · alarm: \(s.alarmModeRaw)",
+            "Instant siren: \(s.instantSiren ? "on" : "off")",
             "Idle guard: \(s.idleGuardMinutes) min · recording: \(s.recordingEnabled ? "on" : "off") (\(s.recordingMinutes) min)",
             "Change numbers with /set warning 30 (see /help).",
         ].joined(separator: "\n")
@@ -451,6 +452,7 @@ enum RemoteHelp {
         case "recordingminutes": settings.recordingMinutes = value; label = "Recording length"
         case "lidangle": settings.lidCloseAngleDegrees = value; label = "Lid-close angle"
         case "unlockpause": settings.unlockPauseMinutes = value; label = "Unlock pause"
+        case "instantsiren": settings.instantSiren = value != 0; label = "Instant siren"
         default: return nil
         }
         EventLog.log(event: "remote_set", fields: ["key": cmd.key, "value": cmd.rawValue])
@@ -465,6 +467,7 @@ enum RemoteHelp {
         case "recordingminutes": stored = "\(settings.recordingMinutes) min"
         case "lidangle": stored = "\(settings.lidCloseAngleDegrees)°"
         case "unlockpause": stored = "\(settings.unlockPauseMinutes) min"
+        case "instantsiren": stored = settings.instantSiren ? "on" : "off"
         default: stored = cmd.rawValue
         }
         return UICopy.Notifications.remoteSettingSet(label: label, value: stored)

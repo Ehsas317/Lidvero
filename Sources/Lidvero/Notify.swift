@@ -1014,7 +1014,7 @@ enum Notifier {
 
     /// Numeric settings writable via /set (values are clamped again in
     /// LidveroSettings' own setters, so Telegram can never store out-of-range).
-    static let remoteSettableKeys: Set<String> = ["warning", "retries", "timeout", "batteryfloor", "alarmseconds", "idleguard", "recordingminutes", "lidangle", "unlockpause"]
+    static let remoteSettableKeys: Set<String> = ["warning", "retries", "timeout", "batteryfloor", "alarmseconds", "idleguard", "recordingminutes", "lidangle", "unlockpause", "instantsiren"]
 
     static func parseSetCommand(_ parts: [String]) -> RemoteSetCommand? {
         guard parts.count >= 3, parts[0].lowercased() == "/set", remoteSettableKeys.contains(parts[1].lowercased()) else { return nil }

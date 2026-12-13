@@ -36,6 +36,7 @@ extension Engine {
             episodeLidCloseAttempted = false
         }
         pendingLidCloseAt = nil
+        episodeInstantSiren = false // decided in runCheck, after this mint
         acquireEpisodeAssertion(episodeID: id, state: "CHECKING")
         if !dryRun, !hasExternalDisplay() { _ = lid.applyHold() } // episode-start hold (audit S9#2)
         episodeDeadlineWall = episodeStartedWall.addingTimeInterval(watchdogSeconds)

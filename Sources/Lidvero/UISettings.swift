@@ -104,6 +104,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
     private var lidSwitch: NSSwitch!
     private var powerSwitch: NSSwitch!
     private var confirmSwitch: NSSwitch!
+    private var instantSwitch: NSSwitch!
     private var screenLockLabel: NSTextField!
 
     // Alerts
@@ -202,6 +203,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
             (lidSwitch.state == .on, settings.checkOnLidOpen),
             (powerSwitch.state == .on, settings.checkOnPowerDisconnect),
             (confirmSwitch.state == .on, settings.confirmBeforeSiren),
+            (instantSwitch.state == .on, settings.instantSiren),
             (recordingSwitch.state == .on, settings.recordingEnabled),
             (lanSwitch.state == .on, settings.lanProbeEnabled),
             (usbSwitch.state == .on, settings.usbProbeEnabled),
@@ -566,6 +568,11 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         let confirmRow = switchRow(title: UICopy.Settings.confirmBeforeSirenToggle)
         confirmSwitch = switchValuePairs.last!.control
         stack.addArrangedSubview(confirmRow)
+
+        let instantRow = switchRow(title: UICopy.Settings.instantSirenToggle)
+        instantSwitch = switchValuePairs.last!.control
+        stack.addArrangedSubview(instantRow)
+        stack.addArrangedSubview(UITheme.captionLabel(UICopy.Settings.instantSirenCaption))
 
         screenLockLabel = UITheme.captionLabel(UICopy.Dashboard.statusScreenLockNotImmediate)
         screenLockLabel.textColor = UITheme.labelColor // 11pt caption: label color for contrast (audit L2)
@@ -946,6 +953,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         lidSwitch.state = s.checkOnLidOpen ? .on : .off
         powerSwitch.state = s.checkOnPowerDisconnect ? .on : .off
         confirmSwitch.state = s.confirmBeforeSiren ? .on : .off
+        instantSwitch.state = s.instantSiren ? .on : .off
         for pair in switchValuePairs { updateSwitchValueLabel(pair) }
         updateScreenLockRow()
 
@@ -1405,6 +1413,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         s.alarmModeRaw = modePopup.titleOfSelectedItem ?? AlarmMode.chimeOnly.rawValue
         s.checkOnLidOpen = lidSwitch.state == .on
         s.confirmBeforeSiren = confirmSwitch.state == .on
+        s.instantSiren = instantSwitch.state == .on
         s.checkOnPowerDisconnect = powerSwitch.state == .on
         s.idleGuardMinutes = idleGuard
         s.lidCloseAngleDegrees = lidAngle

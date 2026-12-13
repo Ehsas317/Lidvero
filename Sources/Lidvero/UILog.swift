@@ -162,6 +162,14 @@ enum LogEventMapper {
             let secs = intValue(fields["seconds"])
             return .init(category: .siren,
                          plainText: "Siren started" + (secs.map { " (\($0) s)" } ?? ""))
+        case "siren_instant_started":
+            return .init(category: .siren, plainText: "Siren started right away (still checking the phone)")
+        case "siren_stopped_phone_found":
+            return .init(category: .siren, plainText: "Phone answered — siren stopped")
+        case "siren_kept_unknown":
+            return .init(category: .siren, plainText: "Couldn't check the phone — siren kept sounding")
+        case "siren_kept_after_confirm":
+            return .init(category: .siren, plainText: "Phone still didn't answer — siren kept sounding")
         case "siren_limit_reached":
             return .init(category: .siren, plainText: "Siren stopped (pre-cap-removal log)")
         case "siren_battery_floor":

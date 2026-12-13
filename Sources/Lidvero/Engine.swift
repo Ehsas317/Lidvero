@@ -136,6 +136,12 @@ final class Engine {
     // (and in the journal) when the lid is pushed shut; manual panic is
     // exempt — it is the owner deliberately sounding the siren.
     var episodeLidCloseAttempted = false
+    /// Owner-ordered instant siren (2026-12-13): true only for an episode
+    /// whose siren started at birth under Settings.instantSiren (runCheck).
+    /// In this mode NOT_FOUND/UNKNOWN keep the siren running (applyOutcome)
+    /// — an explicit owner override of the Turn-3 suppress-all rule that
+    /// applies ONLY here; classic episodes are untouched.
+    var episodeInstantSiren = false
     var pendingLidCloseAt: Date?
     var unlockPauseUntil: Date? // internal: A33 expiry test sets it directly
 
@@ -696,6 +702,17 @@ final class Engine {
                 }
             }
         case .checking:
+            if episodeInstantSiren {
+                // Defensive (runCheck normally moved an instant episode to
+                // .alarming synchronously, so its wake lands in .alarming
+                // below): treat wake-interrupted like UNKNOWN — keep the
+                // siren (owner order, this mode only).
+                let id = teardownEpisodeID()
+                EventLog.log(checkID: id, event: "siren_kept_unknown", fields: ["stage": "wake_interrupted"])
+                state = .alarming
+                scheduleAlarmLimits(episodeID: id)
+                break
+            }
             // Interrupted by sleep: UNKNOWN (never absent), same episodeID
             // (the old fresh-UUID mint is deleted, §2/§4).
             generation += 1
@@ -939,10 +956,55 @@ final class Engine {
         // Lidvero never locks/displaysleeps the screen itself (owner, 2026-12-13):
         // it only reacts to locks the owner/macOS already made.
 
+        // Owner-ordered instant siren (2026-12-13): sound at birth, verify
+        // in the background. FOUND (main / fusion / confirm) stops it via
+        // the existing cleanup paths; NOT_FOUND / UNKNOWN keep it running
+        // (applyOutcome). Exclusions: chime-only, unlock pause, and
+        // episodes without a lid-close marker keep the classic flow
+        // (snoozed/docked never reach runCheck — trigger guards).
+        // In dryRun the audio is suppressed with proceed's chime-only log
+        // but the episode still enters .alarming so tests observe the
+        // decision (manual-panic precedent). Recording approval stays at
+        // proceed-time semantics: NOT approved here.
+        if settings.instantSiren, episodeLidCloseAttempted, settings.alarmMode == .siren, !unlockPauseActive {
+            episodeInstantSiren = true
+            sendNotification(episodeID: episodeID, kind: "instant_siren", enableSiren: true, generation: gen)
+            // Lock disposition mirrors enterWarning (the close / auto-lock
+            // may not have settled yet).
+            switch currentLockState() {
+            case true: episodeLockConfirmed = true; lockFallbackArmed = false
+            case false: episodeLockConfirmed = false; lockFallbackArmed = true
+            case nil: episodeLockConfirmed = nil; lockFallbackArmed = true
+            }
+            lastAlarmAt = Self.stamp()
+            setEpisodeDeadline(.seconds(settings.alarmSeconds)) // journal metadata; NOT enforced as a cap
+            writeJournal(state: "ALARMING") // fsync before forcing audio (§2 ordering, as in proceed)
+            state = .alarming
+            if dryRun {
+                EventLog.log(checkID: episodeID, event: "alarm_suppressed_chime_only")
+            } else if startSirenChecked(episodeID: episodeID) {
+                EventLog.log(checkID: episodeID, event: "siren_started", fields: ["untilUnlockOrRemoteSilence": true])
+            }
+            scheduleAlarmLimits(episodeID: episodeID) // battery floor ticks during verification
+            EventLog.log(checkID: episodeID, event: "siren_instant_started")
+        }
+
         watchdogWork?.cancel()
         let wd = DispatchWorkItem { [weak self] in
             Task { @MainActor in
-                guard let self, self.generation == gen, self.state == .checking, self.episodeID == episodeID else { return }
+                guard let self, self.generation == gen, self.episodeID == episodeID,
+                      self.state == .checking || (self.episodeInstantSiren && self.state == .alarming) else { return }
+                if self.episodeInstantSiren && self.state == .alarming {
+                    // Owner order (this mode only): a hung check is UNKNOWN,
+                    // and UNKNOWN keeps the siren running. Unlock / battery
+                    // floor / remote silence still end it via existing paths.
+                    EventLog.log(checkID: episodeID, event: "check_watchdog_timeout")
+                    EventLog.log(checkID: episodeID, event: "siren_kept_unknown", fields: ["stage": "watchdog"])
+                    self.lastResult = CheckResult.unknown.rawValue
+                    self.lastRSSI = "—"
+                    let now = Date(); self.lastCheckDate = now; self.lastCheckAt = DateFormatter.localizedString(from: now, dateStyle: .medium, timeStyle: .medium)
+                    return
+                }
                 if self.endSilentlySingleCondition(episodeID: episodeID) { return }
                 EventLog.log(checkID: episodeID, event: "check_watchdog_timeout")
                 // A hung check is UNKNOWN, never absent (spec §2/§4).
@@ -986,7 +1048,10 @@ final class Engine {
             }
             if outcome.result == .found { PresenceSignals.notePhoneSeen() }
             Task { @MainActor in
-                guard self.generation == gen, self.state == .checking, self.episodeID == episodeID else { return } // stale result ignored
+                // Instant episodes sit in .alarming while verifying; classic
+                // stale-result protection is otherwise unchanged.
+                guard self.generation == gen, self.episodeID == episodeID,
+                      self.state == .checking || (self.episodeInstantSiren && self.state == .alarming) else { return } // stale result ignored
                 self.watchdogWork?.cancel()
                 self.applyOutcome(outcome, episodeID: episodeID)
             }
@@ -1035,8 +1100,22 @@ final class Engine {
             noteFoundEvidence(episodeID: episodeID, rssi: outcome.rssi)
             learnHomeNetworkTuple() // owner present: current network is home
             learnPortBaseline() // owner present: ports/adapter are baseline
+            if episodeInstantSiren { EventLog.log(checkID: episodeID, event: "siren_stopped_phone_found") }
             cleanup(episodeID: episodeID, reason: "found", destination: .sleep)
         case .notFound:
+            if episodeInstantSiren {
+                // Siren already sounding since birth; the alert went out
+                // with it (instant-start notify). This verdict only picks
+                // the confirm below — no WARNING re-entry, no second alert.
+                captureIncidentRecordingIfAvailable(episodeID: episodeID)
+                if settings.confirmBeforeSiren {
+                    enterAlarmingOrChimeEnd(episodeID: episodeID) // instant-aware confirm handlers keep/stop the siren
+                } else {
+                    approveIncidentRecording(episodeID: episodeID) // main NOT_FOUND is the proceed equivalent here
+                    EventLog.log(checkID: episodeID, event: "siren_kept_after_confirm", fields: ["confirm": false])
+                }
+                return
+            }
             if endSilentlySingleCondition(episodeID: episodeID) { return }
             // Transition immediately; notification is fire-and-forget in
             // parallel (queued on failure in its own completion).
@@ -1044,6 +1123,15 @@ final class Engine {
             captureIncidentRecordingIfAvailable(episodeID: episodeID)
             enterWarning(episodeID: episodeID)
         case .unknown:
+            if episodeInstantSiren {
+                // Owner order (this mode only): couldn't-check keeps the
+                // siren running — explicit override of Turn-3 suppress-all.
+                // Unlock / battery floor / remote silence still end it.
+                // No recording approval: absence was never confirmed.
+                EventLog.log(checkID: episodeID, event: "siren_kept_unknown", fields: ["stage": "main_check"])
+                captureIncidentRecordingIfAvailable(episodeID: episodeID)
+                return
+            }
             if endSilentlySingleCondition(episodeID: episodeID) { return }
             // UNKNOWN is never "absent" (spec §2): chime, notify, log, sleep.
             // Turn 3: couldn't-check never enters WARNING / sirens.
@@ -1091,7 +1179,7 @@ final class Engine {
     /// records status (if this generation is still current) and queues on
     /// failure.
     func sendNotification(episodeID: String, kind: String, enableSiren: Bool, generation gen: Int) {
-        if kind == "not_found" || kind == "unknown" || kind == "panic" {
+        if kind == "not_found" || kind == "unknown" || kind == "panic" || kind == "instant_siren" {
             mintRecordCodeIfNeeded(episodeID: episodeID, kind: kind)
         }
         let recentSuffix = kind == "not_found" ? UICopy.Notifications.recentChecksSuffix(recentSummary) : ""
@@ -1101,6 +1189,10 @@ final class Engine {
         case "panic":
             title = UICopy.Notifications.panicTitle
             body = UICopy.Notifications.panicBody
+        case "instant_siren":
+            // Siren sounding while verification runs; absence not yet proven.
+            title = UICopy.Notifications.instantSirenTitle
+            body = UICopy.Notifications.instantSirenBody(time: Self.stamp())
         case "unknown":
             title = UICopy.Notifications.alertTitleCouldNotCheck
             body = UICopy.Notifications.alertBodyCouldNotCheck(time: Self.stamp(), sirenWillSound: enableSiren, confirmReCheck: settings.confirmBeforeSiren)
@@ -1524,7 +1616,9 @@ final class Engine {
     }
 
     func enterAlarmingOrChimeEnd(episodeID: String) {
-        guard state == .warning else { return }
+        // Instant episodes enter from .alarming for the confirm-only page;
+        // classic episodes enter from .warning exactly as before.
+        guard state == .warning || (episodeInstantSiren && state == .alarming) else { return }
         if settings.confirmBeforeSiren {
             // Confirm page in dryRun/chimeOnly too (fake detector in tests);
             // proceeding logic below still suppresses the siren there.
@@ -1557,21 +1651,37 @@ final class Engine {
                     }
                 }
                 Task { @MainActor in
-                    guard let self, self.generation == gen, self.episodeID == episodeID, self.state == .warning,
+                    guard let self, self.generation == gen, self.episodeID == episodeID,
+                          self.state == .warning || (self.episodeInstantSiren && self.state == .alarming),
                           let workRef, !workRef.isCancelled else { return }
                     self.confirmWork = nil
                     self.confirmWatchdogWork?.cancel(); self.confirmWatchdogWork = nil
                     if outcome.result == .found {
                         EventLog.log(checkID: episodeID, event: "confirm_found", fields: ["detail": outcome.detail])
+                        if self.episodeInstantSiren { EventLog.log(checkID: episodeID, event: "siren_stopped_phone_found", fields: ["stage": "confirm"]) }
                         self.cleanup(episodeID: episodeID, reason: "confirm_found", destination: .sleep)
                     } else if outcome.result == .unknown {
-                        // UNKNOWN is not confirmed absence (tri-state): never
-                        // siren on an inconclusive page (Turn 3 suppress-all).
-                        EventLog.log(checkID: episodeID, event: "confirm_unknown_suppressed", fields: ["detail": outcome.detail])
-                        self.cleanup(episodeID: episodeID, reason: "confirm_unknown", destination: .sleep)
+                        if self.episodeInstantSiren {
+                            // Owner order (this mode only): UNKNOWN keeps the
+                            // already-sounding siren. Turn-3 suppress-all
+                            // still governs every classic episode below.
+                            EventLog.log(checkID: episodeID, event: "siren_kept_after_confirm", fields: ["confirmResult": "unknown", "detail": outcome.detail])
+                        } else {
+                            // UNKNOWN is not confirmed absence (tri-state): never
+                            // siren on an inconclusive page (Turn 3 suppress-all).
+                            EventLog.log(checkID: episodeID, event: "confirm_unknown_suppressed", fields: ["detail": outcome.detail])
+                            self.cleanup(episodeID: episodeID, reason: "confirm_unknown", destination: .sleep)
+                        }
                     } else {
                         EventLog.log(checkID: episodeID, event: "confirm_not_found", fields: ["result": outcome.result.rawValue])
-                        self.proceedToAlarmOrChimeEnd(episodeID: episodeID)
+                        if self.episodeInstantSiren {
+                            // Confirmed absence: proceed equivalent — the siren
+                            // is already sounding, so approve + keep it.
+                            self.approveIncidentRecording(episodeID: episodeID)
+                            EventLog.log(checkID: episodeID, event: "siren_kept_after_confirm", fields: ["confirmResult": "not_found"])
+                        } else {
+                            self.proceedToAlarmOrChimeEnd(episodeID: episodeID)
+                        }
                     }
                 }
             }
@@ -1587,9 +1697,17 @@ final class Engine {
             let confirmBudget = confirmWatchdogSecondsOverride ?? Self.watchdogSeconds(retries: 1, pageTimeoutSeconds: settings.pageTimeoutSeconds, addressCount: 1)
             let confirmWD = DispatchWorkItem { [weak self] in
                 Task { @MainActor in
-                    guard let self, self.generation == gen, self.episodeID == episodeID, self.state == .warning else { return }
+                    guard let self, self.generation == gen, self.episodeID == episodeID,
+                          self.state == .warning || (self.episodeInstantSiren && self.state == .alarming) else { return }
                     EventLog.log(checkID: episodeID, event: "confirm_watchdog_timeout")
                     self.confirmWork?.cancel(); self.confirmWork = nil
+                    if self.episodeInstantSiren && self.state == .alarming {
+                        // Owner order (this mode only): a hung confirm page
+                        // keeps the siren. Turn-3 suppress-all still governs
+                        // the classic cleanup below.
+                        EventLog.log(checkID: episodeID, event: "siren_kept_after_confirm", fields: ["stage": "confirm_watchdog"])
+                        return
+                    }
                     self.cleanup(episodeID: episodeID, reason: "confirm_watchdog", destination: .sleep)
                 }
             }
@@ -1787,6 +1905,7 @@ final class Engine {
         episodeDurationSeconds = nil
         episodeDeadlineContinuousSeconds = nil
         episodeLidCloseAttempted = false
+        episodeInstantSiren = false
 
         if effective == .sleep {
             state = .recovering
