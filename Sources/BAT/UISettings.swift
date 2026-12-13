@@ -148,6 +148,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
 
     // Advanced
     private var retriesField: NSTextField!
+    private var lidAngleField: NSTextField!
     private var timeoutField: NSTextField!
     private var warningField: NSTextField!
     private var batteryField: NSTextField!
@@ -192,7 +193,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         if pendingSirenURL != nil || pendingSirenCleared { return true }
         let textDirty = testSensitiveFields.contains { $0.stringValue != (loadedFieldSnapshot[ObjectIdentifier($0)] ?? "") }
         if textDirty { return true }
-        let numericDirty = [retriesField, timeoutField, warningField, batteryField, idleGuardField]
+        let numericDirty = [retriesField, timeoutField, warningField, batteryField, idleGuardField, lidAngleField]
             .contains { $0.stringValue != (loadedNumericSnapshot[ObjectIdentifier($0)] ?? "") }
         if numericDirty { return true }
         if modePopup.indexOfSelectedItem != loadedModeIndex { return true }
@@ -545,6 +546,11 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         let lidRow = switchRow(title: UICopy.Settings.checkOnLidOpenToggle)
         lidSwitch = switchValuePairs.last!.control
         stack.addArrangedSubview(lidRow)
+
+        let angleRow = numericRow(label: UICopy.Settings.lidCloseAngleLabel)
+        lidAngleField = angleRow.field
+        stack.addArrangedSubview(angleRow.row)
+        stack.addArrangedSubview(UITheme.captionLabel(UICopy.Settings.lidCloseAngleCaption))
 
         let powerRow = switchRow(title: UICopy.Settings.checkOnUnplugToggle)
         powerSwitch = switchValuePairs.last!.control
@@ -994,11 +1000,12 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         warningField.stringValue = "\(s.warningSeconds)"
         batteryField.stringValue = "\(s.batteryFloorPercent)"
         idleGuardField.stringValue = "\(s.idleGuardMinutes)"
+        lidAngleField.stringValue = "\(s.lidCloseAngleDegrees)"
 
         // Dirty tracking (audit M3): test buttons exercise SAVED config,
         // so field edits disable them until Save.
         loadedFieldSnapshot = Dictionary(uniqueKeysWithValues: testSensitiveFields.map { (ObjectIdentifier($0), $0.stringValue) })
-        loadedNumericSnapshot = Dictionary(uniqueKeysWithValues: [retriesField, timeoutField, warningField, batteryField, idleGuardField].map { (ObjectIdentifier($0), $0.stringValue) })
+        loadedNumericSnapshot = Dictionary(uniqueKeysWithValues: [retriesField, timeoutField, warningField, batteryField, idleGuardField, lidAngleField].map { (ObjectIdentifier($0), $0.stringValue) })
         loadedModeIndex = modePopup.indexOfSelectedItem
         loadedRecordingIndex = recordingPopup.indexOfSelectedItem
         refreshTestButtonsEnabled()
@@ -1299,6 +1306,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
               let warning = parseInt(warningField, 0...300, UICopy.Errors.fieldWarningChime),
               let battery = parseInt(batteryField, 0...100, UICopy.Errors.fieldBatteryPercent),
               let idleGuard = parseInt(idleGuardField, 0...60, UICopy.Errors.fieldIdleMinutes),
+              let lidAngle = parseInt(lidAngleField, 0...90, UICopy.Errors.fieldLidAngle),
               let port = parseInt(smtpPortField, 1...65535, UICopy.Errors.fieldMailPort) else { return }
 
         let address = addressField.stringValue.trimmingCharacters(in: .whitespaces)
@@ -1394,6 +1402,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         s.confirmBeforeSiren = confirmSwitch.state == .on
         s.checkOnPowerDisconnect = powerSwitch.state == .on
         s.idleGuardMinutes = idleGuard
+        s.lidCloseAngleDegrees = lidAngle
         s.recordingEnabled = recordingSwitch.state == .on
         if recordingMinuteValues.indices.contains(recordingPopup.indexOfSelectedItem) {
             s.recordingMinutes = recordingMinuteValues[recordingPopup.indexOfSelectedItem]

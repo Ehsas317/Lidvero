@@ -26,6 +26,14 @@ enum UIIdentity {
     /// is its outline counterpart `shield` (see `menuBarImage`).
     static let menuBarSymbolName: String = "shield.fill"
 
+    /// Snoozed form: the same shield with a slash (`shield.slash.fill`).
+    /// Snoozed has no `EngineState` (it is a `DisplayState` in UI.swift), so
+    /// this one lives here rather than in UITheme. The slash makes the shape
+    /// differ from both armed (`shield.fill`) and off (`shield` outline) —
+    /// snoozed must not look identical to disarmed. Falls back to outline
+    /// `shield` where unavailable (see `supportedSymbols`).
+    static let snoozedSymbolName: String = "shield.slash.fill"
+
     // MARK: Engine state → symbol / tint (delegated to UITheme, single source of truth)
 
     /// Delegates to `UITheme.statusStyle(for:).symbolName` — do not duplicate
@@ -46,21 +54,54 @@ enum UIIdentity {
     /// (default 18pt, the menu-bar extra size; 16 and 22pt render crisply
     /// from the same vector symbol rep — nothing is bitmap-scaled).
     ///
-    /// One glyph only, no glued-on badge/dot: the brief (§7) forbids badge
-    /// counts/exclamations on the shield, and a dot at 16–18pt reads as dust.
-    /// State is carried by the caller's `contentTintColor` (via
-    /// `severityTint`), the status-item title word set by UIController,
-    /// and the accessibility label — never by a second glyph.
+    /// One glyph, no glued-on badge/dot (a dot at 16–18pt reads as dust),
+    /// but the glyph's *shape* changes with state — never colour alone.
+    /// Probe-measured at 18pt@2x (macOS 27.2): the previous mapping rendered
+    /// armed/checking/warning/alarming/recovering as pixel-identical
+    /// `shield.fill` and snoozed identical to disarmed, so shape carried
+    /// only armed-vs-off. Alert/checking shapes swap to the UITheme-owned
+    /// glyphs (`statusSymbol(for:)`, the same ones the pill shows) because
+    /// their silhouettes/exclamation cutouts survive 18pt where interior
+    /// detail inside a shield (e.g. `exclamationmark.shield.fill`'s `!`
+    /// collapses to a 2px smudge at 1x) does not:
     ///
-    /// Armed and not snoozed (including warning/alarming episodes, which
-    /// only occur while armed) uses solid `shield.fill`; disarmed or
-    /// snoozed uses outline `shield` at semibold weight so its strokes
-    /// survive 16pt. `isTemplate = true` so the image inverts correctly in
-    /// light/dark mode and on selection highlight.
+    /// | State                            | Glyph                              | Why this shape |
+    /// |----------------------------------|-------------------------------------|----------------|
+    /// | `.alarming`                      | `exclamationmark.octagon.fill`     | Octagon = stop/siren; silhouette unlike every other form |
+    /// | `.warning`                       | `exclamationmark.triangle.fill`    | Triangle = caution; wide `!` cutout, readable at 1x and 2x |
+    /// | `.checking`                      | `magnifyingglass` (bold)           | Bold thickens its outline strokes for 18pt; UITheme's checking glyph |
+    /// | snoozed (idle/recovering)        | `shield.slash.fill`                | Shield family kept; slash ≠ armed solid ≠ off outline |
+    /// | armed idle/recovering            | `shield.fill` (`menuBarSymbolName`)| The logo mark; solid silhouette, crispest at 16–18pt |
+    /// | not armed idle/recovering        | `shield` (semibold)                | Outline counterpart; semibold strokes survive 16pt |
+    ///
+    /// Priority mirrors UI.swift's `DisplayState` chain (alarming > warning
+    /// > snoozed): alarming/warning/checking win over the snoozed/armed
+    /// forms. All forms are template (`isTemplate = true`) so the system
+    /// inverts them in light/dark menu bars and on selection highlight;
+    /// the caller's `contentTintColor`, title word, and accessibility
+    /// label remain as redundant coding, not the only coding.
     static func menuBarImage(state: EngineState, armed: Bool, snoozed: Bool, pointSize: CGFloat = 18) -> NSImage {
-        let filled = (armed && !snoozed) || state == .warning || state == .alarming
-        let name = filled ? menuBarSymbolName : "shield"
-        let weight: NSFont.Weight = filled ? .regular : .semibold
+        let name: String
+        let weight: NSFont.Weight
+        switch state {
+        case .alarming, .warning:
+            name = statusSymbol(for: state)
+            weight = .semibold
+        case .checking:
+            name = statusSymbol(for: state)
+            weight = .bold
+        case .idle, .recovering:
+            if snoozed {
+                name = snoozedSymbolName
+                weight = .semibold
+            } else if armed {
+                name = menuBarSymbolName
+                weight = .regular
+            } else {
+                name = "shield"
+                weight = .semibold
+            }
+        }
         // `circle.fill` is available on every macOS ≥ 13, so this cannot fail
         // in practice; the empty image is the never-crash last resort.
         return templateImage(named: name, pointSize: pointSize, weight: weight)
@@ -154,13 +195,19 @@ enum UIIdentity {
     static let supportedSymbols: [String: String] = [
         // Menu-bar identity + rejected candidates
         "shield.fill": "shield",
+        // Snoozed slash must never degrade to armed `shield.fill`; outline
+        // `shield` (protection off) is the honest fallback.
+        "shield.slash.fill": "shield",
+        "shield.slash": "shield",
         "shield": "circle.fill",
         "shield.lefthalf.filled": "shield.fill",
         "lock.shield": "shield.fill",
         "antenna.radiowaves.left.and.right": "circle.fill",
         // Engine-state symbols (UITheme.statusPalette)
         "checkmark.shield.fill": "shield.fill",
-        "magnifyingglass": "circle.fill",
+        // Checking detail lost ≠ protection state lost: fall back to the
+        // armed shield, not a meaning-free dot.
+        "magnifyingglass": "shield.fill",
         "exclamationmark.triangle.fill": "exclamationmark.triangle",
         "exclamationmark.triangle": "exclamationmark.circle",
         "exclamationmark.octagon.fill": "exclamationmark.octagon",
@@ -217,12 +264,15 @@ enum UIIdentity {
         case "shield.fill", "checkmark.shield.fill":
             return "BAT is watching your phone"
         case "shield":
-            // Outline shield is the off/snoozed form in `menuBarImage`, so
-            // its spoken form must not claim watching.
+            // Outline shield is the off form in `menuBarImage`, so its
+            // spoken form must not claim watching.
             return "BAT protection is off"
+        case "shield.slash.fill", "shield.slash":
+            return "BAT protection is snoozed"
         case "magnifyingglass":
             return "BAT is checking the phone"
         case "exclamationmark.triangle.fill", "exclamationmark.triangle",
+             "exclamationmark.shield.fill", "exclamationmark.shield",
              "exclamationmark.octagon.fill", "exclamationmark.octagon":
             return symbolName.hasPrefix("exclamationmark.octagon")
                 ? "Siren is sounding"

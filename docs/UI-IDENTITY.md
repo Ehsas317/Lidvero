@@ -47,7 +47,8 @@ agreeing to use it.
 | Symbol                          | Used where                                       | Meaning                 | One-line rationale                                                                                                                                     |
 | ------------------------------- | ------------------------------------------------ | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `shield.fill`                   | Menu bar (armed), dashboard header               | BAT is watching         | Solid silhouette: the only shield form legible at 16pt as a template; matches the existing (owner-approved) shield motif without touching the app icon |
-| `shield` (semibold)             | Menu bar (off/snoozed)                           | Protection off          | Outline counterpart of the same glyph — quieter when off, strokes thickened to survive 16pt                                                            |
+| `shield` (semibold)             | Menu bar (off)                                   | Protection off          | Outline counterpart of the same glyph — quieter when off, strokes thickened to survive 16pt                                                            |
+| `shield.slash.fill`             | Menu bar (snoozed)                               | Protection snoozed      | Slashed shield: shape differs from both armed (solid) and off (outline); falls back to outline `shield` where unavailable                              |
 | `checkmark.shield.fill`         | Pill/inline, `idle` (via UITheme)                | Watching, OK            | UITheme-owned; checkmark-in-shield = verified-good at pill size, never used in the 16–22pt menu bar                                                    |
 | `magnifyingglass`               | Pill/inline, `checking` (via UITheme)            | Checking the phone      | UITheme-owned; literal "looking for the phone"                                                                                                         |
 | `exclamationmark.triangle.fill` | Pill/inline, `warning` (via UITheme)             | Warning                 | UITheme-owned; standard caution triangle                                                                                                               |
@@ -68,20 +69,24 @@ agreeing to use it.
 exactly one mapping exists, in `UITheme.swift:70-82`, and this layer adds
 none. Verified identical (symbol + tint) for all five states.
 
-| EngineState  | Symbol (UITheme)                | Tint (UITheme)       | Menu-bar image (this layer)                |
-| ------------ | ------------------------------- | -------------------- | ------------------------------------------ |
-| `idle`       | `checkmark.shield.fill`         | `systemGreen`        | `shield.fill` armed / `shield` off·snoozed |
-| `checking`   | `magnifyingglass`               | `controlAccentColor` | `shield.fill`                              |
-| `warning`    | `exclamationmark.triangle.fill` | `systemOrange`       | `shield.fill`                              |
-| `alarming`   | `exclamationmark.octagon.fill`  | `systemRed`          | `shield.fill`                              |
-| `recovering` | `checkmark.circle.fill`         | `systemGreen`        | per armed/snoozed                          |
+| EngineState  | Symbol (UITheme)                | Tint (UITheme)       | Menu-bar image (this layer)                                      |
+| ------------ | ------------------------------- | -------------------- | ---------------------------------------------------------------- |
+| `idle`       | `checkmark.shield.fill`         | `systemGreen`        | `shield.fill` armed / `shield` off / `shield.slash.fill` snoozed |
+| `checking`   | `magnifyingglass`               | `controlAccentColor` | `magnifyingglass` (bold)                                         |
+| `warning`    | `exclamationmark.triangle.fill` | `systemOrange`       | `exclamationmark.triangle.fill`                                  |
+| `alarming`   | `exclamationmark.octagon.fill`  | `systemRed`          | `exclamationmark.octagon.fill`                                   |
+| `recovering` | `checkmark.circle.fill`         | `systemGreen`        | per armed/snoozed                                                |
 
-The menu bar deliberately does **not** swap in the state symbol: a
-checkmark inside a shield and a magnifying-glass handle are interior detail
-that collapses at 16–18pt. State in the menu bar is carried by tint
-(`contentTintColor` = `severityTint`), the short title word (brief §6 #6:
-`BAT` / `BAT off` / `BAT !` / `BAT ALARM`), and the accessibility label —
-the brief's own rule (§2: "colour never alone, word always present").
+The menu bar used to keep one shield glyph for every state (tint + title
+word carried everything). Pixel probes at 18pt showed armed/checking/
+warning/alarming rendered **identical** and snoozed identical to off, so
+the glyph now swaps shape too — reusing the UITheme state symbols above
+(their silhouettes survive 18pt; interior detail inside a shield does
+not). Priority mirrors UI.swift's DisplayState chain (alarming > warning
+
+> checking > snoozed > armed/off). State is triple-coded: shape + tint
+> (`contentTintColor` = `severityTint`) + short title word — never colour
+> alone.
 
 ### UNKNOWN vs NOT_FOUND (the row that matters)
 

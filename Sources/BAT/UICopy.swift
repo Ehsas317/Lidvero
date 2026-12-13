@@ -187,6 +187,8 @@ enum UICopy {
         static let useBuiltInSirenButton = "Use built-in"
         static let sirenOnCouldNotCheckToggle = "Also sound the siren if the phone can't be checked (default: chime only)"
         static let checkOnLidOpenToggle = "Also check the phone when the lid opens (warns if the phone is away and the Mac stays locked)"
+        static let lidCloseAngleLabel = "Lid-close angle (degrees)"
+        static let lidCloseAngleCaption = "0 = only fully shut counts (today's behavior). Above 0, closing the lid to this angle also counts as a close attempt for the check and the siren. Watched only while armed — no battery cost while off."
         static let launchAtLoginToggle = "Launch at login"
         static let confirmBeforeSirenToggle = "Check the phone again before the siren (on = a re-check can cancel the siren)"
         static let checkOnUnplugToggle = "Check the phone when power is unplugged"
@@ -288,6 +290,7 @@ enum UICopy {
         static let fieldWarningChime = "Warning chime seconds"
         static let fieldBatteryPercent = "Battery percent"
         static let fieldIdleMinutes = "Idle minutes"
+        static let fieldLidAngle = "Lid-close angle must be a whole number from 0 to 90."
         static let fieldMailPort = "Mail server port"
         static func wholeNumber(_ name: String, _ min: Int, _ max: Int) -> String {
             "Enter a whole number for \(name), from \(min) to \(max)."
@@ -466,7 +469,7 @@ enum UICopy {
         static let recordingSent = "Recording sent by Telegram"
 
         // Telegram remote-command replies (Telegram chat only)
-        static let remoteCommandsHelp = "BAT commands: /status, /silence, /siren, /disarm, /arm"
+        static let remoteCommandsHelp = "BAT commands: /status /check /siren /silence /arm /disarm /snooze [minutes] /sensors /settings /set key value /log /history /test — or tap the buttons on any BAT message."
         static func remoteStatus(state: String, armed: Bool, battery: String, lidClosed: Bool, lastCheck: String, recording: String) -> String {
             "BAT status: \(state). Armed: \(armed ? "yes" : "no"). Battery: \(battery). Lid: \(lidClosed ? "closed" : "open"). Last check: \(lastCheck). Recording: \(recording)."
         }
@@ -481,6 +484,52 @@ enum UICopy {
         static let remoteSirenStarted = "BAT: the siren started."
         static let remoteDisarmed = "BAT: protection is off."
         static let remoteArmed = "BAT: protection is on."
+        static let remoteChecking = "BAT: checking your phone…"
+        static func remoteCheckFound(rssi: Int?) -> String {
+            rssi.map { "BAT: phone found (signal \($0) dBm)." } ?? "BAT: phone found."
+        }
+        static let remoteCheckNotFound = "BAT: phone didn't answer."
+        static let remoteCheckUnknown = "BAT: couldn't check the phone."
+        static let remoteCheckBusy = "BAT: a check is already running."
+        static let remoteCheckNoPhone = "BAT: phone not set up. Open Settings on the Mac."
+        static func remoteSnoozed(minutes: Int) -> String { "BAT: protection paused for \(minutes) min." }
+        static func remoteSettingSet(label: String, value: String) -> String { "BAT: \(label) is now \(value)." }
+        static let remoteSettingHint = "BAT: use /set warning 30. Keys: warning, retries, timeout, batteryfloor, alarmseconds, idleguard, recordingminutes, lidangle."
+        static let remoteTestSent = "BAT: test alert sent."
+        static let remoteTestFailed = "BAT: test alert failed — check Settings → Phone alerts."
+        static func remoteToggled(title: String, on: Bool) -> String { "\(title) \(on ? "on" : "off")." }
+        static let remoteCallbackInvalid = "That button is no longer valid."
+
+        // Inline-button labels (Telegram alerts, status and panels)
+        static let btnSilenceSiren = "Silence siren"
+        static let btnDisarm = "Disarm"
+        static let btnArm = "Arm"
+        static let btnSnooze1h = "Snooze 1 h"
+        static let btnCheckPhone = "Check phone"
+        static let btnStatus = "Status"
+        static let btnSensors = "Sensors"
+        static let btnSettings = "Settings"
+        static let sensorTitleMotion = "Movement"
+        static let sensorTitleImu = "Jolt"
+        static let sensorTitleLight = "Light"
+        static let sensorTitleCamera = "Camera"
+        static let sensorTitleMicrophone = "Microphone"
+        static let sensorTitleRemoteSession = "Remote logins"
+        static let sensorTitleDiskAttach = "Disk attach"
+        static let settingTitleRecording = "Recording"
+        static let settingTitleUnknownSirens = "Siren if check fails"
+        static let settingTitleConfirm = "Confirm before siren"
+        static let settingTitlePowerDisconnect = "Check on unplug"
+        static let settingTitleLanProbe = "Wi-Fi phone check"
+        static let settingTitleUsbProbe = "USB phone check"
+
+        // Alert-message endings (edited onto the Telegram alert at cleanup)
+        static let remoteAlertEndedSilence = "Stopped from Telegram."
+        static let remoteAlertEndedUnlock = "Unlocked — all clear."
+        static let remoteAlertEndedFound = "Phone answered — all clear."
+        static let remoteAlertEndedDisarmed = "Protection turned off."
+        static let remoteAlertEndedBattery = "Battery floor reached."
+        static let remoteAlertEndedGeneric = "Ended."
 
         // Per-channel success messages
         static let ntfySent = "ntfy sent"

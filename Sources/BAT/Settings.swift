@@ -112,6 +112,11 @@ struct BATSettings {
     var alarmModeRaw: String { get { d.string(forKey: "alarmMode") ?? AlarmMode.chimeOnly.rawValue } set { d.set(newValue, forKey: "alarmMode") } }
     var unknownSirens: Bool { get { typedBool("unknownSirens", default: false) } set { d.set(newValue, forKey: "unknownSirens") } }
     var checkOnLidOpen: Bool { get { typedBool("checkOnLidOpen", default: false) } set { d.set(newValue, forKey: "checkOnLidOpen") } }
+    /// Picked lid-close angle in degrees (0 = only fully shut counts, the
+    /// binary behavior). Above 0, the lid angle falling through this value
+    /// is a close attempt for checks and the siren rule. Watched only
+    /// while armed and not snoozed (see Engine.reconcileAngleTimer).
+    var lidCloseAngleDegrees: Int { get { typedInt("lidCloseAngleDegrees", default: 0, range: 0...90) } set { d.set(min(90, max(0, newValue)), forKey: "lidCloseAngleDegrees") } }
 
     // Compat shim (legacy single-method key): the setter also syncs "notifyMethods"
     // (single-element set, or "" for none) so pre-multi callers/tests keep working
@@ -168,6 +173,13 @@ struct BATSettings {
 
     var ntfyTopic: String {
         get {
+            // Test isolation (chaos F7): never touch the real Keychain or
+            // purge defaults outside the owner's suite — mirrors
+            // migrateIfNeeded's guards. Forced suite = selftest.
+            if BATSettings.forcedSuiteName != nil { return d.string(forKey: "ntfyTopic") ?? "" }
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["BAT_DEFAULTS_SUITE"] != nil { return d.string(forKey: "ntfyTopic") ?? "" }
+            #endif
             if let stored = Keychain.ntfyTopic(), !stored.isEmpty { return stored }
             // One-time migration into Keychain. Sources, in order: current-suite
             // defaults, then the legacy suite (read-only there: copy-not-delete,
@@ -204,9 +216,12 @@ struct BATSettings {
     /// Single bucket rule for getter+setter (audit F7): nearest allowed
     /// value, ties down; corrupt reads fall to the 3-minute default.
     static func recordingMinutesBucket(_ v: Int) -> Int {
+        // Clamp before abs(): stored Int.min-adjacent garbage trapped the
+        // subtraction (chaos F1, SIGTRAP in Settings/recorder paths).
+        let clamped = min(10, max(0, v))
         let allowed = [1, 2, 3, 5, 10]
         return allowed.min(by: { a, b in
-            let da = abs(v - a), db = abs(v - b)
+            let da = abs(clamped - a), db = abs(clamped - b)
             return da != db ? da < db : a < b
         }) ?? 3
     }
@@ -310,7 +325,9 @@ enum Keychain {
 
     private static func bumpGeneration(_ account: String) {
         let key = "keychain.gen." + account
-        BATSettings.store.set(BATSettings.store.integer(forKey: key) + 1, forKey: key)
+        // Saturating wrap (chaos F5): Int.max + 1 would trap; wrapping to
+        // Int.min still differs from any cached generation, forcing refetch.
+        BATSettings.store.set(BATSettings.store.integer(forKey: key) &+ 1, forKey: key)
     }
 
     private static func cachedFetch(_ account: String, _ fetch: () -> (value: String?, status: OSStatus, cacheable: Bool)) -> String? {
@@ -607,7 +624,9 @@ enum EventLog {
         // logs previously read empty, "No checks yet" forever).
         try? handle.seek(toOffset: size > tailBytes ? size - tailBytes : 0)
         guard let data = try? handle.readToEnd() else { return [] }
-        let text = String(decoding: data, as: UTF8.self)
+        // CRLF logs (externally converted/tampered) must still parse:
+        // "\r\n" is one grapheme cluster and never matches "\n" (chaos F4).
+        let text = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "\r\n", with: "\n")
         return Array(text.split(separator: "\n").suffix(limit)).map(String.init)
     }
 

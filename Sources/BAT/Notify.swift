@@ -18,19 +18,22 @@ enum Notifier {
         var pendingMethods: [String]? = nil // rawValues still owed delivery; nil = legacy (all enabled at flush)
         var attemptsByMethod: [String: Int]? = nil // rawValue -> failed flush attempts for that channel
         var queueID: String? = nil // stable per-entry identity (audit F3)
+        var telegramButtons: [[TelegramButton]]? = nil // inline keyboard (Telegram only)
         // Alias for the existing epoch backoff field (computed: not encoded twice).
         var nextRetryAt: TimeInterval? { get { nextRetryAfter } set { nextRetryAfter = newValue } }
 
         enum CodingKeys: String, CodingKey {
-            case title, body, episodeID, kind, attemptCount, nextRetryAfter, queuedAt, pendingMethods, attemptsByMethod, queueID
+            case title, body, episodeID, kind, attemptCount, nextRetryAfter, queuedAt, pendingMethods, attemptsByMethod, queueID, telegramButtons
         }
 
         init(title: String, body: String, episodeID: String? = nil, kind: String? = nil,
              attemptCount: Int? = nil, nextRetryAfter: TimeInterval? = nil, queuedAt: TimeInterval? = nil,
-             pendingMethods: [String]? = nil, attemptsByMethod: [String: Int]? = nil, queueID: String? = nil) {
+             pendingMethods: [String]? = nil, attemptsByMethod: [String: Int]? = nil, queueID: String? = nil,
+             telegramButtons: [[TelegramButton]]? = nil) {
             self.title = title; self.body = body; self.episodeID = episodeID; self.kind = kind
             self.attemptCount = attemptCount; self.nextRetryAfter = nextRetryAfter; self.queuedAt = queuedAt
             self.pendingMethods = pendingMethods; self.attemptsByMethod = attemptsByMethod; self.queueID = queueID
+            self.telegramButtons = telegramButtons
         }
 
         init(from decoder: Decoder) throws {
@@ -49,6 +52,7 @@ enum Notifier {
             pendingMethods = try c.decodeIfPresent([String].self, forKey: .pendingMethods)
             attemptsByMethod = try c.decodeIfPresent([String: Int].self, forKey: .attemptsByMethod)
             queueID = try c.decodeIfPresent(String.self, forKey: .queueID)
+            telegramButtons = try c.decodeIfPresent([[TelegramButton]].self, forKey: .telegramButtons)
         }
     }
 
@@ -68,6 +72,44 @@ enum Notifier {
         let text: String
         let messageID: Int64
         var updateID: Int64 = 0
+    }
+
+    /// One inline-keyboard button (Telegram only). Persisted inside queued
+    /// payloads harmlessly: a retried alert simply carries its buttons again.
+    struct TelegramButton: Codable, Equatable {
+        var text: String
+        var data: String
+    }
+
+    /// One tapped inline button accepted by `pollOnce` (chat-filtered).
+    struct RemoteCallback {
+        let queryID: String
+        let data: String
+        let messageID: Int64
+        var updateID: Int64 = 0
+    }
+
+    /// One accepted Telegram update, either shape.
+    enum ParsedTelegramUpdate {
+        case command(RemoteCommand)
+        case callback(RemoteCallback)
+    }
+
+    /// Actions a button tap or command can trigger. `.snooze` carries
+    /// minutes (text `/snooze N`; the button is fixed at 60).
+    enum RemoteAction: Equatable {
+        case arm, disarm, silence, siren, status, check
+        case snooze(minutes: Int)
+        case sensors, settings
+        case toggleSignal(SensorSignal)
+        case toggleRecording, toggleUnknownSirens, toggleConfirmBeforeSiren
+        case toggleCheckOnPowerDisconnect, toggleLanProbe, toggleUsbProbe
+    }
+
+    /// A validated `/set key value` (key whitelisted in parseSetCommand).
+    struct RemoteSetCommand: Equatable {
+        var key: String
+        var rawValue: String
     }
 
     private static let queueKey = "pendingNotify"
@@ -547,7 +589,7 @@ enum Notifier {
     /// Refuses cross-host redirects for ntfy POSTs (topic travels in the
     /// path; a compromised/misdirected server must not bounce it elsewhere).
     private final class NtfyRedirectBlocker: NSObject, URLSessionTaskDelegate {
-        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection newRequest: URLRequest, newResponse: HTTPURLResponse, completionHandler: @escaping (URLRequest?) -> Void) {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection newRequest: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
             let sameHost = newRequest.url?.host?.lowercased() == task.originalRequest?.url?.host?.lowercased()
             completionHandler(sameHost ? newRequest : nil)
         }
@@ -635,17 +677,18 @@ enum Notifier {
     /// numeric-ok body is a failure, not a silent success (callers delete
     /// incident recordings on success). Empty body is a FAILURE (audit M4).
     private static func finishTelegram(data: Data?, resp: URLResponse?, error: Error?, successMessage: String,
-                                       completion: @escaping (Bool, String) -> Void) {
-        if let error { completion(false, "Telegram network error \((error as? URLError)?.code.rawValue ?? -1)"); return } // never localizedDescription: may embed bot token URL
+                                       completion: @escaping (Bool, String, Int64?) -> Void) {
+        if let error { completion(false, "Telegram network error \((error as? URLError)?.code.rawValue ?? -1)", nil); return } // never localizedDescription: may embed bot token URL
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         let retryAfter = obj.flatMap(Self.telegramRetryAfter)
         let retrySuffix = retryAfter.map { " retry_after=\(Int($0))" } ?? ""
-        guard (200..<300).contains(code) else { completion(false, "Telegram HTTP \(code)\(retrySuffix)"); return }
+        guard (200..<300).contains(code) else { completion(false, "Telegram HTTP \(code)\(retrySuffix)", nil); return }
         guard let obj, Self.telegramOKIsTrue(obj), obj["result"] is [String: Any] else {
-            completion(false, "Telegram: unexpected response\(retrySuffix)"); return
+            completion(false, "Telegram: unexpected response\(retrySuffix)", nil); return
         }
-        completion(true, successMessage)
+        let messageID = (obj["result"] as? [String: Any])?["message_id"].flatMap { ($0 as? NSNumber)?.int64Value }
+        completion(true, successMessage, messageID)
     }
 
     /// Genuine JSON `true` only — numeric 1 must not pass as delivered (audit #7-6).
@@ -685,16 +728,88 @@ enum Notifier {
         components.path = "/bot\(token)/sendMessage"
         guard let url = components.url else { completion(false, "Telegram: bad URL"); return }
         let text = truncateUTF16(stripCRLF(payload.title) + "\n\n" + stripCRLF(payload.body), limit: 4096)
-        guard let bodyData = try? JSONSerialization.data(withJSONObject: [
-            "chat_id": chatID, "text": text, "disable_web_page_preview": true
-        ]) else { completion(false, "Telegram: bad message encoding"); return }
+        var bodyObject: [String: Any] = ["chat_id": chatID, "text": text, "disable_web_page_preview": true]
+        if let buttons = payload.telegramButtons, !buttons.isEmpty {
+            bodyObject["reply_markup"] = ["inline_keyboard": buttons.map { row in row.map { ["text": $0.text, "callback_data": $0.data] } }]
+        }
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: bodyObject) else { completion(false, "Telegram: bad message encoding"); return }
         var req = URLRequest(url: url, timeoutInterval: 10)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = bodyData
         telegramSession.dataTask(with: req) { data, resp, error in
-            finishTelegram(data: data, resp: resp, error: error, successMessage: "Telegram sent", completion: completion)
+            finishTelegram(data: data, resp: resp, error: error, successMessage: "Telegram sent") { ok, msg, messageID in
+                // Track episode alerts so cleanup can annotate the message
+                // with the outcome and strip its buttons (one-shot take).
+                if ok, let messageID, let episodeID = payload.episodeID {
+                    Self.storeAlertMessage(episodeID: episodeID, messageID: messageID, text: text)
+                }
+                completion(ok, msg)
+            }
         }.resume()
+    }
+
+    // MARK: - Alert message lifecycle (edit on resolution, button answers)
+
+    private static var alertMessages: [String: (messageID: Int64, text: String)] = [:]
+    private static let alertMessagesLock = NSLock()
+
+    private static func storeAlertMessage(episodeID: String, messageID: Int64, text: String) {
+        alertMessagesLock.lock(); alertMessages[episodeID] = (messageID, text); alertMessagesLock.unlock()
+    }
+
+    /// Removes and returns the tracked alert message for an episode (one-shot).
+    static func takeAlertMessage(episodeID: String) -> (messageID: Int64, text: String)? {
+        alertMessagesLock.lock(); defer { alertMessagesLock.unlock() }
+        return alertMessages.removeValue(forKey: episodeID)
+    }
+
+    /// editMessageText, fire-and-forget. `buttons == nil` leaves the
+    /// keyboard untouched; an empty array strips it (episode over); a
+    /// non-empty array replaces it (toggle panels edit in place).
+    static func editTelegramMessage(settings: BATSettings, messageID: Int64, text: String, buttons: [[TelegramButton]]?) {
+        let creds = telegramCredentials(settings: settings)
+        guard let token = creds.token, let chatID = creds.chatID else { return }
+        var components = URLComponents()
+        components.scheme = "https"; components.host = "api.telegram.org"
+        components.path = "/bot\(token)/editMessageText"
+        guard let url = components.url else { return }
+        var body: [String: Any] = ["chat_id": chatID, "message_id": messageID,
+                                   "text": truncateUTF16(stripCRLF(text), limit: 4096),
+                                   "disable_web_page_preview": true]
+        if let buttons {
+            body["reply_markup"] = ["inline_keyboard": buttons.map { row in row.map { ["text": $0.text, "callback_data": $0.data] } }]
+        }
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else { return }
+        var req = URLRequest(url: url, timeoutInterval: 10)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = bodyData
+        telegramSession.dataTask(with: req) { data, resp, error in
+            finishTelegram(data: data, resp: resp, error: error, successMessage: "Telegram edited") { ok, msg, _ in
+                if !ok { EventLog.log(event: "telegram_edit_failed", fields: ["msg": msg]) }
+            }
+        }.resume()
+    }
+
+    /// answerCallbackQuery: the toast that stops the client's spinner.
+    /// Fire-and-forget; a failed toast is cosmetic only.
+    static func answerTelegramCallback(settings: BATSettings, queryID: String, text: String) {
+        let creds = telegramCredentials(settings: settings)
+        guard let token = creds.token else { return }
+        var components = URLComponents()
+        components.scheme = "https"; components.host = "api.telegram.org"
+        components.path = "/bot\(token)/answerCallbackQuery"
+        guard let url = components.url else { return }
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: [
+            "callback_query_id": queryID,
+            "text": truncateUTF16(stripCRLF(text), limit: 200),
+        ]) else { return }
+        var req = URLRequest(url: url, timeoutInterval: 10)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = bodyData
+        telegramSession.dataTask(with: req) { _, _, _ in }.resume()
     }
 
     /// Sends an audio file to the configured Telegram chat (multipart/form-data).
@@ -746,7 +861,7 @@ enum Notifier {
             req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
             req.httpBody = body
             telegramSession.dataTask(with: req) { data, resp, error in
-                finishTelegram(data: data, resp: resp, error: error, successMessage: "Telegram audio sent") { ok, msg in
+                finishTelegram(data: data, resp: resp, error: error, successMessage: "Telegram audio sent") { ok, msg, _ in
                     if !ok, allowRetry, let retryAfter = parseRetryAfter(msg) {
                         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + retryAfter + 0.5) {
                             sendTelegramAudioOnce(settings: settings, fileURL: fileURL, caption: caption, allowRetry: false, completion: completion)
@@ -780,10 +895,17 @@ enum Notifier {
         guard let url = components.url else { return }
         let commands: [[String: String]] = [
             ["command": "status", "description": "Show BAT status"],
+            ["command": "check", "description": "Check the phone now"],
             ["command": "siren", "description": "Start the siren now"],
             ["command": "silence", "description": "Stop the siren"],
             ["command": "arm", "description": "Arm protection"],
             ["command": "disarm", "description": "Disarm for 1 hour"],
+            ["command": "snooze", "description": "Pause protection (minutes)"],
+            ["command": "sensors", "description": "Extra sensors on/off"],
+            ["command": "settings", "description": "BAT settings and switches"],
+            ["command": "log", "description": "Recent BAT events"],
+            ["command": "history", "description": "Recent phone checks"],
+            ["command": "test", "description": "Send a test alert"],
             ["command": "help", "description": "Show BAT commands"],
         ]
         guard let body = try? JSONSerialization.data(withJSONObject: ["commands": commands]) else { return }
@@ -808,12 +930,209 @@ enum Notifier {
         type == "private" && !configuredChatID.isEmpty && chatID == configuredChatID
     }
 
-    /// One long-poll of Telegram `getUpdates`. Returns only commands that came
-    /// from the configured chat; the offset advances past every update seen so
-    /// foreign-chat messages are never re-read. Token errors stay silent.
-    static func pollOnce(settings: BATSettings, offset: Int64) async -> (offset: Int64, commands: [RemoteCommand], retryAfter: TimeInterval) {
+    /// Parses one raw Telegram update into a whitelisted command or button
+    /// tap. Pure (clock injected) so the security filter is unit-tested
+    /// without the network. Offset advancement stays in pollOnce: every
+    /// update is consumed whether accepted or not.
+    static func parseTelegramUpdate(_ update: [String: Any], configuredChatID: String, now: TimeInterval) -> ParsedTelegramUpdate? {
+        let uid = (update["update_id"] as? NSNumber)?.int64Value ?? 0
+        if let message = update["message"] as? [String: Any],
+           let chat = message["chat"] as? [String: Any],
+           let chatNumber = chat["id"] as? NSNumber,
+           let text = message["text"] as? String,
+           chatIsWhitelisted(chatID: String(chatNumber.int64Value), configuredChatID: configuredChatID, type: chat["type"] as? String),
+           text.count <= 200,
+           let rawDate = (message["date"] as? NSNumber)?.doubleValue {
+            // Freshness fail-closed (audit #7-3): numeric date required,
+            // ms normalized, future skew beyond 120 s rejected.
+            let sentAt = rawDate > 1e11 ? rawDate / 1000 : rawDate
+            let age = now - sentAt
+            guard age <= 600, age >= -120 else { return nil }
+            return .command(RemoteCommand(text: text, messageID: (message["message_id"] as? NSNumber)?.int64Value ?? 0, updateID: uid))
+        }
+        if let query = update["callback_query"] as? [String: Any],
+           let queryID = query["id"] as? String,
+           let data = query["data"] as? String, data.count <= 64,
+           let message = query["message"] as? [String: Any],
+           let chat = message["chat"] as? [String: Any],
+           let chatNumber = chat["id"] as? NSNumber,
+           chatIsWhitelisted(chatID: String(chatNumber.int64Value), configuredChatID: configuredChatID, type: chat["type"] as? String) {
+            // No freshness check: callback_query carries no date; replay
+            // protection is the executed-update-id dedupe in Engine.
+            return .callback(RemoteCallback(queryID: queryID, data: data, messageID: (message["message_id"] as? NSNumber)?.int64Value ?? 0, updateID: uid))
+        }
+        return nil
+    }
+
+    // MARK: - Remote actions, argument parsers (pure)
+
+    /// Button callback_data -> action. Unknown data is nil (toast only).
+    static func remoteAction(fromCallbackData data: String) -> RemoteAction? {
+        switch data {
+        case "act:arm": return .arm
+        case "act:disarm": return .disarm
+        case "act:silence": return .silence
+        case "act:siren": return .siren
+        case "act:status": return .status
+        case "act:check": return .check
+        case "act:snooze60": return .snooze(minutes: 60)
+        case "act:sensors": return .sensors
+        case "act:settings": return .settings
+        case "tog:recording": return .toggleRecording
+        case "tog:unknownsirens": return .toggleUnknownSirens
+        case "tog:confirmbefore": return .toggleConfirmBeforeSiren
+        case "tog:powerdisconnect": return .toggleCheckOnPowerDisconnect
+        case "tog:lanprobe": return .toggleLanProbe
+        case "tog:usbprobe": return .toggleUsbProbe
+        default:
+            if data.hasPrefix("tog:"), let signal = SensorSignal(rawValue: String(data.dropFirst(4))) {
+                return .toggleSignal(signal)
+            }
+            return nil
+        }
+    }
+
+    /// /snooze minutes: explicit value clamped to 10...720; absent,
+    /// garbage or negative falls back to 60 (the /disarm duration).
+    static func parseSnoozeMinutes(_ args: [String]) -> Int {
+        guard let first = args.first, let value = Int(first), value >= 0 else { return 60 }
+        return min(720, max(10, value))
+    }
+
+    /// /log and /history count argument: default when absent/garbage,
+    /// clamped to 1...maxCount.
+    static func parseCountArg(_ args: [String], defaultCount: Int, maxCount: Int) -> Int {
+        guard let first = args.first, let value = Int(first) else { return defaultCount }
+        return min(maxCount, max(1, value))
+    }
+
+    /// Numeric settings writable via /set (values are clamped again in
+    /// BATSettings' own setters, so Telegram can never store out-of-range).
+    static let remoteSettableKeys: Set<String> = ["warning", "retries", "timeout", "batteryfloor", "alarmseconds", "idleguard", "recordingminutes", "lidangle"]
+
+    static func parseSetCommand(_ parts: [String]) -> RemoteSetCommand? {
+        guard parts.count >= 3, parts[0].lowercased() == "/set", remoteSettableKeys.contains(parts[1].lowercased()) else { return nil }
+        return RemoteSetCommand(key: parts[1].lowercased(), rawValue: parts[2])
+    }
+
+    // MARK: - Inline keyboards (labels live in UICopy)
+
+    static func alarmKeyboard() -> [[TelegramButton]] {
+        [[TelegramButton(text: UICopy.Notifications.btnSilenceSiren, data: "act:silence")],
+         [TelegramButton(text: UICopy.Notifications.btnDisarm, data: "act:disarm"),
+          TelegramButton(text: UICopy.Notifications.btnStatus, data: "act:status")]]
+    }
+
+    static func statusKeyboard(armed: Bool, snoozed: Bool) -> [[TelegramButton]] {
+        var rows: [[TelegramButton]] = []
+        if snoozed || !armed {
+            rows.append([TelegramButton(text: UICopy.Notifications.btnArm, data: "act:arm")])
+        } else {
+            rows.append([TelegramButton(text: UICopy.Notifications.btnDisarm, data: "act:disarm"),
+                         TelegramButton(text: UICopy.Notifications.btnSnooze1h, data: "act:snooze60")])
+        }
+        rows.append([TelegramButton(text: UICopy.Notifications.btnCheckPhone, data: "act:check"),
+                     TelegramButton(text: UICopy.Notifications.btnStatus, data: "act:status")])
+        rows.append([TelegramButton(text: UICopy.Notifications.btnSensors, data: "act:sensors"),
+                     TelegramButton(text: UICopy.Notifications.btnSettings, data: "act:settings")])
+        return rows
+    }
+
+    static func sensorSignalTitle(_ signal: SensorSignal) -> String {
+        switch signal {
+        case .motion: return UICopy.Notifications.sensorTitleMotion
+        case .imu: return UICopy.Notifications.sensorTitleImu
+        case .light: return UICopy.Notifications.sensorTitleLight
+        case .camera: return UICopy.Notifications.sensorTitleCamera
+        case .microphone: return UICopy.Notifications.sensorTitleMicrophone
+        case .remoteSession: return UICopy.Notifications.sensorTitleRemoteSession
+        case .diskAttach: return UICopy.Notifications.sensorTitleDiskAttach
+        }
+    }
+
+    static func sensorsKeyboard(enabled: Set<SensorSignal>) -> [[TelegramButton]] {
+        SensorSignal.allCases.map { signal in
+            let on = enabled.contains(signal)
+            return [TelegramButton(text: "\(sensorSignalTitle(signal)) — \(on ? "on" : "off")", data: "tog:\(signal.rawValue)")]
+        }
+    }
+
+    static func settingsKeyboard(recording: Bool, unknownSirens: Bool, confirmBeforeSiren: Bool,
+                                 checkOnPowerDisconnect: Bool, lanProbe: Bool, usbProbe: Bool) -> [[TelegramButton]] {
+        func row(_ title: String, _ on: Bool, _ data: String) -> [TelegramButton] {
+            [TelegramButton(text: "\(title) — \(on ? "on" : "off")", data: data)]
+        }
+        return [
+            row(UICopy.Notifications.settingTitleRecording, recording, "tog:recording"),
+            row(UICopy.Notifications.settingTitleUnknownSirens, unknownSirens, "tog:unknownsirens"),
+            row(UICopy.Notifications.settingTitleConfirm, confirmBeforeSiren, "tog:confirmbefore"),
+            row(UICopy.Notifications.settingTitlePowerDisconnect, checkOnPowerDisconnect, "tog:powerdisconnect"),
+            row(UICopy.Notifications.settingTitleLanProbe, lanProbe, "tog:lanprobe"),
+            row(UICopy.Notifications.settingTitleUsbProbe, usbProbe, "tog:usbprobe"),
+        ]
+    }
+
+    // MARK: - Remote status/log formatting (pure)
+
+    static func snoozeRemainingText(_ seconds: TimeInterval) -> String {
+        if seconds < 60 { return "under a minute left" }
+        if seconds < 3600 { return "\(Int((seconds / 60).rounded(.up))) min left" }
+        let hours = Int(seconds / 3600)
+        let minutes = Int(seconds.truncatingRemainder(dividingBy: 3600) / 60)
+        return minutes > 0 ? "\(hours) h \(minutes) min left" : "\(hours) h left"
+    }
+
+    static func checkAgeText(_ seconds: TimeInterval) -> String {
+        if seconds < 60 { return "just now" }
+        if seconds < 3600 { return "\(Int(seconds / 60)) min ago" }
+        if seconds < 86_400 { return "\(Int(seconds / 3600)) h ago" }
+        return "\(Int(seconds / 86_400)) d ago"
+    }
+
+    static func sensorsStatusLine(_ enabled: Set<SensorSignal>) -> String? {
+        let names = SensorSignal.allCases.filter { enabled.contains($0) }.map { sensorSignalTitle($0).lowercased() }
+        guard !names.isEmpty else { return nil }
+        return "Extra sensors on: \(names.joined(separator: ", "))"
+    }
+
+    /// Maps raw event-log JSONL lines to plain one-liners for /log.
+    /// Newest lines last; garbage lines skipped.
+    static func remoteLogLines(fromJSONLines lines: [String], limit: Int) -> [String] {
+        var out: [String] = []
+        for line in lines {
+            guard let data = line.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let event = obj["event"] as? String else { continue }
+            let desc = LogEventMapper.describe(event: event, fields: obj)
+            let time = (obj["ts"] as? String).map { remoteClockText($0) } ?? "--:--:--"
+            out.append("\(time) — \(desc.plainText)")
+        }
+        return Array(out.suffix(max(0, limit)))
+    }
+
+    static func remoteHistoryText(_ results: [(ts: String, result: String)]) -> String {
+        guard !results.isEmpty else { return "No phone checks yet." }
+        return results.map { result in
+            "\(remoteClockText(result.ts, short: true)) — \(LogEventMapper.describe(event: "check_result", fields: ["result": result.result]).plainText)"
+        }.joined(separator: "\n")
+    }
+
+    /// ISO8601 log timestamp -> local clock text (HH:mm:ss, or HH:mm short).
+    static func remoteClockText(_ iso: String, short: Bool = false) -> String {
+        guard let date = ISO8601DateFormatter().date(from: iso) else { return "--:--:--" }
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = short ? "HH:mm" : "HH:mm:ss"
+        return fmt.string(from: date)
+    }
+
+    /// One long-poll of Telegram `getUpdates`. Returns only commands and
+    /// button taps that came from the configured chat; the offset advances
+    /// past every update seen so foreign-chat messages are never re-read.
+    /// Token errors stay silent.
+    static func pollOnce(settings: BATSettings, offset: Int64) async -> (offset: Int64, commands: [RemoteCommand], callbacks: [RemoteCallback], retryAfter: TimeInterval) {
         let creds = telegramCredentials(settings: settings)
-        guard let token = creds.token, let chatID = creds.chatID else { return (offset, [], 0) }
+        guard let token = creds.token, let chatID = creds.chatID else { return (offset, [], [], 0) }
         var components = URLComponents()
         components.scheme = "https"
         components.host = "api.telegram.org"
@@ -822,36 +1141,29 @@ enum Notifier {
             URLQueryItem(name: "offset", value: String(offset)),
             URLQueryItem(name: "timeout", value: "20"),
         ]
-        guard let url = components.url else { return (offset, [], 0) }
+        guard let url = components.url else { return (offset, [], [], 0) }
         var req = URLRequest(url: url, timeoutInterval: 30)
         req.httpMethod = "GET"
-        guard let (data, resp) = try? await telegramSession.data(for: req) else { return (offset, [], 0) }
+        guard let (data, resp) = try? await telegramSession.data(for: req) else { return (offset, [], [], 0) }
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         let retryAfter = obj.flatMap(Self.telegramRetryAfter) ?? 0
-        guard (200..<300).contains(code), let obj, Self.telegramOKIsTrue(obj), let rawResult = obj["result"] as? [Any] else { return (offset, [], retryAfter) }
+        guard (200..<300).contains(code), let obj, Self.telegramOKIsTrue(obj), let rawResult = obj["result"] as? [Any] else { return (offset, [], [], retryAfter) }
         var newOffset = offset
         var commands: [RemoteCommand] = []
+        var callbacks: [RemoteCallback] = []
+        let now = Date().timeIntervalSince1970
         for element in rawResult {
             guard let update = element as? [String: Any] else { continue }
             let uid = (update["update_id"] as? NSNumber)?.int64Value ?? 0
             if uid > 0 { newOffset = max(newOffset, uid == Int64.max ? uid : uid &+ 1) }
-            guard let message = update["message"] as? [String: Any],
-                  let chat = message["chat"] as? [String: Any],
-                  let chatNumber = chat["id"] as? NSNumber,
-                  let text = message["text"] as? String else { continue }
-            guard Self.chatIsWhitelisted(chatID: String(chatNumber.int64Value), configuredChatID: chatID, type: chat["type"] as? String) else { continue }
-            guard text.count <= 200 else { continue }
-            // Freshness fail-closed (audit #7-3): numeric date required,
-            // ms normalized, future skew beyond 120 s rejected. Offset
-            // above already advanced past rejected commands either way.
-            guard let rawDate = (message["date"] as? NSNumber)?.doubleValue else { continue }
-            let sentAt = rawDate > 1e11 ? rawDate / 1000 : rawDate
-            let age = Date().timeIntervalSince1970 - sentAt
-            guard age <= 600, age >= -120 else { continue }
-            commands.append(RemoteCommand(text: text, messageID: (message["message_id"] as? NSNumber)?.int64Value ?? 0, updateID: uid))
+            guard let parsed = Self.parseTelegramUpdate(update, configuredChatID: chatID, now: now) else { continue }
+            switch parsed {
+            case .command(let c): commands.append(c)
+            case .callback(let c): callbacks.append(c)
+            }
         }
-        return (newOffset, commands, retryAfter)
+        return (newOffset, commands, callbacks, retryAfter)
     }
 
     // MARK: - SMTP (implicit TLS, Gmail submission port 465)

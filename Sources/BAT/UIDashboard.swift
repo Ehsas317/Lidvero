@@ -136,9 +136,7 @@ final class DashboardPanelViewController: NSViewController {
         let root = NSView(frame: NSRect(x: 0, y: 0, width: width, height: storedContentSize.height))
         view = root
 
-        shieldView.image = NSImage(systemSymbolName: "shield.fill",
-                                   accessibilityDescription: UICopy.Dashboard.title)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
+        shieldView.image = UIIdentity.symbolImage(UIIdentity.menuBarSymbolName, pointSize: 20, weight: .semibold)
         shieldView.contentTintColor = UITheme.labelColor
         shieldView.imageScaling = .scaleNone
         root.addSubview(shieldView)

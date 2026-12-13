@@ -75,7 +75,8 @@ final class SensorPanelView: NSView {
         if let angle = state.lidAngle {
             rows.append(Row(id: "lid", title: UICopy.Dashboard.sensorLidAngle,
                             value: UICopy.Dashboard.sensorDegrees(angle),
-                            detail: angle <= 10 ? UICopy.Dashboard.sensorShut : UICopy.Dashboard.sensorOpen,
+                            detail: (angle <= 10 ? UICopy.Dashboard.sensorShut : UICopy.Dashboard.sensorOpen)
+                                + (settings.lidCloseAngleDegrees > 0 ? " · closes at \(settings.lidCloseAngleDegrees)°" : ""),
                             state: angle <= 10 ? .warn : .ok))
         } else {
             rows.append(Row(id: "lid", title: UICopy.Dashboard.sensorLidAngle,

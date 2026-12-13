@@ -37,6 +37,10 @@ struct EpisodeJournal: Codable, Equatable {
     /// itself: the journal is a crash-recovery file, the code is a credential.
     var recordCodeHash: String? = nil
     var recordCodeExpiresAt: TimeInterval? = nil // seconds since 1970
+    // Siren rule (owner, 2026-12-13): persisted so a recovered WARNING
+    // episode keeps its lid-close-attempt fact across relaunch. Optional
+    // for legacy journals (nil = no attempt recorded).
+    var lidCloseAttempted: Bool? = nil
 }
 
 /// Atomic JSON journal at `~/Library/Logs/BAT/episode.json` (or
@@ -146,6 +150,11 @@ enum EpisodeJournalStore {
             }
             Darwin.close(fd)
             guard writeOK else { try? fm.removeItem(at: tmp); return false }
+            // A directory squatting on the journal path wedges every write
+            // (rename onto a dir always fails) — clear it first (chaos F3).
+            if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+                try? fm.removeItem(at: url)
+            }
             guard rename(tmp.path, url.path) == 0 else { try? fm.removeItem(at: tmp); return false }
             return fsyncDirectory(dir)
         } catch {
@@ -175,8 +184,13 @@ enum EpisodeJournalStore {
         }
         guard let data = try? Data(contentsOf: url) else {
             if fm.fileExists(atPath: url.path) {
-                EventLog.log(event: "episode_journal_unreadable")
-                quarantineCorruptFileLocked()
+                if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+                    try? fm.removeItem(at: url)
+                    EventLog.log(event: "episode_journal_directory_removed")
+                } else {
+                    EventLog.log(event: "episode_journal_unreadable")
+                    quarantineCorruptFileLocked()
+                }
             }
             return nil
         }

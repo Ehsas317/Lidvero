@@ -315,6 +315,20 @@ enum LogEventMapper {
             return .init(category: .checks, plainText: "The camera was switched on")
         case "camera_idle":
             return .init(category: .system, plainText: "The camera went idle")
+        case "lid_angle_close_check":
+            return .init(category: .checks, plainText: "The lid was closing (angle \(stringValue(fields["angle"]) ?? "?")°)")
+        case "lid_angle_close_marked":
+            return .init(category: .checks, plainText: "Lid closing counted for the siren rule")
+        case "lid_angle_close_ignored":
+            return .init(category: .system, plainText: "Lid angle movement ignored")
+        case "hold_retained_armed_closed":
+            return .init(category: .system, plainText: "Staying awake while armed with the lid shut")
+        case "siren_suppressed_no_lid_close":
+            return .init(category: .system, plainText: "No siren: phone away but no lid-close attempt")
+        case "remote_toggle", "remote_set":
+            return .init(category: .system, plainText: "Changed from Telegram (\(detailOf(fields)))")
+        case "telegram_edit_failed":
+            return .init(category: .system, plainText: "Couldn't update the Telegram alert")
 
         default:
             // Known-but-internal events get a short sentence by prefix; truly

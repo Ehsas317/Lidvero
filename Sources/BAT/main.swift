@@ -59,12 +59,12 @@ enum CLI {
     }
 
     private static func probe(_ args: [String]) -> Never {
-        requireNoLiveInstance()
         guard args.count > 1, let phone = IOBluetoothDevice(addressString: args[1]) else {
             print("usage: bat probe <phone-bluetooth-address> [name|lid]"); exit(1)
         }
         let mode = args.count > 2 ? args[2] : "page"
         guard ["page", "name", "lid"].contains(mode) else { print("usage: bat probe <addr> [page|name|lid]"); exit(2) }
+        requireNoLiveInstance() // after usage validation (chaos F8): usage stays reachable while the GUI runs
         func check() -> Bool {
             if phone.isConnected() { log("FOUND (already connected; disconnect it for a fair test — not counted)"); return false }
             let start = Date()
@@ -110,6 +110,7 @@ enum CLI {
 
     private static func enroll(_ args: [String]) -> Never {
         guard args.count > 1 else { print("usage: bat enroll <addr>"); exit(1) }
+        requireNoLiveInstance() // concurrent BT paging vs the GUI (chaos F8)
         var settings = BATSettings()
         let detector = BluetoothPageDetector()
         var found = 0
@@ -305,6 +306,9 @@ enum CLI {
             // Hermetic: optional sensor signals follow the defaults unless a
             // test enables one (the suite shares one defaults domain).
             s.enabledSignals = BATSettings.defaultEnabledSignals
+            s.lidCloseAngleDegrees = 0
+            s.alarmModeRaw = AlarmMode.chimeOnly.rawValue
+            s.confirmBeforeSiren = true
             s.snoozedUntil = nil // shared suite: an earlier test's snooze must not skip later episodes
             e.settings = s
             // Hermetic lock state: tests must not depend on the host screen
@@ -320,6 +324,11 @@ enum CLI {
                 try? await Task.sleep(nanoseconds: 50_000_000)
             }
             return pred(engine.state)
+        }
+        /// Occurrences of one event name in the (temp) event log — how
+        /// dry-run tests observe siren-gate decisions (no real siren in tests).
+        func logEventCount(_ event: String) -> Int {
+            EventLog.recentLines(limit: 2000).filter { $0.contains("\"event\":\"\(event)\"") }.count
         }
 
         // 1. FOUND -> sleeps (dry-run: back to idle), no warning.
@@ -729,6 +738,431 @@ enum CLI {
             expect("Whitelist: wrong ID rejected", !Notifier.chatIsWhitelisted(chatID: "999", configuredChatID: "1742332316", type: "private"))
             expect("Whitelist: group chat rejected", !Notifier.chatIsWhitelisted(chatID: "1742332316", configuredChatID: "1742332316", type: "group"))
             expect("Whitelist: empty configured ID rejected", !Notifier.chatIsWhitelisted(chatID: "1742332316", configuredChatID: "", type: "private"))
+        }
+
+        // A24. Telegram control upgrade: update parser (messages +
+        // callbacks), action mapping, keyboards, status/log/history
+        // formatters, and engine dispatch (buttons, /check, /snooze, /set,
+        // toggles). All pure seams — no network in tests.
+        do {
+            let now: TimeInterval = 1_800_000_000
+            let chat: [String: Any] = ["id": NSNumber(value: 1742332316), "type": "private"]
+            func messageUpdate(_ id: Int, _ text: String, _ date: TimeInterval, _ chatDict: [String: Any]) -> [String: Any] {
+                ["update_id": NSNumber(value: id),
+                 "message": ["chat": chatDict, "text": text, "date": NSNumber(value: date), "message_id": NSNumber(value: 9)]]
+            }
+            let m1 = Notifier.parseTelegramUpdate(messageUpdate(5, "/status", now - 10, chat), configuredChatID: "1742332316", now: now)
+            var cmdText = ""
+            if case .command(let c)? = m1 { cmdText = c.text }
+            expect("Parser: whitelisted message becomes a command", cmdText == "/status", "got \(cmdText)")
+            let cbUpdate: [String: Any] = ["update_id": NSNumber(value: 6),
+                "callback_query": ["id": "q1", "data": "act:silence",
+                                   "message": ["chat": chat, "message_id": NSNumber(value: 12)]]]
+            let m2 = Notifier.parseTelegramUpdate(cbUpdate, configuredChatID: "1742332316", now: now)
+            var cbData = ""
+            var cbMsg: Int64 = 0
+            if case .callback(let c)? = m2 { cbData = c.data; cbMsg = c.messageID }
+            expect("Parser: callback_query becomes a callback", cbData == "act:silence" && cbMsg == 12, "data=\(cbData) msg=\(cbMsg)")
+            let wrongChat: [String: Any] = ["id": NSNumber(value: 999), "type": "private"]
+            expect("Parser: foreign chat rejected",
+                   Notifier.parseTelegramUpdate(messageUpdate(7, "/arm", now - 5, wrongChat), configuredChatID: "1742332316", now: now) == nil)
+            let groupChat: [String: Any] = ["id": NSNumber(value: 1742332316), "type": "group"]
+            expect("Parser: group chat rejected",
+                   Notifier.parseTelegramUpdate(messageUpdate(8, "/arm", now - 5, groupChat), configuredChatID: "1742332316", now: now) == nil)
+            expect("Parser: stale message rejected",
+                   Notifier.parseTelegramUpdate(messageUpdate(9, "/arm", now - 601, chat), configuredChatID: "1742332316", now: now) == nil)
+        }
+        do {
+            typealias A = Notifier.RemoteAction
+            let cases: [(String, A?)] = [
+                ("act:arm", .arm), ("act:disarm", .disarm), ("act:silence", .silence),
+                ("act:siren", .siren), ("act:status", .status), ("act:check", .check),
+                ("act:snooze60", .snooze(minutes: 60)), ("act:sensors", .sensors),
+                ("act:settings", .settings),
+                ("tog:motion", .toggleSignal(.motion)), ("tog:imu", .toggleSignal(.imu)),
+                ("tog:light", .toggleSignal(.light)), ("tog:microphone", .toggleSignal(.microphone)),
+                ("tog:camera", .toggleSignal(.camera)), ("tog:remoteSession", .toggleSignal(.remoteSession)),
+                ("tog:diskAttach", .toggleSignal(.diskAttach)),
+                ("tog:recording", .toggleRecording), ("tog:unknownsirens", .toggleUnknownSirens),
+                ("tog:confirmbefore", .toggleConfirmBeforeSiren),
+                ("tog:powerdisconnect", .toggleCheckOnPowerDisconnect),
+                ("tog:lanprobe", .toggleLanProbe), ("tog:usbprobe", .toggleUsbProbe),
+                ("bogus", nil), ("act:", nil), ("tog:bogus", nil), ("", nil),
+            ]
+            let bad = cases.filter { Notifier.remoteAction(fromCallbackData: $0.0) != $0.1 }
+            expect("Callback-data mapping (22 cases)", bad.isEmpty, "bad=\(bad.map(\.0))")
+        }
+        do {
+            func datas(_ kb: [[Notifier.TelegramButton]]) -> [String] { kb.flatMap { $0.map(\.data) } }
+            let alarm = datas(Notifier.alarmKeyboard())
+            expect("Alarm keyboard: silence/disarm/status buttons",
+                   alarm.contains("act:silence") && alarm.contains("act:disarm") && alarm.contains("act:status"),
+                   "datas=\(alarm)")
+            let armedKb = datas(Notifier.statusKeyboard(armed: true, snoozed: false))
+            expect("Status keyboard (armed): disarm/snooze/check/sensors, no arm",
+                   armedKb.contains("act:disarm") && armedKb.contains("act:snooze60")
+                       && armedKb.contains("act:check") && armedKb.contains("act:sensors")
+                       && !armedKb.contains("act:arm"),
+                   "datas=\(armedKb)")
+            let snoozedKb = datas(Notifier.statusKeyboard(armed: false, snoozed: true))
+            expect("Status keyboard (snoozed): arm + check, no disarm",
+                   snoozedKb.contains("act:arm") && snoozedKb.contains("act:check") && !snoozedKb.contains("act:disarm"),
+                   "datas=\(snoozedKb)")
+            let sensorsKb = Notifier.sensorsKeyboard(enabled: [.motion])
+            let sDatas = datas(sensorsKb)
+            let motionBtn = sensorsKb.flatMap { $0 }.first { $0.data == "tog:motion" }
+            let imuBtn = sensorsKb.flatMap { $0 }.first { $0.data == "tog:imu" }
+            expect("Sensors keyboard: every signal toggleable, labels show state",
+                   sDatas.contains("tog:imu") && sDatas.contains("tog:camera") && sDatas.contains("tog:microphone")
+                       && (motionBtn?.text.hasSuffix("on") ?? false) && (imuBtn?.text.hasSuffix("off") ?? false),
+                   "motion=\(motionBtn?.text ?? "nil") imu=\(imuBtn?.text ?? "nil")")
+            let setDatas = datas(Notifier.settingsKeyboard(recording: true, unknownSirens: false,
+                                                           confirmBeforeSiren: true, checkOnPowerDisconnect: true,
+                                                           lanProbe: false, usbProbe: false))
+            expect("Settings keyboard: all six boolean toggles present",
+                   setDatas.contains("tog:recording") && setDatas.contains("tog:unknownsirens")
+                       && setDatas.contains("tog:confirmbefore") && setDatas.contains("tog:powerdisconnect")
+                       && setDatas.contains("tog:lanprobe") && setDatas.contains("tog:usbprobe"),
+                   "datas=\(setDatas)")
+        }
+        do {
+            expect("Snooze minutes: explicit, default, garbage, clamps",
+                   Notifier.parseSnoozeMinutes(["30"]) == 30
+                       && Notifier.parseSnoozeMinutes([]) == 60
+                       && Notifier.parseSnoozeMinutes(["banana"]) == 60
+                       && Notifier.parseSnoozeMinutes(["5"]) == 10
+                       && Notifier.parseSnoozeMinutes(["9999"]) == 720
+                       && Notifier.parseSnoozeMinutes(["-3"]) == 60)
+            expect("Count arg: explicit, default, garbage, clamp",
+                   Notifier.parseCountArg(["7"], defaultCount: 10, maxCount: 25) == 7
+                       && Notifier.parseCountArg([], defaultCount: 10, maxCount: 25) == 10
+                       && Notifier.parseCountArg(["xyz"], defaultCount: 10, maxCount: 25) == 10
+                       && Notifier.parseCountArg(["99"], defaultCount: 10, maxCount: 25) == 25
+                       && Notifier.parseCountArg(["0"], defaultCount: 10, maxCount: 25) == 1)
+            let setOK = Notifier.parseSetCommand(["/set", "warning", "45"])
+            let setBadKey = Notifier.parseSetCommand(["/set", "bogus", "3"])
+            let setNoVal = Notifier.parseSetCommand(["/set", "warning"])
+            expect("Set-command parse: whitelist + value required",
+                   setOK?.key == "warning" && setOK?.rawValue == "45" && setBadKey == nil && setNoVal == nil,
+                   "ok=\(String(describing: setOK)) bad=\(String(describing: setBadKey))")
+        }
+        do {
+            expect("Snooze remaining text",
+                   Notifier.snoozeRemainingText(45) == "under a minute left"
+                       && Notifier.snoozeRemainingText(23 * 60) == "23 min left"
+                       && Notifier.snoozeRemainingText(3900) == "1 h 5 min left"
+                       && Notifier.snoozeRemainingText(3600) == "1 h left",
+                   "23m=\(Notifier.snoozeRemainingText(1380)) 3900=\(Notifier.snoozeRemainingText(3900))")
+            expect("Check age text",
+                   Notifier.checkAgeText(45) == "just now"
+                       && Notifier.checkAgeText(300) == "5 min ago"
+                       && Notifier.checkAgeText(7320) == "2 h ago",
+                   "300=\(Notifier.checkAgeText(300))")
+            let line = Notifier.sensorsStatusLine([.motion, .light])
+            expect("Sensors status line lists enabled sensors, nil when none",
+                   (line?.contains("movement") ?? false) && (line?.contains("light") ?? false)
+                       && Notifier.sensorsStatusLine([]) == nil,
+                   "line=\(line ?? "nil")")
+        }
+        do {
+            let lines = Notifier.remoteLogLines(fromJSONLines: [
+                "{\"ts\":\"2026-12-13T05:03:11Z\",\"event\":\"check_started\",\"trigger\":\"lid_close\"}",
+                "not json at all",
+                "{\"ts\":\"2026-12-13T05:03:20Z\",\"event\":\"check_result\",\"result\":\"FOUND\",\"rssi\":-52}",
+            ], limit: 10)
+            let joined = lines.joined(separator: "\n")
+            expect("Remote log: JSONL mapped to plain sentences, garbage skipped",
+                   lines.count == 2 && joined.contains("Checking the phone") && joined.contains("signal -52 dBm"),
+                   "lines=\(lines)")
+            let lastOnly = Notifier.remoteLogLines(fromJSONLines: [
+                "{\"ts\":\"2026-12-13T05:03:11Z\",\"event\":\"check_started\",\"trigger\":\"lid_close\"}",
+                "{\"ts\":\"2026-12-13T05:03:20Z\",\"event\":\"check_result\",\"result\":\"FOUND\",\"rssi\":-52}",
+            ], limit: 1)
+            expect("Remote log: limit keeps newest", lastOnly.count == 1 && lastOnly.first?.contains("signal -52 dBm") == true,
+                   "lines=\(lastOnly)")
+            let hist = Notifier.remoteHistoryText([(ts: "2026-12-13T05:03:20Z", result: "FOUND"),
+                                                   (ts: "2026-12-13T05:40:00Z", result: "NOT_FOUND"),
+                                                   (ts: "2026-12-13T06:00:00Z", result: "UNKNOWN")])
+            expect("Remote history: results worded honestly (UNKNOWN never 'not found')",
+                   hist.contains(UICopy.TestResults.phoneFound)
+                       && hist.contains(UICopy.TestResults.phoneDidNotAnswer)
+                       && hist.contains(UICopy.TestResults.couldNotCheck),
+                   "hist=\(hist)")
+            expect("Remote history: empty says so", Notifier.remoteHistoryText([]).contains("No phone checks yet"))
+        }
+        do {
+            // Engine dispatch: callback silence stops a warning; /check
+            // seeds the last result; /snooze sets the requested duration;
+            // toggles flip persisted settings.
+            let eB = makeEngine([outcome(.notFound)])
+            var sB = eB.settings; sB.warningSeconds = 30; eB.settings = sB
+            eB.lockStateProvider = { true }
+            eB.lidClosedProvider = { true }
+            eB.handleLidClosed()
+            _ = await poll(eB, until: { $0 == .warning }, timeout: 3)
+            eB.handleRemoteCallback(Notifier.RemoteCallback(queryID: "q1", data: "act:silence", messageID: 12, updateID: 77))
+            expect("Callback silence cancels warning", eB.state == .idle, "state=\(eB.state.rawValue)")
+        }
+        do {
+            let eC24 = makeEngine([outcome(.found)])
+            eC24.handleRemoteCommand("/check")
+            let seeded = await poll(eC24, until: { _ in eC24.lastResult == "FOUND" }, timeout: 3)
+            expect("/check runs a phone check and seeds the result", seeded, "lastResult=\(eC24.lastResult)")
+        }
+        do {
+            let eS = makeEngine([])
+            let before = Date()
+            eS.handleRemoteCommand("/snooze 30")
+            let until30 = eS.settings.snoozedUntil.map { $0.timeIntervalSince(before) } ?? -1
+            expect("/snooze 30 snoozes ~30 min", eS.snoozed && (1700...1900).contains(until30), "until=+\(until30)s")
+            let eS2 = makeEngine([])
+            let before2 = Date()
+            eS2.handleRemoteCommand("/snooze banana")
+            let untilDef = eS2.settings.snoozedUntil.map { $0.timeIntervalSince(before2) } ?? -1
+            expect("/snooze garbage falls back to 60 min", (3480...3720).contains(untilDef), "until=+\(untilDef)s")
+        }
+        do {
+            let eToggle = makeEngine([])
+            eToggle.handleRemoteCallback(Notifier.RemoteCallback(queryID: "q2", data: "tog:motion", messageID: 5, updateID: 88))
+            let on = eToggle.settings.isSignalEnabled(.motion)
+            eToggle.handleRemoteCallback(Notifier.RemoteCallback(queryID: "q3", data: "tog:motion", messageID: 5, updateID: 89))
+            let off = !eToggle.settings.isSignalEnabled(.motion)
+            eToggle.handleRemoteCallback(Notifier.RemoteCallback(queryID: "q4", data: "tog:recording", messageID: 5, updateID: 90))
+            expect("Toggle callbacks flip persisted settings",
+                   on && off && eToggle.settings.recordingEnabled,
+                   "motion on=\(on) offAgain=\(off) recording=\(eToggle.settings.recordingEnabled)")
+        }
+        do {
+            let eSet = makeEngine([])
+            eSet.handleRemoteCommand("/set warning 45")
+            let w45 = eSet.settings.warningSeconds == 45
+            eSet.handleRemoteCommand("/set warning 99999")
+            let clamped = eSet.settings.warningSeconds == 300
+            eSet.handleRemoteCommand("/set retries 9")
+            let retriesClamped = eSet.settings.retries == 5
+            eSet.handleRemoteCommand("/set bogus 3")
+            expect("/set writes clamped settings, unknown keys ignored",
+                   w45 && clamped && retriesClamped && eSet.settings.warningSeconds == 300,
+                   "warning=\(eSet.settings.warningSeconds) retries=\(eSet.settings.retries)")
+        }
+
+        // A25. Siren rule (owner, 2026-12-13): the AUTOMATIC siren needs
+        // BOTH phone absent AND a lid-close attempt in the same episode.
+        do {
+            let eGate = makeEngine([outcome(.notFound)])
+            var sG = eGate.settings
+            sG.warningSeconds = 1; sG.alarmModeRaw = AlarmMode.siren.rawValue; sG.confirmBeforeSiren = false
+            eGate.settings = sG
+            eGate.lockStateProvider = { true }
+            let suppressedBefore = logEventCount("siren_suppressed_no_lid_close")
+            eGate.handleDiskAppeared(info: ["bsd": "disk9"])
+            var sawWarning = false
+            var sawAlarming = false
+            let endG = Date().addingTimeInterval(5)
+            while Date() < endG {
+                if eGate.state == .warning { sawWarning = true }
+                if eGate.state == .alarming { sawAlarming = true }
+                if eGate.state == .idle, sawWarning { break }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            let suppressedFired = await poll(eGate, until: { _ in logEventCount("siren_suppressed_no_lid_close") > suppressedBefore }, timeout: 3)
+            expect("Siren rule: phone absent WITHOUT lid close never sirens",
+                   sawWarning && !sawAlarming && eGate.state == .idle && suppressedFired,
+                   "warning=\(sawWarning) alarming=\(sawAlarming) state=\(eGate.state.rawValue)")
+        }
+        do {
+            // Dry-run never sounds a real siren, so "gate passed" is
+            // observed as the chime-only suppression firing instead of the
+            // no-lid-close suppression (both end the episode in tests).
+            let eGate2 = makeEngine([outcome(.notFound)])
+            var sG2 = eGate2.settings
+            sG2.warningSeconds = 2; sG2.alarmModeRaw = AlarmMode.siren.rawValue; sG2.confirmBeforeSiren = false
+            eGate2.settings = sG2
+            eGate2.lockStateProvider = { true }
+            let chimeBefore = logEventCount("alarm_suppressed_chime_only")
+            let suppressedBefore = logEventCount("siren_suppressed_no_lid_close")
+            eGate2.handleDiskAppeared(info: ["bsd": "disk9"])
+            _ = await poll(eGate2, until: { $0 == .warning }, timeout: 3)
+            eGate2.handleLidClosed() // close attempt DURING the episode
+            let gatePassed = await poll(eGate2, until: { _ in logEventCount("alarm_suppressed_chime_only") > chimeBefore }, timeout: 5)
+            expect("Siren rule: lid close during warning passes the siren gate",
+                   gatePassed && logEventCount("siren_suppressed_no_lid_close") == suppressedBefore,
+                   "state=\(eGate2.state.rawValue)")
+            eGate2.handleUnlock()
+        }
+        do {
+            let eGate3 = makeEngine([outcome(.notFound)])
+            var sG3 = eGate3.settings
+            sG3.warningSeconds = 1; sG3.alarmModeRaw = AlarmMode.siren.rawValue; sG3.confirmBeforeSiren = false
+            eGate3.settings = sG3
+            eGate3.lockStateProvider = { true }
+            eGate3.lidClosedProvider = { true }
+            let chimeBefore = logEventCount("alarm_suppressed_chime_only")
+            let suppressedBefore = logEventCount("siren_suppressed_no_lid_close")
+            eGate3.handleLidClosed()
+            let gatePassed = await poll(eGate3, until: { _ in logEventCount("alarm_suppressed_chime_only") > chimeBefore }, timeout: 5)
+            expect("Siren rule: classic lid-close + phone absent passes the siren gate",
+                   gatePassed && logEventCount("siren_suppressed_no_lid_close") == suppressedBefore,
+                   "state=\(eGate3.state.rawValue)")
+            eGate3.handleUnlock()
+        }
+
+        // A26. Pickable lid-close angle: the siren rule's close attempt can
+        // trigger at a chosen angle instead of only fully shut. Default 0
+        // preserves binary behavior exactly.
+        do {
+            let eAng = makeEngine([outcome(.notFound)])
+            var sAng = eAng.settings; sAng.warningSeconds = 30; sAng.lidCloseAngleDegrees = 45
+            eAng.settings = sAng
+            eAng.lockStateProvider = { true }
+            eAng.handleLidAngleSample(90) // baseline above threshold
+            eAng.handleLidAngleSample(70) // still above
+            let aboveIdle = eAng.state == .idle
+            eAng.handleLidAngleSample(44) // falls through 45 -> check
+            let warned = await poll(eAng, until: { $0 == .warning }, timeout: 3)
+            expect("Lid angle falls through picked angle -> check -> WARNING",
+                   aboveIdle && warned, "state=\(eAng.state.rawValue)")
+            eAng.handleUnlock()
+        }
+        do {
+            let eAng0 = makeEngine([outcome(.notFound)])
+            eAng0.lockStateProvider = { true }
+            eAng0.handleLidAngleSample(90)
+            eAng0.handleLidAngleSample(45)
+            let warned = await poll(eAng0, until: { $0 == .warning }, timeout: 1)
+            expect("Default angle 0: mid-close angle does not check",
+                   !warned && eAng0.state == .idle, "state=\(eAng0.state.rawValue)")
+        }
+        do {
+            let eAng3 = makeEngine([outcome(.notFound)])
+            var sA3 = eAng3.settings; sA3.lidCloseAngleDegrees = 45; eAng3.settings = sA3
+            eAng3.lockStateProvider = { true }
+            eAng3.handleLidAngleSample(20) // baseline below threshold
+            eAng3.handleLidAngleSample(80) // rising = opening, not a close attempt
+            let warned = await poll(eAng3, until: { $0 == .warning }, timeout: 1)
+            expect("Lid angle rising through picked angle does not check",
+                   !warned && eAng3.state == .idle, "state=\(eAng3.state.rawValue)")
+        }
+        do {
+            let eAng2 = makeEngine([outcome(.notFound)])
+            var sA2 = eAng2.settings
+            sA2.warningSeconds = 2; sA2.alarmModeRaw = AlarmMode.siren.rawValue
+            sA2.confirmBeforeSiren = false; sA2.lidCloseAngleDegrees = 45
+            eAng2.settings = sA2
+            eAng2.lockStateProvider = { true }
+            let chimeBefore = logEventCount("alarm_suppressed_chime_only")
+            let suppressedBefore = logEventCount("siren_suppressed_no_lid_close")
+            eAng2.handleDiskAppeared(info: ["bsd": "disk9"])
+            _ = await poll(eAng2, until: { $0 == .warning }, timeout: 3)
+            eAng2.handleLidAngleSample(90)
+            eAng2.handleLidAngleSample(40) // close attempt at the picked angle, mid-episode
+            let gatePassed = await poll(eAng2, until: { _ in logEventCount("alarm_suppressed_chime_only") > chimeBefore }, timeout: 5)
+            expect("Angle-close during warning passes the siren gate",
+                   gatePassed && logEventCount("siren_suppressed_no_lid_close") == suppressedBefore,
+                   "state=\(eAng2.state.rawValue)")
+            eAng2.handleUnlock()
+        }
+
+        // A27. Movement after lid close (owner, 2026-12-13): lid shut +
+        // phone absent + laptop gains speed -> siren. Movement with the
+        // lid OPEN still never sirens alone.
+        do {
+            let eMove = makeEngine([outcome(.found), outcome(.notFound)])
+            var sMv = eMove.settings
+            sMv.warningSeconds = 1; sMv.alarmModeRaw = AlarmMode.siren.rawValue
+            sMv.confirmBeforeSiren = false; sMv.enabledSignals = [.motion]
+            eMove.settings = sMv
+            eMove.lockStateProvider = { true }
+            eMove.lidClosedProvider = { true }
+            eMove.handleLidClosed() // close with phone nearby -> found, lid stays shut
+            _ = await poll(eMove, until: { _ in eMove.lastResult == "FOUND" && eMove.state == .idle }, timeout: 3)
+            let chimeBefore = logEventCount("alarm_suppressed_chime_only")
+            let suppressedBefore = logEventCount("siren_suppressed_no_lid_close")
+            eMove.handleMotionState(1) // baseline still
+            eMove.handleMotionState(4) // laptop gains speed while shut
+            let gatePassed = await poll(eMove, until: { _ in logEventCount("alarm_suppressed_chime_only") > chimeBefore }, timeout: 5)
+            expect("Movement while lid shut + phone absent passes the siren gate",
+                   gatePassed && logEventCount("siren_suppressed_no_lid_close") == suppressedBefore,
+                   "state=\(eMove.state.rawValue)")
+            eMove.handleUnlock()
+        }
+        do {
+            let eMove2 = makeEngine([outcome(.notFound)])
+            var sMv2 = eMove2.settings
+            sMv2.warningSeconds = 1; sMv2.alarmModeRaw = AlarmMode.siren.rawValue
+            sMv2.confirmBeforeSiren = false; sMv2.enabledSignals = [.motion]
+            eMove2.settings = sMv2
+            eMove2.lockStateProvider = { true }
+            let suppressedBefore = logEventCount("siren_suppressed_no_lid_close")
+            eMove2.handleMotionState(1)
+            eMove2.handleMotionState(4)
+            var sawWarning = false
+            var sawAlarming = false
+            let endM = Date().addingTimeInterval(4)
+            while Date() < endM {
+                if eMove2.state == .warning { sawWarning = true }
+                if eMove2.state == .alarming { sawAlarming = true }
+                if eMove2.state == .idle, sawWarning { break }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            let suppressedFired = await poll(eMove2, until: { _ in logEventCount("siren_suppressed_no_lid_close") > suppressedBefore }, timeout: 3)
+            expect("Movement with lid open + phone absent never sirens",
+                   sawWarning && !sawAlarming && eMove2.state == .idle && suppressedFired,
+                   "warning=\(sawWarning) alarming=\(sawAlarming) state=\(eMove2.state.rawValue)")
+        }
+
+        // A28. Chaos-monkey fixes (2026-12-13): recordingMinutes overflow
+        // trap (F1), CRLF event-log blindness (F4), journal-as-directory
+        // wedge (F3), ntfyTopic Keychain isolation (F7 — fix landed with
+        // the test; running it pre-fix would migrate a fake topic into
+        // the owner's real Keychain, chaos F7 trace instead of RED run).
+        do {
+            BATSettings.store.set(NSNumber(value: Int64.min), forKey: "recordingMinutes")
+            let tiny = BATSettings().recordingMinutes
+            BATSettings.store.set(NSNumber(value: Int64.max), forKey: "recordingMinutes")
+            let huge = BATSettings().recordingMinutes
+            BATSettings.store.removeObject(forKey: "recordingMinutes")
+            expect("Chaos F1: extreme recordingMinutes buckets without trapping",
+                   tiny == 1 && huge == 10, "tiny=\(tiny) huge=\(huge)")
+        }
+        do {
+            BATSettings.store.set("chaostopic", forKey: "ntfyTopic")
+            let topic = BATSettings().ntfyTopic
+            let stillStored = BATSettings.store.string(forKey: "ntfyTopic") == "chaostopic"
+            BATSettings.store.removeObject(forKey: "ntfyTopic")
+            expect("Chaos F7: ntfyTopic under test isolation stays local",
+                   topic == "chaostopic" && stillStored, "topic=\(topic) stored=\(stillStored)")
+        }
+        do {
+            let logURL = eventLogOverrideURL
+            let original = try? Data(contentsOf: logURL)
+            let crlf = "{\"ts\":\"2026-12-13T05:03:20Z\",\"event\":\"check_result\",\"result\":\"FOUND\"}\r\n{\"ts\":\"2026-12-13T05:04:20Z\",\"event\":\"check_result\",\"result\":\"NOT_FOUND\"}\r\n"
+            try? Data(crlf.utf8).write(to: logURL)
+            let results = EventLog.checkResults(limit: 5)
+            if let original { try? original.write(to: logURL) } else { try? FileManager.default.removeItem(at: logURL) }
+            expect("Chaos F4: CRLF event log still parses",
+                   results.contains { $0.result == "FOUND" } && results.contains { $0.result == "NOT_FOUND" },
+                   "results=\(results)")
+        }
+        do {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("bat-chaos-\(UUID().uuidString)")
+            let journalURL = dir.appendingPathComponent("episode.json")
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: journalURL, withIntermediateDirectories: false)
+            EpisodeJournalStore.fileURLOverride = journalURL
+            let journal = EpisodeJournal(episodeID: "chaos-dir-test", state: "CHECKING", trigger: "lid_close",
+                                         startedWall: Date(), deadlineWall: Date().addingTimeInterval(60),
+                                         durationSeconds: 60, deadlineContinuousSeconds: nil,
+                                         lockConfirmed: nil, lockFallbackArmed: false,
+                                         savedAudio: nil, lidClosedAtStart: true,
+                                         recordCodeHash: nil, recordCodeExpiresAt: nil)
+            let wrote = EpisodeJournalStore.write(journal)
+            let back = EpisodeJournalStore.read()
+            EpisodeJournalStore.fileURLOverride = journalOverrideURL
+            try? FileManager.default.removeItem(at: dir)
+            expect("Chaos F3: journal path as directory does not wedge writes",
+                   wrote && back?.episodeID == "chaos-dir-test",
+                   "wrote=\(wrote) back=\(back?.episodeID ?? "nil")")
         }
 
         // A9. Launch reconcile branches (pr-test audit): CHECKING is
