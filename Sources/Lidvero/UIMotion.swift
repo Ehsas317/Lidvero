@@ -133,6 +133,7 @@ enum Motion {
     private static let dashboardKey = "motion.dashboard"
     private static let alarmPulseKey = "motion.alarmPulse"
     private static let stateTintKey = "motion.stateTint"
+    private static let layerColorKey = "motion.layerColor"
 
     // Per-view `transitionState` generation counters (main-thread only,
     // like every helper here): each swap bumps its view's generation and
@@ -220,6 +221,28 @@ enum Motion {
     }
 
     // MARK: - Status pill / state label
+
+    /// Animates a layer's `backgroundColor` to `color` with an explicit
+    /// CABasicAnimation (ease-in-out, `standard` by default): measured —
+    /// `NSAnimationContext` does NOT animate `layer.backgroundColor`, so a
+    /// plain animator set snaps. Starts from the current presentation
+    /// colour when an animation is in flight, else the model colour
+    /// (mirrors `transitionState`'s tint branch). Under Reduce Motion the
+    /// model colour is set instantly. Call site:
+    /// `DashboardPanelViewController.refresh()`'s pill tint, guarded by a
+    /// last-colour cache so unchanged tints never restart the animation.
+    static func animateLayerColor(_ color: CGColor, in view: NSView, duration: Token = .standard) {
+        view.wantsLayer = true
+        guard let layer = view.layer else { return }
+        guard !reducedMotionEnabled else { layer.backgroundColor = color; return }
+        let anim = CABasicAnimation(keyPath: "backgroundColor")
+        anim.fromValue = layer.presentation()?.backgroundColor ?? layer.backgroundColor
+        anim.toValue = color
+        anim.duration = duration.duration
+        anim.timingFunction = easeInOut
+        layer.add(anim, forKey: layerColorKey)
+        layer.backgroundColor = color
+    }
 
     /// Cross-fades a status pill/state label to a new state: the tint
     /// (`backgroundColor` on its layer, when layer-backed) animates
@@ -389,14 +412,17 @@ enum Motion {
     /// the pulse can never strand the view faded. Opt-in and caller-driven
     /// — nothing starts it automatically, it is a no-op under Reduce
     /// Motion, and it must be cancelled with `stopAlarmPulse` the moment
-    /// the alarm stops. Call site: `UIController.refresh()`'s edge where
+    /// the alarm stops. Returns whether the pulse actually started
+    /// (false under Reduce Motion / without a layer) so callers never
+    /// record a phantom "running" flag. Call site: `UIController.refresh()`'s edge where
     /// `engine.state` enters `.alarming` (start on the dashboard pill),
     /// stopped on the edge leaving `.alarming` (the same place
     /// `lastAnnouncedState` changes).
-    static func alarmPulse(_ view: NSView) {
-        guard !reducedMotionEnabled else { return }
+    @discardableResult
+    static func alarmPulse(_ view: NSView) -> Bool {
+        guard !reducedMotionEnabled else { return false }
         view.wantsLayer = true
-        guard let layer = view.layer else { return }
+        guard let layer = view.layer else { return false }
         layer.removeAnimation(forKey: alarmPulseKey)
         let pulse = CABasicAnimation(keyPath: "opacity")
         pulse.fromValue = 1.0
@@ -406,6 +432,7 @@ enum Motion {
         pulse.repeatCount = .infinity
         pulse.timingFunction = easeInOut
         layer.add(pulse, forKey: alarmPulseKey)
+        return true
     }
 
     /// Cancels `alarmPulse` and restores the view to full opacity

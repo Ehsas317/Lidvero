@@ -673,6 +673,7 @@ final class LogPanelWindowController: NSWindowController {
     private var lastAutoRefresh = Date.distantPast
     private let summaryLabel = UITheme.captionLabel("")
     private let pillSlot = NSView()
+    private var lastPillTuple: (state: EngineState, armed: Bool, snoozed: Bool)?
     private var pillWidthConstraint: NSLayoutConstraint?
     private var pillHeightConstraint: NSLayoutConstraint?
     private let pathLabel = UITheme.captionLabel("")
@@ -885,8 +886,8 @@ final class LogPanelWindowController: NSWindowController {
     /// Shows the window (creating its content already built) and reloads.
     /// Minimal entrance via Motion; Reduce Motion makes it instant.
     func present() {
+        guard let window, !window.isVisible else { return } // already up: no re-fade blink, no redundant reload
         refresh()
-        guard let window else { return }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         if let content = window.contentView {
@@ -1017,31 +1018,40 @@ final class LogPanelWindowController: NSWindowController {
         // (see docs/UI-LOG.md, known limits).
         let pillInfo = A11y.statusPillAccessibility(state: engine.state, armed: engine.armed)
         let pillText = (engine.snoozed && engine.state == .idle) ? UICopy.Dashboard.pillSnoozed : pillInfo.text
-        pillSlot.subviews.forEach { $0.removeFromSuperview() }
-        let pill = UITheme.statusPill(text: pillText, state: engine.state, armed: engine.armed)
-        pill.setContentHuggingPriority(.required, for: .horizontal)
-        pill.setContentCompressionResistancePriority(.required, for: .horizontal)
-        pillSlot.addSubview(pill)
-        pill.translatesAutoresizingMaskIntoConstraints = false
-        // UITheme.statusPill sizes itself by frame only (no intrinsic size),
-        // so give the slot the same width math the factory used. The slot
-        // constraints are created once and updated, never re-added.
-        let labelWidth = ceil((pillText as NSString).size(withAttributes: [.font: UITheme.pillFont]).width)
-        let pillWidth = UITheme.spacingS * 2 + 12 + UITheme.spacingXS + labelWidth
-        if let pillWidthConstraint {
-            pillWidthConstraint.constant = pillWidth
-        } else {
-            pillWidthConstraint = pillSlot.widthAnchor.constraint(equalToConstant: pillWidth)
-            pillWidthConstraint?.isActive = true
-            pillHeightConstraint = pillSlot.heightAnchor.constraint(equalToConstant: 20)
-            pillHeightConstraint?.isActive = true
+        // Rebuild only when the (state, armed, snoozed) tuple — which fully
+        // determines the pill's text + style — changed since last build.
+        let pillTuple = (state: engine.state, armed: engine.armed, snoozed: engine.snoozed)
+        let pillChanged = lastPillTuple.map {
+            !($0.state == pillTuple.state && $0.armed == pillTuple.armed && $0.snoozed == pillTuple.snoozed)
+        } ?? true
+        if pillChanged {
+            lastPillTuple = pillTuple
+            pillSlot.subviews.forEach { $0.removeFromSuperview() }
+            let pill = UITheme.statusPill(text: pillText, state: engine.state, armed: engine.armed)
+            pill.setContentHuggingPriority(.required, for: .horizontal)
+            pill.setContentCompressionResistancePriority(.required, for: .horizontal)
+            pillSlot.addSubview(pill)
+            pill.translatesAutoresizingMaskIntoConstraints = false
+            // UITheme.statusPill sizes itself by frame only (no intrinsic size),
+            // so give the slot the same width math the factory used. The slot
+            // constraints are created once and updated, never re-added.
+            let labelWidth = ceil((pillText as NSString).size(withAttributes: [.font: UITheme.pillFont]).width)
+            let pillWidth = UITheme.spacingS * 2 + 12 + UITheme.spacingXS + labelWidth
+            if let pillWidthConstraint {
+                pillWidthConstraint.constant = pillWidth
+            } else {
+                pillWidthConstraint = pillSlot.widthAnchor.constraint(equalToConstant: pillWidth)
+                pillWidthConstraint?.isActive = true
+                pillHeightConstraint = pillSlot.heightAnchor.constraint(equalToConstant: 20)
+                pillHeightConstraint?.isActive = true
+            }
+            NSLayoutConstraint.activate([
+                pill.leadingAnchor.constraint(equalTo: pillSlot.leadingAnchor),
+                pill.topAnchor.constraint(equalTo: pillSlot.topAnchor),
+                pill.widthAnchor.constraint(equalToConstant: pillWidth),
+                pill.heightAnchor.constraint(equalToConstant: 20),
+            ])
         }
-        NSLayoutConstraint.activate([
-            pill.leadingAnchor.constraint(equalTo: pillSlot.leadingAnchor),
-            pill.topAnchor.constraint(equalTo: pillSlot.topAnchor),
-            pill.widthAnchor.constraint(equalToConstant: pillWidth),
-            pill.heightAnchor.constraint(equalToConstant: 20),
-        ])
 
         // One-line summary: protection, last check, last alarm, alerts.
         var parts: [String] = []

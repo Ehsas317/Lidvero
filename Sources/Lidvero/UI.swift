@@ -69,6 +69,7 @@ final class UIController: NSObject {
     private var menuCheckInFlight = false
     private var lastAnnouncedArmed: Bool?
     private var lastAnnouncedSnoozed: Bool?
+    private var dashboardRefreshScheduled = false
 
     init(engine: Engine) {
         self.engine = engine
@@ -93,7 +94,7 @@ final class UIController: NSObject {
         popover.contentViewController = dashboard
         _ = dashboard.view // force-load: announceStateChanges must run before first open (a11y critical)
         popover.behavior = .transient
-        engine.onChange = { [weak self] in self?.refresh() }
+        engine.onChange = { [weak self] in self?.scheduleDashboardRefresh() }
         engine.onRecordingChange = { recording in
             Interaction.announce(recording ? "Lidvero recording started. Buffering sound on this Mac." : "Lidvero recording stopped.")
         }
@@ -102,6 +103,23 @@ final class UIController: NSObject {
             UserDefaults.standard.set(true, forKey: "lidvero.firstLaunchSeen")
             UserDefaults.standard.set(true, forKey: "bat.firstLaunchSeen")
             DispatchQueue.main.async { [weak self] in self?.togglePopover() } // first launch: show, don't hide (audit onboarding #8)
+        }
+    }
+
+    /// Coalesces engine-driven refreshes to one per runloop turn: the
+    /// engine fires `onChange` many times in one synchronous turn, but
+    /// only the settled state needs rendering. If a refresh is already
+    /// scheduled, further `onChange`s this turn are skipped. Button
+    /// handlers keep calling `refresh()` synchronously (immediate
+    /// re-render for press feedback/focus), so a handler turn can render
+    /// once synchronously and once more when the scheduled block lands.
+    private func scheduleDashboardRefresh() {
+        guard !dashboardRefreshScheduled else { return }
+        dashboardRefreshScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.dashboardRefreshScheduled = false
+            self.refresh()
         }
     }
 
@@ -132,7 +150,7 @@ final class UIController: NSObject {
         statusItem.button?.setAccessibilityLabel(statusItemAccessibilityLabel(for: ds))
         statusItem.button?.title = statusItemTitleWord(for: ds) // visible state word, never colour alone (audit M5)
         statusItem.button?.toolTip = statusItemAccessibilityLabel(for: ds) + " — click for dashboard, right-click for menu"
-        settingsPanel?.refresh()
+        if settingsPanel?.window?.isVisible == true { settingsPanel?.refresh() } // hidden: showWindow loadValues()s on open
         dashboard.refresh()
         logPanel?.refreshWhenVisible()
         if popover.contentSize != dashboard.contentSize { popover.contentSize = dashboard.contentSize }

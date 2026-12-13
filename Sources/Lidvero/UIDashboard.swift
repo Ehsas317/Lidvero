@@ -69,6 +69,7 @@ final class DashboardPanelViewController: NSViewController {
     private var testAlertInFlight = false
     private var alarmPulseRunning = false
     private var currentPillSymbolName = ""
+    private var lastPillBackgroundColor: CGColor?
 
     private struct Snapshot: Equatable {
         let state: EngineState
@@ -230,7 +231,8 @@ final class DashboardPanelViewController: NSViewController {
 
     override func viewWillDisappear() {
         super.viewWillDisappear()
-        Motion.dismissDashboard(view)
+        // No Motion.dismissDashboard here: the popover's own close owns
+        // dismissal, and the 0.12s fade ran on a detaching view.
         stopAlarmPulseIfRunning()
         transientPhoneText = nil // manual-check evidence never outlives the popover (audit #15-2)
     }
@@ -286,12 +288,14 @@ final class DashboardPanelViewController: NSViewController {
         let pillBackground = highContrast ? UITheme.controlBackground : r.pillTint.withAlphaComponent(0.18)
         pillContainer.layer?.borderWidth = highContrast ? 1 : 0
         pillContainer.layer?.borderColor = highContrast ? UITheme.separator.cgColor : nil
-        if instantText {
-            pillContainer.layer?.backgroundColor = pillBackground.cgColor
-        } else {
-            Motion.animate({ [weak self] in
-                self?.pillContainer.layer?.backgroundColor = pillBackground.cgColor
-            }, duration: .standard)
+        let pillBackgroundCG = pillBackground.cgColor
+        if lastPillBackgroundColor != pillBackgroundCG {
+            lastPillBackgroundColor = pillBackgroundCG
+            if instantText {
+                pillContainer.layer?.backgroundColor = pillBackgroundCG
+            } else {
+                Motion.animateLayerColor(pillBackgroundCG, in: pillContainer, duration: .standard)
+            }
         }
         let pillA11y = A11y.statusPillAccessibility(state: engine.state, armed: engine.armed)
         A11y.label(pillContainer, r.pillAccessibilityLabel, help: r.pillAccessibilityHelp.isEmpty ? pillA11y.help : r.pillAccessibilityHelp)
@@ -574,13 +578,18 @@ final class DashboardPanelViewController: NSViewController {
     // MARK: Alarm pulse (task §2: one slow subtle pulse, alarming only)
 
     private func updateAlarmPulse() {
-        if engine.state == .alarming {
-            if !alarmPulseRunning {
-                Motion.alarmPulse(pillContainer)
-                alarmPulseRunning = true
-            }
-        } else {
-            stopAlarmPulseIfRunning()
+        // Reconcile every refresh against both truths — (a) Reduce Motion
+        // right now, (b) whether the pulse animation is actually on the
+        // layer (animation(forKey:)) — instead of trusting the remembered
+        // flag. Fixes both desyncs: RM on→off never started (stale
+        // "running" flag) and RM off→on kept pulsing. Only start in a
+        // window (a hidden popover's pill must not silently pulse).
+        let pulseOnLayer = pillContainer.layer?.animation(forKey: "motion.alarmPulse") != nil
+        if engine.state == .alarming, !Motion.refreshReducedMotion(), view.window != nil {
+            alarmPulseRunning = pulseOnLayer ? true : Motion.alarmPulse(pillContainer)
+        } else if pulseOnLayer || alarmPulseRunning {
+            Motion.stopAlarmPulse(pillContainer)
+            alarmPulseRunning = false
         }
     }
 
@@ -652,12 +661,29 @@ final class DashboardPanelViewController: NSViewController {
     // code path the draw uses. A scratch label keeps live texts (mid
     // cross-fade) untouched.
     private let measureLabel = NSTextField(wrappingLabelWithString: "")
+
+    // Layout caches (pure work cuts, no visual change): fittedHeight keyed
+    // by (text, font, width) — the popover width is fixed so in practice
+    // text+font carry it — and each button's last measured title.
+    private struct FittedHeightKey: Hashable {
+        let text: String
+        let font: NSFont
+        let width: CGFloat
+    }
+    private var fittedHeightCache: [FittedHeightKey: CGFloat] = [:]
+    private var lastButtonTitles: [ObjectIdentifier: String] = [:]
+
     private func fittedHeight(_ text: String, font: NSFont, width: CGFloat) -> CGFloat {
         guard !text.isEmpty else { return 0 }
+        let key = FittedHeightKey(text: text, font: font, width: width)
+        if let cached = fittedHeightCache[key] { return cached }
         measureLabel.stringValue = text
         measureLabel.font = font
         let size = measureLabel.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 2000))
-        return ceil(size.height)
+        let height = ceil(size.height)
+        if fittedHeightCache.count >= 128 { fittedHeightCache.removeAll() } // small dict: drop, don't grow
+        fittedHeightCache[key] = height
+        return height
     }
 
     private func setPillSymbol(_ name: String, tint: NSColor, highContrast: Bool) {
@@ -697,7 +723,11 @@ final class DashboardPanelViewController: NSViewController {
                                         font: UITheme.captionFont, width: contentWidth)
 
         for button in allButtons {
-            button.sizeToFit()
+            let buttonID = ObjectIdentifier(button)
+            if lastButtonTitles[buttonID] != button.title {
+                button.sizeToFit()
+                lastButtonTitles[buttonID] = button.title
+            }
             var frame = button.frame
             frame.size.height = 28
             button.frame = frame
