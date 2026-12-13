@@ -368,8 +368,9 @@ final class DashboardPanelViewController: NSViewController {
         // Pill + protection sentence. Priority mirrors brief §2:
         // alarming > warning > checking/recovering (engine overlays) >
         // snoozed > not-enrolled > never-checked > unknown >
+        // hold-unverified (B4) > not-armed >
         // screen-lock (tint only; sentence stays the protection sentence) >
-        // not-armed > armed.
+        // armed.
         switch state {
         case .alarming:
             r.pillText = UICopy.Dashboard.pillAlarming
@@ -436,6 +437,16 @@ final class DashboardPanelViewController: NSViewController {
                 r.pillAccessibilityLabel = UICopy.StatusMenu.a11yCouldNotCheckPhone
                 r.pillAccessibilityHelp = UICopy.Dashboard.statusCouldNotCheck
                 r.protectionText = UICopy.Dashboard.statusCouldNotCheck
+            } else if engine.holdUnverified {
+                // B4: above not-armed (selector-only hold implies
+                // Engine.armed == false, so below it would be dead code);
+                // alarming/warning above still win via the state switch.
+                r.pillText = UICopy.Dashboard.pillHoldUnverified
+                r.pillTint = UITheme.warning
+                r.pillSymbolName = "exclamationmark.triangle.fill"
+                r.pillAccessibilityLabel = UICopy.StatusMenu.a11yHoldUnverified
+                r.pillAccessibilityHelp = UICopy.Dashboard.holdUnverifiedCaption
+                r.protectionText = UICopy.Dashboard.statusHoldUnverified
             } else if !armed {
                 r.pillText = UICopy.Dashboard.pillNotArmed
                 r.pillTint = .systemGray
@@ -468,8 +479,14 @@ final class DashboardPanelViewController: NSViewController {
         if engine.holdUnverified, state == .idle {
             r.captionTexts.append(UICopy.Dashboard.holdUnverifiedCaption)
         }
+        if engine.settings.alarmMode == .siren, !engine.settings.hasAnyNotifyMethod, state == .idle {
+            r.captionTexts.append(UICopy.Dashboard.sirenOnNoNotifyCaption)
+        }
+        if unknown {
+            r.captionTexts.append(UICopy.Dashboard.bluetoothPermissionCaption)
+        }
         if !engine.batteryInfoForUI.onAC, let pct = engine.batteryInfoForUI.percent,
-           pct <= engine.settings.batteryFloorPercent {
+           pct < engine.settings.batteryFloorPercent {
             r.captionTexts.append(UICopy.Dashboard.batteryCriticalCaption(pct))
         }
         if engine.sirenDegraded, state == .alarming {

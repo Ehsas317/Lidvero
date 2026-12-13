@@ -257,10 +257,13 @@ final class Engine {
     var confirmWatchdogSecondsOverride: Double?
     var batteryPercentProvider: (() -> Int?)?
     var acPowerProvider: (() -> Bool)?
+    /// Test seam (B4 dashboard test): dryRun can never reach the
+    /// selector-12-only state, so tests plant it here. Nil in production.
+    var holdUnverifiedOverrideForTesting: Bool?
     private(set) var sirenDegraded = false
 
     /// Selector-12-only hold active without pmset verification (UI caption).
-    var holdUnverified: Bool { lid.holdUnverified }
+    var holdUnverified: Bool { holdUnverifiedOverrideForTesting ?? lid.holdUnverified }
 
     /// Sudoers rule file present (Settings hold-row enablement).
     var lidRuleInstalledForUI: Bool { lid.pmsetRuleInstalled() }
@@ -595,7 +598,7 @@ final class Engine {
                 if pct > (thresholds.first ?? 20) + 5 {
                     batteryNotifyBucket = -1
                 } else {
-                    let isCritical = pct <= floor
+                    let isCritical = pct < floor // aligned with the tick/sleep sites (pct < floor), not <=
                     let level = isCritical ? 2 : (pct <= 20 ? 1 : 0)
                     if level > 0, batteryNotifyBucket < level {
                         batteryNotifyBucket = level

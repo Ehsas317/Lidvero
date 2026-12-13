@@ -49,6 +49,7 @@ enum UICopy {
         static let pillSetUp = "NOT SET UP"
         static let pillNotChecked = "UNCHECKED"
         static let pillUnknown = "COULDN'T CHECK"
+        static let pillHoldUnverified = "HOLD UNVERIFIED"
 
         // Status line under the title
         static let statusAlarming = "Alarming. Tap Stop siren, unlock the Mac, or send /silence to your bot."
@@ -62,6 +63,9 @@ enum UICopy {
         static let statusScreenLockNotImmediate = "Screen lock is not immediate. Set Require password to Immediately in System Settings."
         static let statusNotArmed = "Not armed. Protection is off."
         static let holdUnverifiedCaption = "Sleep hold is unverified — the Mac may sleep when the lid closes. Open Settings → Protection to approve it."
+        static let statusHoldUnverified = "The sleep hold is unverified — the Mac may sleep when the lid closes."
+        static let sirenOnNoNotifyCaption = "Siren mode is on, but no phone alerts are set up — the siren sounds on this Mac only and nobody gets alerted remotely."
+        static let bluetoothPermissionCaption = "Still couldn't check? Allow Lidvero in System Settings → Privacy & Security → Bluetooth, then tap Check phone."
         static func batteryCriticalCaption(_ percent: Int) -> String { "Battery critical (\(percent)%) — plug in. Lidvero sleeps at the floor." }
         static let sirenDegradedCaption = "Siren may not be audible — retrying."
         static let statusArmedChimeOnly = "Armed. Chime only for automatic warnings — the siren sounds only if you sound it yourself."
@@ -148,6 +152,7 @@ enum UICopy {
         static let a11yNotCheckedYet = "Lidvero, phone not checked yet"
         static let a11yCouldNotCheckPhone = "Lidvero, could not check phone"
         static let a11yScreenLockNotImmediate = "Lidvero, screen lock is not set to immediate"
+        static let a11yHoldUnverified = "Lidvero, sleep hold unverified"
         static let a11yNotArmed = "Lidvero, not armed"
         static let a11yArmedWatching = "Lidvero, armed and watching"
 
@@ -192,6 +197,7 @@ enum UICopy {
         static let confirmBeforeSirenToggle = "Check the phone again before the siren (on = a re-check can cancel the siren)"
         static let instantSirenToggle = "Sound the siren as soon as a lid-close check starts (the phone check still runs; the siren stops if the phone answers)"
         static let instantSirenCaption = "With this on, closing the lid sounds the siren right away, before the phone check finishes. If the phone answers, the siren stops — expect a brief burst (about 2 seconds) on an innocent lid close. If the phone doesn't answer, or the check can't be completed, the siren keeps sounding until you unlock, silence it, or the battery floor is reached. Needs Siren mode; ignored during the unlock pause."
+        static let instantSirenDefaultCaption = "Instant siren is on by default: at a lid-close attempt the siren starts right away while Lidvero keeps verifying the phone. Warning time still applies to non-instant paths."
         static let checkOnUnplugToggle = "Check the phone when power is unplugged"
 
         // Numeric fields
@@ -308,6 +314,7 @@ enum UICopy {
         static let generateTopicFailed = "Lidvero could not generate a random topic. Tap Generate again."
         static let launchNeedsApproval = "Opening at login needs approval. Open System Settings, then General, then Login Items, and allow Lidvero."
         static let launchFailed = "Lidvero could not turn on opening at login. Move Lidvero to the Applications folder, then try again. You can also allow Lidvero in System Settings, then General, then Login Items."
+        static let launchAgentCoexistsNote = "Note: a background agent (com.lidvero.app) is also installed in ~/Library/LaunchAgents, so Lidvero may still start at login even with Launch at login off. See the README Uninstall section to remove it."
         static let passwordSaveFailed = "Lidvero saved your settings, but could not save the Gmail app password. Unlock your keychain, then save again."
         static let telegramTokenSaveFailed = "Lidvero saved your settings, but could not save the Telegram bot token. Unlock your keychain, then save again."
         static let ntfyTopicSaveFailed = "Lidvero saved your settings, but could not save the ntfy topic. Unlock your keychain, then save again."
@@ -463,7 +470,7 @@ enum UICopy {
         }
         static let batteryCriticalTitle = "Lidvero: Mac battery is critical"
         static func batteryCriticalBody(percent: Int, floorPercent: Int) -> String {
-            "The Mac battery is at \(percent)%, at or below your \(floorPercent)% limit. Lidvero will stop and sleep at the limit. Plug in soon."
+            "The Mac battery is at \(percent)%, below your \(floorPercent)% limit. Lidvero will stop and sleep at the limit. Plug in soon."
         }
 
         // Siren ended (reason codes are internal; map them before display)

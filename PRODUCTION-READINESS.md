@@ -88,13 +88,10 @@ Batch B (after T1/T2/T3 lands; UIDashboard/UI callers): pill-tint explicit CABas
 
 ## Release backlog (audit returned 2026-12-13: NO-GO public / GO personal after wording fixes)
 
-- [ ] B2/B3 (README, no code): uninstall section (agent bootout, sudoers×2 + `pmset disablesleep 0`, login item off before delete, suites, Keychain services, logs, both app copies) + "Upgrading from BAT" drag-install cleanup steps
-- [ ] B4 honesty: pill/menu-bar must not read "armed" while `holdUnverified` (display-state chain check, like screen-lock case)
-- [ ] M1 caption: siren mode + zero notify methods → dashboard warning (copy exists UICopy:278)
-- [ ] M2 caption: Alarm-mode popup explains instant-siren default
-- [ ] M3: login-toggle save-off surfaces LaunchAgent coexistence note
-- [ ] M6: BT-denied/UNKNOWN caption with System Settings path (copy UICopy:61)
-- [ ] Minors: battery-floor `<=`→`<` alignment for critical notify; delete dead ReduceTransparency accessor; README `Lidvero.dmg` case; `bat.firstLaunchSeen` removal-after-one-release note
+- [x] B2/B3 (README): uninstall section + "Upgrading from BAT" steps (all literals grep-verified; sentinel legacy included)
+- [x] B4 honesty: `holdUnverified` in display chain above !armed (selector-12 ⇒ armed==false; below would be dead code) — pill "HOLD UNVERIFIED", menu-bar "Lidvero unverified" (fits 148pt; full phrase in label/tooltip). 2 tests.
+- [x] M1 caption (siren mode + no notify, idle-gated) · M2 instant-siren caption under alarm popup · M3 LaunchAgent coexistence note on login-toggle-off save · M6 BT-permission caption on UNKNOWN
+- [x] Battery-floor `<` alignment (tick + critical notify + caption + copy) · README `Lidvero.dmg` case. Remaining minors: dead ReduceTransparency accessor deletion (trivial, opportunistic); `bat.firstLaunchSeen` removal-after-one-release note
 - [ ] M5 (with signing decision): versioned+arch DMG name, refuse `-dirty`, CI publishes DMG+SHA
 - [ ] B1 signing: parked by owner (Developer ID + notarize wired in scripts; relabel personal/unsigned until then)
 

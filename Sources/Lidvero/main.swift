@@ -3002,6 +3002,38 @@ enum CLI {
             }
         }
 
+        // B4 (release honesty): an unverified sleep hold must not read as
+        // armed. Pinned on the shared DisplayState chain (menu-bar word);
+        // the dashboard pill mirrors the same order in UIDashboard but is
+        // not instantiated here — doing so crashes selftest headless
+        // (`setPreferredContentSize: must be invoked on main thread`).
+        // dryRun engines are never pmset-armed, so the hold case also pins
+        // the branch above the not-armed fallthrough.
+        do {
+            let e = makeEngine([outcome(.found)])
+            e.handleRemoteCommand("/check")
+            let seededB4 = await poll(e, until: { _ in e.lastResult == "FOUND" && e.state == .idle }, timeout: 3)
+            let controlB4 = displayState(for: e)
+            e.holdUnverifiedOverrideForTesting = true
+            let holdB4 = displayState(for: e)
+            expect("B4 displayState: unverified hold reads holdUnverified, not armed/notArmed",
+                   seededB4 && controlB4 == .notArmed && holdB4 == .holdUnverified,
+                   "control=\(controlB4) hold=\(holdB4) seeded=\(seededB4)")
+            // Alarming stays above hold: an active incident still reads alarming.
+            let eA = makeEngine([outcome(.notFound)])
+            var sA = eA.settings
+            sA.instantSiren = true; sA.alarmModeRaw = AlarmMode.siren.rawValue
+            sA.warningSeconds = 0; sA.confirmBeforeSiren = false
+            eA.settings = sA
+            eA.holdUnverifiedOverrideForTesting = true
+            eA.handleLidClosed()
+            let alarmingB4 = await poll(eA, until: { _ in eA.state == .alarming }, timeout: 5)
+            expect("B4 displayState: alarming wins over unverified hold",
+                   alarmingB4 && displayState(for: eA) == .alarming,
+                   "state=\(eA.state.rawValue) ds=\(displayState(for: eA))")
+            eA.handleUnlock()
+        }
+
         // A5. Cleanup idempotence / stale-ID: literal cleanup(episodeID:...) is private in
         // Engine.swift (no internal/testing seam), and every internal caller guards on the
         // current episodeID before calling it, so a second/stale call cannot be issued from

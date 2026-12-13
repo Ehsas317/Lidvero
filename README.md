@@ -221,7 +221,7 @@ underneath._
 
 ## Install
 
-1. Download lidvero.dmg, open it, and drag Lidvero.app to Applications.
+1. Download Lidvero.dmg, open it, and drag Lidvero.app to Applications.
 2. First launch: right-click Lidvero.app and choose Open. This build is
    unsigned, so Gatekeeper blocks a plain double-click.
 3. Pair your phone over Bluetooth (System Settings → Bluetooth). On
@@ -242,6 +242,84 @@ underneath._
 
 _Settings → Protection, at defaults: chime-only alarm mode, lid-close
 angle 0, check on unplug on, confirm-before-siren on._
+
+### Upgrading from BAT
+
+If you ran BAT before the rename: quit BAT, boot out its background
+agent, drag Lidvero.app from the DMG into Applications, then delete the
+old BAT.app and its agent plist. Boot out the old agent before or after
+the drag-install — either way it must not survive alongside Lidvero's:
+
+```sh
+launchctl bootout "gui/$(id -u)/com.bat.app" 2>/dev/null || true
+rm -f ~/Library/LaunchAgents/com.bat.app.plist
+```
+
+Lidvero's in-app migration handles the rest: settings and Keychain
+secrets are carried over from the `com.bat.app` defaults suite and
+Keychain service, and BAT logs under `~/Library/Logs/BAT` are picked up,
+so you should not need to re-pair your phone or re-enter alert secrets.
+The pre-rename `/etc/sudoers.d/bat` rule is identical to Lidvero's; it
+can stay, or be replaced by approving the hold in Settings → Protection.
+
+### Uninstall
+
+Deleting the app alone is not enough: an install can also leave a
+background agent, a sudoers rule, settings, Keychain items, and logs
+behind. To remove everything:
+
+1. Quit Lidvero from the menu bar (Quit Lidvero). First turn off
+   **Launch at login** in Settings → Protection and tap Save (this
+   unregisters the Login Item), or turn Lidvero off under System
+   Settings → General → Login Items — do this **before** deleting the
+   app. Note this does not remove a separately installed LaunchAgent;
+   step 2 does.
+2. Boot out the background agents and remove their plists:
+
+   ```sh
+   launchctl bootout "gui/$(id -u)/com.lidvero.app" 2>/dev/null || true
+   launchctl bootout "gui/$(id -u)/com.bat.app" 2>/dev/null || true
+   rm -f ~/Library/LaunchAgents/com.lidvero.app.plist ~/Library/LaunchAgents/com.bat.app.plist
+   ```
+
+3. Remove the sleep-hold sudoers rules and make sure sleep is allowed
+   again:
+
+   ```sh
+   sudo rm -f /etc/sudoers.d/lidvero /etc/sudoers.d/bat
+   sudo pmset -a disablesleep 0
+   ```
+
+4. Delete the settings suites (current, plus the legacy pre-rename
+   ones if present):
+
+   ```sh
+   defaults delete com.lidvero.app
+   defaults delete com.bat.app
+   defaults delete com.sentinel.app
+   ```
+
+5. Delete the Keychain items. Secrets live under the `com.lidvero.app`
+   and `com.bat.app` services (plus `com.sentinel.app` on an even older
+   install), with accounts `smtp-app-password`, `telegram-bot-token`,
+   and `ntfy-topic`:
+
+   ```sh
+   for svc in com.lidvero.app com.bat.app com.sentinel.app; do
+     for acct in smtp-app-password telegram-bot-token ntfy-topic; do
+       security delete-generic-password -s "$svc" -a "$acct" 2>/dev/null || true
+     done
+   done
+   ```
+
+6. Remove logs and app support (add `~/Library/Logs/BAT` as well if a
+   pre-rename install left logs there), then delete the apps —
+   `/Applications/Lidvero.app` and any stale `/Applications/BAT.app`
+   from before the rename:
+
+   ```sh
+   rm -rf ~/Library/Logs/Lidvero ~/Library/Logs/BAT "$HOME/Library/Application Support/Lidvero"
+   ```
 
 ## Signing
 

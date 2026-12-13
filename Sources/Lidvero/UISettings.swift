@@ -537,6 +537,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         modeRow.addArrangedSubview(modeLabel)
         modeRow.addArrangedSubview(modePopup)
         stack.addArrangedSubview(modeRow)
+        stack.addArrangedSubview(UITheme.captionLabel(UICopy.Settings.instantSirenDefaultCaption))
         stack.addArrangedSubview(UITheme.captionLabel(UICopy.Settings.requiredCaption))
 
         let holdRow = horizontalStack(spacing: UITheme.spacingM)
@@ -1542,6 +1543,14 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         if !ntfySaved { messages.append(UICopy.Errors.ntfyTopicSaveFailed) }
         if let ntfyShortWarning { messages.append(ntfyShortWarning) }
         if let lanIPWarning { messages.append(lanIPWarning) }
+        // M3: `build.sh install` also installs a LaunchAgent, which the
+        // Login Item toggle does not unregister — say so in the footer
+        // instead of letting "Launch at login off" overclaim. Registration
+        // behavior itself is unchanged above.
+        if loginSwitch.state == .off,
+           FileManager.default.fileExists(atPath: NSHomeDirectory() + "/Library/LaunchAgents/com.lidvero.app.plist") {
+            messages.append(UICopy.Errors.launchAgentCoexistsNote)
+        }
 
         if messages.isEmpty {
             A11y.announce(UICopy.Errors.settingsSavedPrefix)

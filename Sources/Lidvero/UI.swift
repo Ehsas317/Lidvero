@@ -17,18 +17,26 @@ private func humanResult(_ raw: String) -> String {
 /// One priority chain for every status surface (pill, status line, menu-bar
 /// tint/label, shield fill, setup hint). First match wins; honest states
 /// (empty address, never checked, UNKNOWN) never fall through to ARMED.
-private enum DisplayState {
-    case alarming, warning, snoozed, notEnrolled, neverChecked, unknown, screenLock, notArmed, armedChime, armedSiren
+/// Internal (not private) so the B4 selftest can pin the chain directly;
+/// instantiating the dashboard VC in selftest crashes headless
+/// (`setPreferredContentSize: must be invoked on main thread`).
+enum DisplayState {
+    case alarming, warning, snoozed, notEnrolled, neverChecked, unknown, holdUnverified, screenLock, notArmed, armedChime, armedSiren
 }
 
 @MainActor
-private func displayState(for engine: Engine) -> DisplayState {
+func displayState(for engine: Engine) -> DisplayState {
     if engine.state == .alarming { return .alarming }
     if engine.state == .warning { return .warning }
     if engine.snoozed { return .snoozed }
     if engine.settings.phoneAddress.isEmpty { return .notEnrolled }
     if engine.lastCheckAt == "never" || engine.lastResult == "—" { return .neverChecked }
     if engine.lastResult == "UNKNOWN" { return .unknown }
+    // B4: above notArmed (unlike screenLock below) because Engine.armed is
+    // pmset-verified state — a selector-12-only hold implies armed == false,
+    // so a below-notArmed placement would never read. Alarming/warning and
+    // the honest evidence states above still win over it.
+    if engine.holdUnverified { return .holdUnverified }
     if !engine.armed { return .notArmed } // dashboard priority: not-armed wins over screen-lock caption (audit M5)
     if !engine.screenLockImmediate { return .screenLock }
     return engine.settings.alarmMode == .chimeOnly ? .armedChime : .armedSiren
@@ -46,7 +54,7 @@ private func snoozedUntilText(for engine: Engine) -> String {
 private func statusTintColor(for ds: DisplayState) -> NSColor? {
     switch ds {
     case .alarming: return .systemRed
-    case .warning, .snoozed, .notEnrolled, .neverChecked, .unknown, .screenLock, .notArmed:
+    case .warning, .snoozed, .notEnrolled, .neverChecked, .unknown, .holdUnverified, .screenLock, .notArmed:
         return .systemOrange
     case .armedChime, .armedSiren:
         return nil
@@ -164,6 +172,7 @@ final class UIController: NSObject {
         case .notEnrolled: return "Lidvero setup"
         case .neverChecked: return "Lidvero ?"
         case .unknown: return "Lidvero ?!"
+        case .holdUnverified: return "Lidvero unverified" // fits the fixed 148pt item; full phrase in label/tooltip + dashboard pill
         case .screenLock: return "Lidvero lock"
         case .notArmed: return "Lidvero off"
         case .armedChime: return "Lidvero chime"
@@ -179,6 +188,7 @@ final class UIController: NSObject {
         case .notEnrolled: return "Lidvero setup, phone not set up"
         case .neverChecked: return "Lidvero ?, not checked yet"
         case .unknown: return "Lidvero ?!, couldn't check phone"
+        case .holdUnverified: return "Lidvero hold unverified, sleep hold unverified"
         case .screenLock: return "Lidvero lock, screen lock not immediate"
         case .notArmed: return "Lidvero off, not armed"
         case .armedChime: return "Lidvero chime, armed and watching (chime only)"
