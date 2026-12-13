@@ -88,7 +88,7 @@ extension Engine {
 /// UI/UX pass settles). Plain sentences only, per house copy rules.
 enum RemoteHelp {
     static let full = """
-        BAT remote control — tap buttons or type commands.
+        Lidvero remote control — tap buttons or type commands.
 
         Protection:
         /arm — protection on
@@ -124,13 +124,13 @@ enum RemoteHelp {
         }
     }
 
-    static let siren = "The siren sounds only when BOTH happen: (1) your phone doesn't answer BAT's Bluetooth check, and (2) someone tries to close the lid — closing it, closing to your picked angle, or moving the laptop while it's shut. Either one alone never sirens. Unlocking the Mac or /silence stops it anytime. Right before the siren, BAT silently pages the phone once more (confirm) so a transient Bluetooth miss can't false-alarm."
+    static let siren = "The siren sounds only when BOTH happen: (1) your phone doesn't answer Lidvero's Bluetooth check, and (2) someone tries to close the lid — closing it, closing to your picked angle, or moving the laptop while it's shut. Either one alone never sirens. Unlocking the Mac or /silence stops it anytime. Right before the siren, Lidvero silently pages the phone once more (confirm) so a transient Bluetooth miss can't false-alarm."
     static let sensors = "Extra sensors are opt-in watches: movement, jolt, light, microphone/camera in use, remote logins, disk attach. They only add phone checks — the siren still needs both conditions (/help siren). Tap a sensor in /sensors to turn it on/off. Nothing is recorded or uploaded by sensors; their data never leaves the Mac."
-    static let settings = "Tap the switches in /settings, or type /set <key> <value>. Keys: warning (seconds; 0 = no warning), retries, timeout, batteryfloor (%), alarmseconds, idleguard (minutes), recordingminutes, lidangle (degrees; 0 = fully shut), unlockpause (minutes). Values clamp to safe ranges; BAT replies with the stored value."
+    static let settings = "Tap the switches in /settings, or type /set <key> <value>. Keys: warning (seconds; 0 = no warning), retries, timeout, batteryfloor (%), alarmseconds, idleguard (minutes), recordingminutes, lidangle (degrees; 0 = fully shut), unlockpause (minutes). Values clamp to safe ranges; Lidvero replies with the stored value."
     static let snooze = "Pause turns protection off for a while without changing your setup. /snooze = 60 minutes; /snooze 30 = 30 minutes (10–720). /arm resumes instantly. Unlocking the Mac also starts a short stand-down (unlock pause, default 5 minutes — /set unlockpause <minutes> changes it, 0 disables)."
-    static let check = "/check pages your phone right now and replies with the result (found + signal, didn't answer, or couldn't check). While a check is already running, BAT just says so."
+    static let check = "/check pages your phone right now and replies with the result (found + signal, didn't answer, or couldn't check). While a check is already running, Lidvero just says so."
     static let status = "/status shows protection state, battery, lid angle and your picked close angle, last check result/signal/age, recording, and which extra sensors are on. Tap the buttons under it to act without typing."
-    static let log = "/log [count] shows the newest BAT events in plain words (default 10, max 25). /history [count] shows recent phone-check results. UNKNOWN always means couldn't check — never 'gone'."
+    static let log = "/log [count] shows the newest Lidvero events in plain words (default 10, max 25). /history [count] shows recent phone-check results. UNKNOWN always means couldn't check — never 'gone'."
 }
 
     func handleRemoteCommand(_ text: String) { // internal: selftest drives it directly
@@ -175,7 +175,7 @@ enum RemoteHelp {
             let logCount = Notifier.parseCountArg(Array(parts.dropFirst()), defaultCount: 10, maxCount: 25)
             EventLog.log(checkID: episodeID, event: "remote_command", fields: ["command": "/log", "ok": true])
             let lines = Notifier.remoteLogLines(fromJSONLines: EventLog.recentLines(limit: 300), limit: logCount)
-            replyToOwner(lines.isEmpty ? "No events yet." : "Recent BAT events:\n" + lines.joined(separator: "\n"))
+            replyToOwner(lines.isEmpty ? "No events yet." : "Recent Lidvero events:\n" + lines.joined(separator: "\n"))
         case "/history":
             let histCount = Notifier.parseCountArg(Array(parts.dropFirst()), defaultCount: 10, maxCount: 25)
             EventLog.log(checkID: episodeID, event: "remote_command", fields: ["command": "/history", "ok": true])
@@ -423,7 +423,7 @@ enum RemoteHelp {
     private func settingsPanelText() -> String {
         let s = settings
         return [
-            "BAT settings (tap a switch to change it):",
+            "Lidvero settings (tap a switch to change it):",
             "Warning time: \(s.warningSeconds)s · retries ×\(s.retries) · wait \(s.pageTimeoutSeconds)s",
             "Battery floor: \(s.batteryFloorPercent)% · alarm: \(s.alarmModeRaw)",
             "Idle guard: \(s.idleGuardMinutes) min · recording: \(s.recordingEnabled ? "on" : "off") (\(s.recordingMinutes) min)",
@@ -441,7 +441,7 @@ enum RemoteHelp {
         }
     }
 
-    /// Applies a validated /set command. Values clamp in BATSettings'
+    /// Applies a validated /set command. Values clamp in LidveroSettings'
     /// setters; the confirmation reports what is actually stored.
     private func applySetCommand(_ cmd: Notifier.RemoteSetCommand) -> String? {
         guard let value = Int(cmd.rawValue) else { return nil }

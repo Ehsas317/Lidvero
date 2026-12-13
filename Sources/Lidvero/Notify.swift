@@ -114,19 +114,19 @@ enum Notifier {
 
     private static let queueKey = "pendingNotify"
     /// Serializes ALL queue access (enqueue/flush/persist/remove).
-    private static let queue = DispatchQueue(label: "com.bat.notify.queue")
+    private static let queue = DispatchQueue(label: "com.lidvero.notify.queue")
 
     /// Compat wrapper: success = ANY active channel succeeded. Empty set keeps the
     /// legacy `.none` behaviour exactly: `(true, "not configured")`, never queued.
     /// One outcome -> that channel's message verbatim (single-channel byte-compat).
-    static func send(settings: BATSettings, payload: Payload, completion: @escaping (Bool, String) -> Void) {
+    static func send(settings: LidveroSettings, payload: Payload, completion: @escaping (Bool, String) -> Void) {
         guard settings.hasAnyNotifyMethod else { completion(true, "not configured"); return }
         sendDetailed(settings: settings, payload: payload) { outcomes in
             completion(outcomes.contains { $0.ok }, summaryString(outcomes))
         }
     }
 
-    static func sendDetailed(settings: BATSettings, payload: Payload, completion: @escaping ([ChannelOutcome]) -> Void) {
+    static func sendDetailed(settings: LidveroSettings, payload: Payload, completion: @escaping ([ChannelOutcome]) -> Void) {
         fanOut(settings: settings, payload: payload, methods: settings.notifyMethods,
                sender: makeRealSender(settings: settings), completion: completion)
     }
@@ -134,7 +134,7 @@ enum Notifier {
     /// Telegram-only path for control codes / command replies: must never fan
     /// out to ntfy/SMTP. Same guards/sender as the normal Telegram path, and
     /// never touches the queue (the caller decides).
-    static func sendTelegramOnly(settings: BATSettings, payload: Payload, completion: @escaping (Bool, String) -> Void) {
+    static func sendTelegramOnly(settings: LidveroSettings, payload: Payload, completion: @escaping (Bool, String) -> Void) {
         let creds = telegramCredentials(settings: settings)
         guard creds.token != nil, creds.chatID != nil else { completion(false, creds.error ?? "not configured"); return }
         sendTelegram(settings: settings, payload: payload) { ok, msg in
@@ -151,7 +151,7 @@ enum Notifier {
 
     /// Runs every channel in parallel; outcomes keep `methods` order regardless of
     /// completion order. A failing/slow channel never blocks the others.
-    static func fanOut(settings: BATSettings, payload: Payload, methods: [NotifyMethod],
+    static func fanOut(settings: LidveroSettings, payload: Payload, methods: [NotifyMethod],
                        sender: @escaping Sender, completion: @escaping ([ChannelOutcome]) -> Void) {
         _ = settings // kept for the real sender's construction in callers; fakes may ignore it
         let methodList = methods.filter { $0 != .none }
@@ -216,7 +216,7 @@ enum Notifier {
             + "; failed: " + failed.map(describe).joined(separator: "; ")
     }
 
-    private static func makeRealSender(settings: BATSettings) -> Sender {
+    private static func makeRealSender(settings: LidveroSettings) -> Sender {
         { method, payload, done in
             switch method {
             case .none: done(true, "not configured")
@@ -257,7 +257,7 @@ enum Notifier {
             if let idx = existingIndex {
                 if let newPending = payload.pendingMethods, !newPending.isEmpty, let existingPending = queued[idx].pendingMethods {
                     var merged = queued[idx]
-                    merged.pendingMethods = BATSettings.parseNotifyMethods((existingPending + newPending).joined(separator: ",")).map(\.rawValue)
+                    merged.pendingMethods = LidveroSettings.parseNotifyMethods((existingPending + newPending).joined(separator: ",")).map(\.rawValue)
                     queued[idx] = merged
                     persistLocked(queued)
                     var fields: [String: Any] = ["pending": merged.pendingMethods?.count ?? 0]
@@ -277,7 +277,7 @@ enum Notifier {
                     // Per-channel enqueue into a legacy entry: materialize
                     // the union explicitly instead of silently skipping.
                     let all = NotifyMethod.allCases.filter { $0 != .none }
-                    queued[idx].pendingMethods = BATSettings.parseNotifyMethods((all.map(\.rawValue) + newPending).joined(separator: ",")).map(\.rawValue)
+                    queued[idx].pendingMethods = LidveroSettings.parseNotifyMethods((all.map(\.rawValue) + newPending).joined(separator: ",")).map(\.rawValue)
                     persistLocked(queued)
                     var fields: [String: Any] = ["pending": queued[idx].pendingMethods?.count ?? 0]
                     if let episodeID = payload.episodeID { fields["episodeID"] = episodeID }
@@ -311,7 +311,7 @@ enum Notifier {
         }
     }
 
-    static func flush(settings: BATSettings, completion: ((Bool, String) -> Void)? = nil) {
+    static func flush(settings: LidveroSettings, completion: ((Bool, String) -> Void)? = nil) {
         flush(settings: settings, sender: makeRealSender(settings: settings), completion: completion)
     }
 
@@ -324,12 +324,12 @@ enum Notifier {
     private static let flushLock = NSLock()
     private static var flushInProgress = false
     private static var flushAgain = false
-    private static var flushAgainSettings: BATSettings?
+    private static var flushAgainSettings: LidveroSettings?
     private static var flushAgainSender: Sender?
     /// queueIDs a running flush is sending; trim must skip them (audit F4).
     private static var inFlightQueueIDs: Set<String> = []
 
-    static func flush(settings: BATSettings, sender: @escaping Sender, completion: ((Bool, String) -> Void)? = nil) {
+    static func flush(settings: LidveroSettings, sender: @escaping Sender, completion: ((Bool, String) -> Void)? = nil) {
         flushLock.lock()
         let alreadyRunning = flushInProgress
         if !alreadyRunning { flushInProgress = true }
@@ -356,7 +356,7 @@ enum Notifier {
         }
     }
 
-    private static func flushInternal(settings: BATSettings, sender: @escaping Sender, completion: @escaping (Bool, String) -> Void) {
+    private static func flushInternal(settings: LidveroSettings, sender: @escaping Sender, completion: @escaping (Bool, String) -> Void) {
         let now = Date().timeIntervalSince1970
         let queued = queue.sync { queuedPayloadsLocked() }
         guard !queued.isEmpty else { completion(true, "queue empty"); return }
@@ -368,7 +368,7 @@ enum Notifier {
         var resolvedEmpty: [Payload] = []
         for item in queued {
             guard let pending = item.pendingMethods else { plans.append(Plan(payload: item, methods: enabled)); continue }
-            let parsed = BATSettings.parseNotifyMethods(pending.joined(separator: ","))
+            let parsed = LidveroSettings.parseNotifyMethods(pending.joined(separator: ","))
             let resolved = parsed.filter { enabled.contains($0) }
             if resolved.isEmpty { resolvedEmpty.append(item); continue }
             if resolved != parsed {
@@ -389,7 +389,7 @@ enum Notifier {
                     let entry = current[idx]
                     let owed: [NotifyMethod]
                     if let pending = entry.pendingMethods {
-                        owed = BATSettings.parseNotifyMethods(pending.joined(separator: ",")).filter { liveEnabled.contains($0) }
+                        owed = LidveroSettings.parseNotifyMethods(pending.joined(separator: ",")).filter { liveEnabled.contains($0) }
                     } else {
                         owed = liveEnabled
                     }
@@ -492,7 +492,7 @@ enum Notifier {
             // Channels not attempted here (merged in mid-flush) are preserved.
             let attempted = Set(outcomes.map(\.method))
             let currentPending: [NotifyMethod] = entry.pendingMethods.map {
-                BATSettings.parseNotifyMethods($0.joined(separator: ","))
+                LidveroSettings.parseNotifyMethods($0.joined(separator: ","))
             } ?? outcomes.map(\.method)
             let remainingSet = Set(currentPending.filter { !attempted.contains($0) }).union(failedRemaining)
             let remaining = NotifyMethod.allCases.filter { remainingSet.contains($0) }
@@ -524,7 +524,7 @@ enum Notifier {
     }
 
     private static func queuedPayloadsLocked() -> [Payload] {
-        let store = BATSettings.store
+        let store = LidveroSettings.store
         guard let data = store.data(forKey: queueKey) else { return [] }
         do {
             var decoded = try JSONDecoder().decode([Payload].self, from: data)
@@ -558,7 +558,7 @@ enum Notifier {
         }
     }
     private static func persistLocked(_ list: [Payload]) {
-        let store = BATSettings.store
+        let store = LidveroSettings.store
         if list.isEmpty { store.removeObject(forKey: queueKey) }
         else if let data = try? JSONEncoder().encode(list) { store.set(data, forKey: queueKey) }
         else {
@@ -605,7 +605,7 @@ enum Notifier {
         URLSession(configuration: .default, delegate: NtfyRedirectBlocker(), delegateQueue: nil)
     }()
 
-    private static func sendNtfy(settings: BATSettings, payload: Payload, completion: @escaping (Bool, String) -> Void) {
+    private static func sendNtfy(settings: LidveroSettings, payload: Payload, completion: @escaping (Bool, String) -> Void) {
         let topic = settings.ntfyTopic.trimmingCharacters(in: .whitespaces)
         guard !topic.isEmpty else { completion(false, "ntfy topic not set"); return }
         let base = settings.ntfyServer.trimmingCharacters(in: .whitespaces)
@@ -650,11 +650,11 @@ enum Notifier {
     /// True only when a poll loop can succeed (token + chat configured).
     /// Gates the poll task so an enabled-but-unconfigured method can't
     /// spin the 2s-floor loop forever (energy audit #6).
-    static func telegramIsConfigured(settings: BATSettings) -> Bool {
+    static func telegramIsConfigured(settings: LidveroSettings) -> Bool {
         telegramCredentials(settings: settings).token != nil
     }
 
-    private static func telegramCredentials(settings: BATSettings) -> (token: String?, chatID: String?, error: String?) {
+    private static func telegramCredentials(settings: LidveroSettings) -> (token: String?, chatID: String?, error: String?) {
         guard settings.notifyMethods.contains(.telegram) else { return (nil, nil, "Telegram not enabled") }
         // Token format: <numeric bot id>:<secret >=30 chars in [A-Za-z0-9_-]>.
         guard let token = Keychain.telegramToken(), !token.isEmpty else {
@@ -724,7 +724,7 @@ enum Notifier {
         return out
     }
 
-    private static func sendTelegram(settings: BATSettings, payload: Payload, completion: @escaping (Bool, String) -> Void) {
+    private static func sendTelegram(settings: LidveroSettings, payload: Payload, completion: @escaping (Bool, String) -> Void) {
         let creds = telegramCredentials(settings: settings)
         guard let token = creds.token, let chatID = creds.chatID else {
             completion(false, creds.error ?? "Telegram bot token missing/invalid in Keychain"); return
@@ -774,7 +774,7 @@ enum Notifier {
     /// editMessageText, fire-and-forget. `buttons == nil` leaves the
     /// keyboard untouched; an empty array strips it (episode over); a
     /// non-empty array replaces it (toggle panels edit in place).
-    static func editTelegramMessage(settings: BATSettings, messageID: Int64, text: String, buttons: [[TelegramButton]]?) {
+    static func editTelegramMessage(settings: LidveroSettings, messageID: Int64, text: String, buttons: [[TelegramButton]]?) {
         let creds = telegramCredentials(settings: settings)
         guard let token = creds.token, let chatID = creds.chatID else { return }
         var components = URLComponents()
@@ -801,7 +801,7 @@ enum Notifier {
 
     /// answerCallbackQuery: the toast that stops the client's spinner.
     /// Fire-and-forget; a failed toast is cosmetic only.
-    static func answerTelegramCallback(settings: BATSettings, queryID: String, text: String) {
+    static func answerTelegramCallback(settings: LidveroSettings, queryID: String, text: String) {
         let creds = telegramCredentials(settings: settings)
         guard let token = creds.token else { return }
         var components = URLComponents()
@@ -822,11 +822,11 @@ enum Notifier {
     /// Sends an audio file to the configured Telegram chat (multipart/form-data).
     /// Used for incident recordings only; the file is deleted by the caller
     /// after a successful send.
-    static func sendTelegramAudio(settings: BATSettings, fileURL: URL, caption: String, completion: @escaping (Bool, String) -> Void) {
+    static func sendTelegramAudio(settings: LidveroSettings, fileURL: URL, caption: String, completion: @escaping (Bool, String) -> Void) {
         sendTelegramAudioOnce(settings: settings, fileURL: fileURL, caption: caption, allowRetry: true, completion: completion)
     }
 
-    private static func sendTelegramAudioOnce(settings: BATSettings, fileURL: URL, caption: String, allowRetry: Bool, completion: @escaping (Bool, String) -> Void) {
+    private static func sendTelegramAudioOnce(settings: LidveroSettings, fileURL: URL, caption: String, allowRetry: Bool, completion: @escaping (Bool, String) -> Void) {
         let creds = telegramCredentials(settings: settings)
         guard let token = creds.token, let chatID = creds.chatID else {
             completion(false, creds.error ?? "Telegram bot token missing/invalid in Keychain"); return
@@ -853,7 +853,7 @@ enum Notifier {
             guard let fileData = try? handle.read(upToCount: 20 * 1024 * 1024 + 1), !fileData.isEmpty, fileData.count <= 20 * 1024 * 1024 else {
                 completion(false, "recording too large"); return
             }
-            let boundary = "BATBoundary\(UUID().uuidString)"
+            let boundary = "LidveroBoundary\(UUID().uuidString)"
             var body = Data()
             func appendField(_ name: String, _ value: String) {
                 body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
@@ -887,7 +887,7 @@ enum Notifier {
     /// launch (polling itself does not depend on this).
     private static var didRegisterCommands = false
     private static let registerLock = NSLock()
-    static func registerBotCommands(settings: BATSettings) {
+    static func registerBotCommands(settings: LidveroSettings) {
         registerLock.lock()
         let already = didRegisterCommands
         registerLock.unlock()
@@ -901,7 +901,7 @@ enum Notifier {
         components.path = "/bot\(token)/setMyCommands"
         guard let url = components.url else { return }
         let commands: [[String: String]] = [
-            ["command": "status", "description": "Show BAT status"],
+            ["command": "status", "description": "Show Lidvero status"],
             ["command": "check", "description": "Check the phone now"],
             ["command": "siren", "description": "Start the siren now"],
             ["command": "silence", "description": "Stop the siren"],
@@ -909,11 +909,11 @@ enum Notifier {
             ["command": "disarm", "description": "Disarm for 1 hour"],
             ["command": "snooze", "description": "Pause protection (minutes)"],
             ["command": "sensors", "description": "Extra sensors on/off"],
-            ["command": "settings", "description": "BAT settings and switches"],
-            ["command": "log", "description": "Recent BAT events"],
+            ["command": "settings", "description": "Lidvero settings and switches"],
+            ["command": "log", "description": "Recent Lidvero events"],
             ["command": "history", "description": "Recent phone checks"],
             ["command": "test", "description": "Send a test alert"],
-            ["command": "help", "description": "Show BAT commands"],
+            ["command": "help", "description": "Show Lidvero commands"],
         ]
         guard let body = try? JSONSerialization.data(withJSONObject: ["commands": commands]) else { return }
         var req = URLRequest(url: url, timeoutInterval: 15)
@@ -1014,7 +1014,7 @@ enum Notifier {
     }
 
     /// Numeric settings writable via /set (values are clamped again in
-    /// BATSettings' own setters, so Telegram can never store out-of-range).
+    /// LidveroSettings' own setters, so Telegram can never store out-of-range).
     static let remoteSettableKeys: Set<String> = ["warning", "retries", "timeout", "batteryfloor", "alarmseconds", "idleguard", "recordingminutes", "lidangle", "unlockpause"]
 
     static func parseSetCommand(_ parts: [String]) -> RemoteSetCommand? {
@@ -1137,7 +1137,7 @@ enum Notifier {
     /// button taps that came from the configured chat; the offset advances
     /// past every update seen so foreign-chat messages are never re-read.
     /// Token errors stay silent.
-    static func pollOnce(settings: BATSettings, offset: Int64) async -> (offset: Int64, commands: [RemoteCommand], callbacks: [RemoteCallback], retryAfter: TimeInterval) {
+    static func pollOnce(settings: LidveroSettings, offset: Int64) async -> (offset: Int64, commands: [RemoteCommand], callbacks: [RemoteCallback], retryAfter: TimeInterval) {
         let creds = telegramCredentials(settings: settings)
         guard let token = creds.token, let chatID = creds.chatID else { return (offset, [], [], 0) }
         var components = URLComponents()
@@ -1175,7 +1175,7 @@ enum Notifier {
 
     // MARK: - SMTP (implicit TLS, Gmail submission port 465)
 
-    private static func sendSMTP(settings: BATSettings, payload: Payload, completion: @escaping (Bool, String) -> Void) {
+    private static func sendSMTP(settings: LidveroSettings, payload: Payload, completion: @escaping (Bool, String) -> Void) {
         // Hard guard FIRST: never touch the Keychain for any other destination.
         guard settings.smtpHost == "smtp.gmail.com", settings.smtpPort == 465 else {
             completion(false, "SMTP refused: only smtp.gmail.com:465 is allowed (got \(stripCRLF(settings.smtpHost)):\(settings.smtpPort))")
@@ -1220,14 +1220,14 @@ enum Notifier {
 /// Every stage checks its reply code; any mismatch or I/O error fails.
 private final class SMTPSession {
     private let conn: NWConnection
-    private let settings: BATSettings
+    private let settings: LidveroSettings
     private let password: String
     private let payload: Notifier.Payload
     private let finish: (Bool, String) -> Void
     private var buffer = Data()
     private let lock = NSLock()
 
-    init(conn: NWConnection, settings: BATSettings, password: String, payload: Notifier.Payload,
+    init(conn: NWConnection, settings: LidveroSettings, password: String, payload: Notifier.Payload,
          finish: @escaping (Bool, String) -> Void) {
         self.conn = conn; self.settings = settings; self.password = password
         self.payload = payload; self.finish = finish
@@ -1236,7 +1236,7 @@ private final class SMTPSession {
     func start() { readReply(expect: 220, stage: "greeting") { self.ehlo() } }
 
     private func ehlo() {
-        send("EHLO bat.local\r\n", stage: "EHLO") {
+        send("EHLO lidvero.local\r\n", stage: "EHLO") {
             self.readReply(expect: 250, stage: "EHLO") { self.auth() }
         }
     }

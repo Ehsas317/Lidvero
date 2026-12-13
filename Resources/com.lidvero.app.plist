@@ -3,10 +3,10 @@
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>com.bat.app</string>
+	<string>com.lidvero.app</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/Applications/BAT.app/Contents/MacOS/BAT</string>
+		<string>/Applications/Lidvero.app/Contents/MacOS/Lidvero</string>
 	</array>
 	<key>KeepAlive</key>
 	<dict>
@@ -22,8 +22,8 @@
 	<key>ProcessType</key>
 	<string>Background</string>
 	<key>StandardOutPath</key>
-	<string>/Users/USER/Library/Logs/BAT/stdout.log</string>
+	<string>/Users/USER/Library/Logs/Lidvero/stdout.log</string>
 	<key>StandardErrorPath</key>
-	<string>/Users/USER/Library/Logs/BAT/stderr.log</string>
+	<string>/Users/USER/Library/Logs/Lidvero/stderr.log</string>
 </dict>
 </plist>

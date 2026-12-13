@@ -3,7 +3,7 @@ import Foundation
 
 // MARK: - Log window + reusable state card
 //
-// The readable diagnostic surface for BAT's JSONL event log (redesign brief
+// The readable diagnostic surface for Lidvero's JSONL event log (redesign brief
 // §1/§6 #1: RSSI dBm, check counts and last-alarm time move OUT of the
 // dashboard popover INTO here). Replaces the old LogWindowController in
 // UI.swift (a plain read-only NSTextView of raw JSONL with no accessible
@@ -43,7 +43,7 @@ struct LogEventRow {
 /// Event name → (category, one plain sentence). Pure Foundation, no views,
 /// so it is safe to call from the background reader and unit-testable.
 /// UNKNOWN check results are NEVER worded as "not found"/"missing"/"gone"
-/// (BAT-design §2, brief §2): a check that could not run is "couldn't check".
+/// (Lidvero-design §2, brief §2): a check that could not run is "couldn't check".
 /// Unknown event names render as the raw name in the System category.
 enum LogEventMapper {
 
@@ -150,7 +150,7 @@ enum LogEventMapper {
         // MARK: Siren + warning episode
         case "warning_started":
             let couldNotCheck = stringValue(fields["result"]) == "UNKNOWN"
-            return .init(category: .siren, plainText: "Warning started — \(couldNotCheck ? "BAT couldn't check the phone" : "the phone didn't answer")")
+            return .init(category: .siren, plainText: "Warning started — \(couldNotCheck ? "Lidvero couldn't check the phone" : "the phone didn't answer")")
         case "panic_started":
             return .init(category: .siren, plainText: "Siren sounded manually")
         case "siren_started":
@@ -205,7 +205,7 @@ enum LogEventMapper {
         // MARK: System (lifecycle, lid/power, episode bookkeeping)
         case "started":
             let armed = boolValue(fields["armed"]) ?? false
-            return .init(category: .system, plainText: armed ? "BAT started, protection on" : "BAT started, protection off")
+            return .init(category: .system, plainText: armed ? "Lidvero started, protection on" : "Lidvero started, protection off")
         case "snoozed":
             let mins = intValue(fields["minutes"])
             return .init(category: .system, plainText: "Snoozed" + (mins.map { " for \($0) minutes" } ?? ""))
@@ -267,7 +267,7 @@ enum LogEventMapper {
         case "audio_route_changed":
             return .init(category: .system, plainText: "Audio device or volume changed")
         case "network_changed":
-            return .init(category: .system, plainText: "Network changed while BAT was watching")
+            return .init(category: .system, plainText: "Network changed while Lidvero was watching")
         case "bt_new_paired":
             return .init(category: .checks, plainText: "A new Bluetooth device was paired")
         case "bt_connected_changed":
@@ -635,7 +635,7 @@ final class StateCardView: NSView {
 
 // MARK: - LogPanelWindowController
 
-/// The BAT event-log window: current-state header, a diagnostics row of
+/// The Lidvero event-log window: current-state header, a diagnostics row of
 /// `StateCardView`s, a category filter, a readable newest-first event
 /// table, and a footer with the file path, Reveal in Finder and Copy.
 /// Self-contained (code-only AppKit); the caller owns the controller and
@@ -672,7 +672,7 @@ final class LogPanelWindowController: NSWindowController {
     private let lastAlarmCard = StateCardView(title: "", value: "")
     private let alertsCard = StateCardView(title: "", value: "")
 
-    private let readQueue = DispatchQueue(label: "bat.uilog.read", qos: .utility)
+    private let readQueue = DispatchQueue(label: "lidvero.uilog.read", qos: .utility)
     private var generation = 0
     private var announceOnApply = false
 
@@ -783,7 +783,7 @@ final class LogPanelWindowController: NSWindowController {
         eventsTableView.addTableColumn(timeColumn)
         eventsTableView.addTableColumn(eventColumn)
         A11y.label(eventsTableView, "Event log",
-                   help: "Recent BAT events, newest first. Use the filter above to show one type of event.")
+                   help: "Recent Lidvero events, newest first. Use the filter above to show one type of event.")
 
         let scrollView = eventsScrollView
         scrollView.hasVerticalScroller = true
@@ -1110,7 +1110,7 @@ final class LogPanelWindowController: NSWindowController {
     @objc private func copyVisibleRaw() {
         guard !visibleRows.isEmpty else { return }
         let filterName = selectedCategory?.title ?? "All"
-        let header = "# BAT log export — filter: \(filterName), window: last 2 MB (\(rows.count) events), generated \(DateFormatter.localizedString(from: Date(), dateStyle: .medium, timeStyle: .medium)), file: \(logURL.path)\n"
+        let header = "# Lidvero log export — filter: \(filterName), window: last 2 MB (\(rows.count) events), generated \(DateFormatter.localizedString(from: Date(), dateStyle: .medium, timeStyle: .medium)), file: \(logURL.path)\n"
         let text = header + visibleRows.reversed().map(\.rawLine).joined(separator: "\n")
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()

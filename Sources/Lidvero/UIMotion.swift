@@ -1,7 +1,7 @@
 import AppKit
 import QuartzCore
 
-/// Motion/micro-interaction layer for BAT's AppKit UI (dashboard popover +
+/// Motion/micro-interaction layer for Lidvero's AppKit UI (dashboard popover +
 /// settings window). Nothing here starts at import time or on a timer:
 /// every helper is caller-driven, main-thread only (AppKit animations
 /// requirement), and cancellable. Presentation-only helpers
@@ -46,7 +46,7 @@ enum Motion {
     // MARK: - Reduce Motion
 
     /// The system's "Reduce Motion" accessibility setting, read fresh on
-    /// every access (the owner can toggle it while BAT runs).
+    /// every access (the owner can toggle it while Lidvero runs).
     /// `accessibilityDisplayShouldReduceMotion` is available since
     /// macOS 10.12 (NSAccessibility.h) and this package targets macOS 13,
     /// so it is read directly — no UserDefaults fallback needed. This is
@@ -220,7 +220,7 @@ enum Motion {
     /// the old text also drifts up 4 pt as it dips and the new text settles
     /// from 4 pt below — same ±4 pt / ease-in-out values; their 2 px blur
     /// is dropped (a CIFilter on a text layer costs more than it reads at
-    /// pill size, and BAT's no-custom-chrome rule). Presentation-only:
+    /// pill size, and Lidvero's no-custom-chrome rule). Presentation-only:
     /// layer transforms never touch the model frame `layout()` owns.
     static func transitionState(to text: String? = nil, tint: NSColor? = nil,
                                 in view: NSTextField, duration: Token = .standard) {
@@ -285,7 +285,7 @@ enum Motion {
     /// Scale-in for a swapped SF Symbol (transitions.dev #09 "Icon swap",
     /// adapted): the new glyph grows 0.6 → 1.0 while fading in, ease-in-out
     /// over `standard`. Their 0.25 start scale + 2 px blur are dropped — at
-    /// BAT's 12 pt pill glyph 0.25 reads as a smudge (their own CSS warns
+    /// Lidvero's 12 pt pill glyph 0.25 reads as a smudge (their own CSS warns
     /// scaling a rasterised icon up blurs); 0.6 keeps the glyph legible
     /// throughout. Presentation-only; no-op under Reduce Motion.
     /// Call site: `DashboardPanelViewController.setPillSymbol`.

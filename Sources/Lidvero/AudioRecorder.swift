@@ -11,7 +11,7 @@ final class AudioRecorder {
     private let lock = NSLock()
     /// Serial background queue for snapshot encode/write (F1) so the
     /// caller's thread (the @MainActor Engine) never blocks on AAC work.
-    private let encodeQueue = DispatchQueue(label: "BAT.AudioRecorder.encode", qos: .utility)
+    private let encodeQueue = DispatchQueue(label: "Lidvero.AudioRecorder.encode", qos: .utility)
     private let engine = AVAudioEngine()
     private let sampleRate = 16000.0
 

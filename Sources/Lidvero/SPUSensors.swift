@@ -86,7 +86,7 @@ enum SPUSensors {
 // MARK: - HID stream
 
 /// Minimal HID input-report stream for one vendor-page device family.
-/// The manager is scheduled on the main run loop (like BAT's DiskArbitration
+/// The manager is scheduled on the main run loop (like Lidvero's DiskArbitration
 /// session) so callbacks arrive on the main thread with no extra thread to
 /// leak. Every failure degrades to "no sensor": no crash, no force-unwrap.
 final class SPUHIDStream {

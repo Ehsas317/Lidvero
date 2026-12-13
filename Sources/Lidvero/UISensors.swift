@@ -68,7 +68,7 @@ final class SensorPanelView: NSView {
 
     /// Maps the engine's sensor snapshot to panel rows. Pure, so the
     /// honesty rules ("off" / "unavailable" / live value) are testable.
-    static func rows(from state: Engine.SensorState, settings: BATSettings) -> [Row] {
+    static func rows(from state: Engine.SensorState, settings: LidveroSettings) -> [Row] {
         var rows: [Row] = []
 
         // Lid angle (always on — the hinge sensor is part of the lid logic).

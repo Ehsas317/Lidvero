@@ -1,12 +1,12 @@
 import AppKit
 import ObjectiveC
 
-// MARK: - Shared interaction primitives for BAT's AppKit UI
+// MARK: - Shared interaction primitives for Lidvero's AppKit UI
 //
 // Composes with the existing house layers instead of duplicating them:
-// `UITheme` (tokens/factories, Sources/BAT/UITheme.swift), `Motion`
-// (Sources/BAT/UIMotion.swift), `A11y` (Sources/BAT/UIAccessibility.swift)
-// and `UICopy` (Sources/BAT/UICopy.swift). Spec: docs/UI-POLISH.md.
+// `UITheme` (tokens/factories, Sources/Lidvero/UITheme.swift), `Motion`
+// (Sources/Lidvero/UIMotion.swift), `A11y` (Sources/Lidvero/UIAccessibility.swift)
+// and `UICopy` (Sources/Lidvero/UICopy.swift). Spec: docs/UI-POLISH.md.
 //
 // Every helper is main-thread only (AppKit view mutation; the announcement
 // coalescer asserts it). Helpers hold no state of their own except the

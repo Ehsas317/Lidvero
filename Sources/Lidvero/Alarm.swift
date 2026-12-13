@@ -37,7 +37,7 @@ final class AlarmPlayer {
 
     /// Two-tone siren generated once (750/1150 Hz, 1 s loop). No bundled asset needed.
     private func sirenURL() -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("bat-siren-v2.wav")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("lidvero-siren-v2.wav")
         // 44-byte header + 44100*1s*2bytes = 88244 (same size as the old
         // 22050 Hz/2 s file), so reuse also checks the sample-rate field at
         // offset 24 to invalidate stale files with the old contents.

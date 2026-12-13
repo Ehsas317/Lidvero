@@ -46,7 +46,7 @@ extension Engine {
 
     func acquireEpisodeAssertion(episodeID: String, state: String) {
         let before = lid.idleAssertionRefCount
-        let ok = lid.acquireIdleAssertion(reason: "BAT episode \(episodeID) \(state)")
+        let ok = lid.acquireIdleAssertion(reason: "Lidvero episode \(episodeID) \(state)")
         EventLog.log(checkID: episodeID, event: "idle_assertion_acquired", fields: [
             "refCountBefore": before, "refCountAfter": lid.idleAssertionRefCount, "ok": ok,
         ])

@@ -36,8 +36,8 @@
 #
 # Binary detection, in order:
 #   1. $BAT_BIN environment variable (if set)
-#   2. ./.build/release/BAT
-#   3. /Applications/BAT.app/Contents/MacOS/BAT
+#   2. ./.build/release/Lidvero
+#   3. /Applications/Lidvero.app/Contents/MacOS/Lidvero
 #
 # Output: probe output streamed (each line prefixed with a local timestamp) via tee to
 #   ~/gateA-<condition>-<YYYYMMDD-HHMMSS>.txt
@@ -100,14 +100,14 @@ if ! [[ $delay_sec =~ ^[0-9]+([.][0-9]+)?$ ]]; then
     exit 2
 fi
 
-# Binary detection: $BAT_BIN, else ./.build/release/BAT, else the installed app.
+# Binary detection: $BAT_BIN, else ./.build/release/Lidvero, else the installed app.
 bat_bin=""
 if [ -n "${BAT_BIN:-}" ]; then
     bat_bin=$BAT_BIN
-elif [ -x "./.build/release/BAT" ]; then
-    bat_bin="./.build/release/BAT"
-elif [ -x "/Applications/BAT.app/Contents/MacOS/BAT" ]; then
-    bat_bin="/Applications/BAT.app/Contents/MacOS/BAT"
+elif [ -x "./.build/release/Lidvero" ]; then
+    bat_bin="./.build/release/Lidvero"
+elif [ -x "/Applications/Lidvero.app/Contents/MacOS/Lidvero" ]; then
+    bat_bin="/Applications/Lidvero.app/Contents/MacOS/Lidvero"
 fi
 
 stamp=$(date '+%Y%m%d-%H%M%S')
@@ -126,7 +126,7 @@ log_file="$HOME/gateA-${condition}-${stamp}.txt"
 } | tee "$log_file"
 
 if [ -z "$bat_bin" ]; then
-    printf 'ERROR: BAT binary not found. Searched: $BAT_BIN (unset), ./.build/release/BAT, /Applications/BAT.app/Contents/MacOS/BAT. Set BAT_BIN or build/install BAT, then re-run.\n' \
+    printf 'ERROR: Lidvero binary not found. Searched: $BAT_BIN (unset), ./.build/release/Lidvero, /Applications/Lidvero.app/Contents/MacOS/Lidvero. Set BAT_BIN or build/install Lidvero, then re-run.\n' \
         | tee -a "$log_file"
 else
     if [ "$delay_sec" != "0" ]; then

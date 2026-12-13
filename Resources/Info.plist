@@ -3,17 +3,17 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleName</key>
-	<string>BAT</string>
+	<string>Lidvero</string>
 	<key>CFBundleDisplayName</key>
-	<string>BAT</string>
+	<string>Lidvero</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.bat.app</string>
+	<string>com.lidvero.app</string>
 	<key>CFBundleVersion</key>
 	<string>1.0</string>
 	<key>CFBundleShortVersionString</key>
 	<string>1.0</string>
 	<key>CFBundleExecutable</key>
-	<string>BAT</string>
+	<string>Lidvero</string>
 	<key>CFBundleIconFile</key>
 	<string>BAT</string>
 	<key>CFBundlePackageType</key>
@@ -23,9 +23,9 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>BAT checks the phone you add in Settings, using Bluetooth nearby, when you close this Mac's lid. It does not scan continuously or connect permanently.</string>
+	<string>Lidvero checks the phone you add in Settings, using Bluetooth nearby, when you close this Mac's lid. It does not scan continuously or connect permanently.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>BAT records audio around an incident only if you turn recording on in Settings. Audio is kept on this Mac and sent to your Telegram only after a confirmed incident.</string>
+	<string>Lidvero records audio around an incident only if you turn recording on in Settings. Audio is kept on this Mac and sent to your Telegram only after a confirmed incident.</string>
 	<!-- No ATS exception: SMTP uses Network.framework TLS directly, ntfy defaults to HTTPS.
 	     For a self-hosted HTTP ntfy server on localhost, add a scoped NSExceptionDomains entry. -->
 </dict>

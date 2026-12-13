@@ -4,6 +4,7 @@
 .DS_Store
 *.xcuserstate
 BAT.app/
+Lidvero.app/
 dist/
 *.p12
 *.key

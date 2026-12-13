@@ -20,20 +20,20 @@ enum CLI {
         case "install-hold": installHold()
         case "-h", "--help", "help":
             print("""
-            BAT — Mac-only lid-triggered anti-theft alarm (see README.md)
-              bat                                        run menu bar app
-              bat probe <addr> [name|lid]                Gate A (20 pages) / Gate B (60 s lid test)
-              bat enroll <addr>                          5 test pages; saves address if ≥4 answer
-              bat selftest                               simulated state-machine tests (§10)
-              bat status                                 armed / lid / phone / last check
-              bat ssid                                   current Wi-Fi SSID/BSSID probe (spike)
-              bat install-hold                             one-time admin prompt: sudoers rule for pmset disablesleep (lid-closed hold)
-              bat lidangle                               print lid angle in degrees (sensor probe)
-              bat uishot <file.png>                      render the dashboard popover offscreen (UI check)
+            Lidvero — Mac-only lid-triggered anti-theft alarm (see README.md)
+              lidvero                                        run menu bar app
+              lidvero probe <addr> [name|lid]                Gate A (20 pages) / Gate B (60 s lid test)
+              lidvero enroll <addr>                          5 test pages; saves address if ≥4 answer
+              lidvero selftest                               simulated state-machine tests (§10)
+              lidvero status                                 armed / lid / phone / last check
+              lidvero ssid                                   current Wi-Fi SSID/BSSID probe (spike)
+              lidvero install-hold                             one-time admin prompt: sudoers rule for pmset disablesleep (lid-closed hold)
+              lidvero lidangle                               print lid angle in degrees (sensor probe)
+              lidvero uishot <file.png>                      render the dashboard popover offscreen (UI check)
             """)
             exit(0)
         default:
-            fputs("unknown command '\(args.first ?? "")' — try: bat --help\n", stderr)
+            fputs("unknown command '\(args.first ?? "")' — try: lidvero --help\n", stderr)
             exit(2)
         }
     }
@@ -48,22 +48,30 @@ enum CLI {
     /// against a live GUI instance's holds/journal (audit M10). Fails open
     /// like the GUI lock if the lock itself is unavailable.
     private static func requireNoLiveInstance() {
-        let lockPath = NSHomeDirectory() + "/Library/Application Support/BAT/instance.lock"
+        let lockPath = NSHomeDirectory() + "/Library/Application Support/Lidvero/instance.lock"
         let fd = Darwin.open(lockPath, Darwin.O_CREAT | Darwin.O_RDWR | Darwin.O_NOFOLLOW | Darwin.O_CLOEXEC, 0o600)
         guard fd >= 0 else { return }
         if flock(fd, LOCK_EX | LOCK_NB) != 0, errno == EWOULDBLOCK {
-            fputs("BAT already running — quit it before running this command\n", stderr)
+            fputs("Lidvero already running — quit it before running this command\n", stderr)
             exit(2)
         }
         // fd intentionally never closed: flock held for process lifetime.
+        // Also probe the pre-rename lock so a still-running old GUI instance
+        // (mid-upgrade overlap) is never missed. Probe-only: no creation.
+        let legacyPath = NSHomeDirectory() + "/Library/Application Support/BAT/instance.lock"
+        let legacyFD = Darwin.open(legacyPath, Darwin.O_RDWR | Darwin.O_NOFOLLOW | Darwin.O_CLOEXEC, 0o600)
+        if legacyFD >= 0, flock(legacyFD, LOCK_EX | LOCK_NB) != 0, errno == EWOULDBLOCK {
+            fputs("Lidvero already running — quit it before running this command\n", stderr)
+            exit(2)
+        }
     }
 
     private static func probe(_ args: [String]) -> Never {
         guard args.count > 1, let phone = IOBluetoothDevice(addressString: args[1]) else {
-            print("usage: bat probe <phone-bluetooth-address> [name|lid]"); exit(1)
+            print("usage: lidvero probe <phone-bluetooth-address> [name|lid]"); exit(1)
         }
         let mode = args.count > 2 ? args[2] : "page"
-        guard ["page", "name", "lid"].contains(mode) else { print("usage: bat probe <addr> [page|name|lid]"); exit(2) }
+        guard ["page", "name", "lid"].contains(mode) else { print("usage: lidvero probe <addr> [page|name|lid]"); exit(2) }
         requireNoLiveInstance() // after usage validation (chaos F8): usage stays reachable while the GUI runs
         func check() -> Bool {
             if phone.isConnected() { log("FOUND (already connected; disconnect it for a fair test — not counted)"); return false }
@@ -91,7 +99,7 @@ enum CLI {
             src.setEventHandler { lid.releaseHold(); exit(1) }
             src.resume(); gateBSignalSources.append(src)
         }
-        guard lid.applyHold() else { log("Hold failed (pmset unverified and selector 12 failed). Run: bat install-hold, then retry."); exit(1) }
+        guard lid.applyHold() else { log("Hold failed (pmset unverified and selector 12 failed). Run: lidvero install-hold, then retry."); exit(1) }
         log("Hold applied (\(lid.isArmed ? "pmset verified" : "selector-12 UNVERIFIED")). Unplug power and displays, then close the lid.")
         while !lid.lidClosed() { Thread.sleep(forTimeInterval: 0.2) }
         log("LID CLOSED")
@@ -109,9 +117,9 @@ enum CLI {
     }
 
     private static func enroll(_ args: [String]) -> Never {
-        guard args.count > 1 else { print("usage: bat enroll <addr>"); exit(1) }
+        guard args.count > 1 else { print("usage: lidvero enroll <addr>"); exit(1) }
         requireNoLiveInstance() // concurrent BT paging vs the GUI (chaos F8)
-        var settings = BATSettings()
+        var settings = LidveroSettings()
         let detector = BluetoothPageDetector()
         var found = 0
         for i in 1...5 {
@@ -130,13 +138,13 @@ enum CLI {
     }
 
     private static func status() -> Never {
-        let s = BATSettings()
+        let s = LidveroSettings()
         let lid = LidController(reconcileOwnedHold: false)
         print("Phone added: \(s.phoneAddress.isEmpty ? "(not enrolled)" : s.phoneAddress)")
         print("lid:      \(lid.lidClosed() ? "closed" : "open")")
         print("Protection hold: \(!lid.clamshellCausesSleep() ? "applied" : "clear (registry — app must also be running)")")
         print("sleepDisabled: \(lid.sleepDisabledNow().map { $0 ? "1 (HELD)" : "0" } ?? "unreadable") (pmset bit)")
-        print("pmset rule:   \(lid.pmsetRuleInstalled() ? "installed (/etc/sudoers.d/bat)" : "NOT installed — run: bat install-hold")")
+        print("pmset rule:   \(lid.pmsetRuleInstalled() ? "installed (/etc/sudoers.d/lidvero)" : "NOT installed — run: lidvero install-hold")")
         print("external: \(lid.hasExternalDisplay() ? "connected (checks skipped)" : "none")")
         print("mode:     \(s.alarmMode.rawValue)")
         exit(lid.sleepDisabledNow() == nil ? 1 : 0)
@@ -144,16 +152,16 @@ enum CLI {
 
     /// One-time: install the scoped sudoers rule so `sudo -n pmset -a
     /// disablesleep 0|1` works with no runtime prompt (Insomnia/AlwaysOn
-    /// pattern). This is the ONLY password BAT ever asks for.
+    /// pattern). This is the ONLY password Lidvero ever asks for.
     private static func installHold() -> Never {
         requireNoLiveInstance()
         let lid = LidController(reconcileOwnedHold: false)
         if lid.installPmsetRule() {
-            print("OK — /etc/sudoers.d/bat installed and verified (sudo -n pmset works). BAT will never ask for a password again.")
-            print("Remove it any time with: sudo rm /etc/sudoers.d/bat && sudo pmset -a disablesleep 0")
+            print("OK — /etc/sudoers.d/lidvero installed and verified (sudo -n pmset works). Lidvero will never ask for a password again.")
+            print("Remove it any time with: sudo rm /etc/sudoers.d/lidvero && sudo pmset -a disablesleep 0 (a pre-rename /etc/sudoers.d/bat rule, if present, is identical and may be left or removed the same way)")
             exit(0)
         }
-        print("FAILED — rule not installed or unverified (cancelled at the prompt?). Check with: bat status — the sudoers file may exist even when verification failed.")
+        print("FAILED — rule not installed or unverified (cancelled at the prompt?). Check with: lidvero status — the sudoers file may exist even when verification failed.")
         exit(1)
     }
 
@@ -190,16 +198,16 @@ enum CLI {
     @MainActor
     private static func uishot(_ args: [String]) -> Never {
         guard args.count > 1 else {
-            fputs("usage: bat uishot <file.png>\n", stderr)
+            fputs("usage: lidvero uishot <file.png>\n", stderr)
             exit(2)
         }
         let path = args[1]
-        BATSettings.forcedSuiteName = "com.bat.uitest"
+        LidveroSettings.forcedSuiteName = "com.lidvero.app.uitest"
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
 
         let engine = Engine(detector: FakeDetector([]), dryRun: false)
-        var settings = BATSettings()
+        var settings = LidveroSettings()
         settings.enabledSignals = [.motion, .imu, .light, .microphone, .camera]
         engine.settings = settings
         engine.reconcileSensors()
@@ -278,7 +286,7 @@ enum CLI {
         // Whole-suite hermeticity (audit H1/H2): journal + event log point
         // at per-run temp files for EVERY section, never the real ones.
         let journalOverrideURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("bat-selftest-\(UUID().uuidString)/episode.json")
+            .appendingPathComponent("lidvero-selftest-\(UUID().uuidString)/episode.json")
         let eventLogOverrideURL = journalOverrideURL.deletingLastPathComponent().appendingPathComponent("events.jsonl")
         EpisodeJournalStore.fileURLOverride = journalOverrideURL
         EventLog.fileURLOverride = eventLogOverrideURL
@@ -295,7 +303,7 @@ enum CLI {
 
         func makeEngine(_ script: [CheckOutcome]) -> Engine {
             let e = Engine(detector: FakeDetector(script), dryRun: true)
-            var s = BATSettings()
+            var s = LidveroSettings()
             s.warningSeconds = 1; s.alarmSeconds = 1; s.retries = 1
             s.phoneAddress = "AA:BB:CC:DD:EE:FF"
             s.notifyMethodRaw = NotifyMethod.none.rawValue
@@ -305,7 +313,7 @@ enum CLI {
             s.lanProbeEnabled = false; s.usbProbeEnabled = false; s.lanKnownIPs = ""
             // Hermetic: optional sensor signals follow the defaults unless a
             // test enables one (the suite shares one defaults domain).
-            s.enabledSignals = BATSettings.defaultEnabledSignals
+            s.enabledSignals = LidveroSettings.defaultEnabledSignals
             s.lidCloseAngleDegrees = 0
             s.unlockPauseMinutes = 5
             s.alarmModeRaw = AlarmMode.chimeOnly.rawValue
@@ -485,12 +493,12 @@ enum CLI {
         // 9. Multi-channel: a partial outage queues ONLY the failed channel, so
         //    the healthy leg is never re-sent on retry.
         do {
-            var s9 = BATSettings()
+            var s9 = LidveroSettings()
             s9.notifyMethods = [.ntfy, .telegram]
             // Unique per run: a fixed ID would merge into a previous run's
             // leftover queue entry (backoff included) and flush as "not due".
             let episodeID = "selftest-partial-\(UUID().uuidString)"
-            let payload = Notifier.Payload(title: "BAT selftest partial", body: "partial outage", episodeID: episodeID)
+            let payload = Notifier.Payload(title: "Lidvero selftest partial", body: "partial outage", episodeID: episodeID)
             let lock = NSLock()
             var sent: [NotifyMethod] = []
             let sender: Notifier.Sender = { method, payload, done in
@@ -522,7 +530,7 @@ enum CLI {
 
         let waveFM = FileManager.default
         let waveDir = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("bat-selftest-waveA-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("lidvero-selftest-waveA-\(UUID().uuidString)", isDirectory: true)
         let waveFile = waveDir.appendingPathComponent("episode.json")
         let waveTmp = waveDir.appendingPathComponent("episode.json.tmp")
         defer {
@@ -1128,19 +1136,19 @@ enum CLI {
         // the test; running it pre-fix would migrate a fake topic into
         // the owner's real Keychain, chaos F7 trace instead of RED run).
         do {
-            BATSettings.store.set(NSNumber(value: Int64.min), forKey: "recordingMinutes")
-            let tiny = BATSettings().recordingMinutes
-            BATSettings.store.set(NSNumber(value: Int64.max), forKey: "recordingMinutes")
-            let huge = BATSettings().recordingMinutes
-            BATSettings.store.removeObject(forKey: "recordingMinutes")
+            LidveroSettings.store.set(NSNumber(value: Int64.min), forKey: "recordingMinutes")
+            let tiny = LidveroSettings().recordingMinutes
+            LidveroSettings.store.set(NSNumber(value: Int64.max), forKey: "recordingMinutes")
+            let huge = LidveroSettings().recordingMinutes
+            LidveroSettings.store.removeObject(forKey: "recordingMinutes")
             expect("Chaos F1: extreme recordingMinutes buckets without trapping",
                    tiny == 1 && huge == 10, "tiny=\(tiny) huge=\(huge)")
         }
         do {
-            BATSettings.store.set("chaostopic", forKey: "ntfyTopic")
-            let topic = BATSettings().ntfyTopic
-            let stillStored = BATSettings.store.string(forKey: "ntfyTopic") == "chaostopic"
-            BATSettings.store.removeObject(forKey: "ntfyTopic")
+            LidveroSettings.store.set("chaostopic", forKey: "ntfyTopic")
+            let topic = LidveroSettings().ntfyTopic
+            let stillStored = LidveroSettings.store.string(forKey: "ntfyTopic") == "chaostopic"
+            LidveroSettings.store.removeObject(forKey: "ntfyTopic")
             expect("Chaos F7: ntfyTopic under test isolation stays local",
                    topic == "chaostopic" && stillStored, "topic=\(topic) stored=\(stillStored)")
         }
@@ -1156,7 +1164,7 @@ enum CLI {
                    "results=\(results)")
         }
         do {
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("bat-chaos-\(UUID().uuidString)")
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lidvero-chaos-\(UUID().uuidString)")
             let journalURL = dir.appendingPathComponent("episode.json")
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try? FileManager.default.createDirectory(at: journalURL, withIntermediateDirectories: false)
@@ -1250,9 +1258,9 @@ enum CLI {
             eP2.handleUnlock()
         }
         do {
-            BATSettings.store.removeObject(forKey: "unlockPauseMinutes")
-            expect("Unlock pause default is 5 min", BATSettings().unlockPauseMinutes == 5,
-                   "value=\(BATSettings().unlockPauseMinutes)")
+            LidveroSettings.store.removeObject(forKey: "unlockPauseMinutes")
+            expect("Unlock pause default is 5 min", LidveroSettings().unlockPauseMinutes == 5,
+                   "value=\(LidveroSettings().unlockPauseMinutes)")
         }
 
         // A32. Telegram help: topics resolve, full help lists the groups.
@@ -1476,7 +1484,7 @@ enum CLI {
                    !isCmd(msg(nowT + 121)) && isCmd(msg(nowT + 120)) && isCmd(msg(nowT - 600)))
         }
         do { // S20: direct setter clamp matrix
-            var sC = BATSettings()
+            var sC = LidveroSettings()
             sC.warningSeconds = -1; let wLo = sC.warningSeconds
             sC.warningSeconds = 999; let wHi = sC.warningSeconds
             sC.alarmSeconds = -1; let aLo = sC.alarmSeconds
@@ -1489,7 +1497,7 @@ enum CLI {
             sC.idleGuardMinutes = -1; let iLo = sC.idleGuardMinutes
             sC.idleGuardMinutes = 99; let iHi = sC.idleGuardMinutes
             for key in ["warningSeconds", "alarmSeconds", "batteryFloor", "pageTimeout", "retries", "idleGuardMinutes"] {
-                BATSettings.store.removeObject(forKey: key)
+                LidveroSettings.store.removeObject(forKey: key)
             }
             expect("S20 setter clamps: warning/alarm/battery/timeout/retries/idle",
                    wLo == 0 && wHi == 300 && aLo == 0 && aHi == 3600 && bLo == 0 && bHi == 100
@@ -1685,10 +1693,10 @@ enum CLI {
                    "state=\(eC10.state.rawValue) snoozed=\(String(describing: eC10.settings.snoozedUntil))")
         }
         do { // #12: setter clamp is real at the store, not just on read
-            var sRaw = BATSettings()
+            var sRaw = LidveroSettings()
             sRaw.warningSeconds = 9999
-            let rawStored = (BATSettings.store.object(forKey: "warningSeconds") as? NSNumber)?.intValue ?? -1
-            BATSettings.store.removeObject(forKey: "warningSeconds")
+            let rawStored = (LidveroSettings.store.object(forKey: "warningSeconds") as? NSNumber)?.intValue ?? -1
+            LidveroSettings.store.removeObject(forKey: "warningSeconds")
             expect("Setter clamp stores ≤300 raw", rawStored >= 0 && rawStored <= 300, "raw=\(rawStored)")
         }
         do { // #14: confirm FOUND cancels without proceeding to alarm stage
@@ -2195,8 +2203,8 @@ enum CLI {
         // A20. Per-signal toggles: noisy new sensors default OFF, shipped
         // Wave-A/B watches stay ON, corrupt raw falls back to defaults.
         do {
-            BATSettings.store.removeObject(forKey: "sensorSignals") // hermetic: defaults must not inherit a prior run
-            let s = BATSettings()
+            LidveroSettings.store.removeObject(forKey: "sensorSignals") // hermetic: defaults must not inherit a prior run
+            let s = LidveroSettings()
             let noisyOff = [SensorSignal.motion, .imu, .light, .camera, .microphone]
                 .allSatisfy { !s.isSignalEnabled($0) }
             let shippedOn = [SensorSignal.remoteSession, .diskAttach]
@@ -2206,22 +2214,22 @@ enum CLI {
                    "enabled=\(s.enabledSignals.map(\.rawValue).sorted())")
         }
         do {
-            var s = BATSettings()
+            var s = LidveroSettings()
             s.enabledSignals = [.motion, .light]
-            let persisted = BATSettings().enabledSignals
+            let persisted = LidveroSettings().enabledSignals
             expect("Toggle set persists exactly",
                    persisted == [.motion, .light],
                    "enabled=\(persisted.map(\.rawValue).sorted())")
             s.enabledSignals = []
             expect("All-off is an explicit empty set (not the default)",
-                   BATSettings().enabledSignals.isEmpty,
-                   "enabled=\(BATSettings().enabledSignals.map(\.rawValue).sorted())")
-            BATSettings.store.set("not-a-signal", forKey: "sensorSignals")
-            let corrupt = BATSettings()
+                   LidveroSettings().enabledSignals.isEmpty,
+                   "enabled=\(LidveroSettings().enabledSignals.map(\.rawValue).sorted())")
+            LidveroSettings.store.set("not-a-signal", forKey: "sensorSignals")
+            let corrupt = LidveroSettings()
             expect("Corrupt stored value falls back to defaults",
                    corrupt.isSignalEnabled(.remoteSession) && !corrupt.isSignalEnabled(.motion),
                    "enabled=\(corrupt.enabledSignals.map(\.rawValue).sorted())")
-            BATSettings.store.removeObject(forKey: "sensorSignals")
+            LidveroSettings.store.removeObject(forKey: "sensorSignals")
         }
 
         // A21. SPU sensors (CMA motion / IMU / ALS): decode the exact bytes
@@ -2338,7 +2346,7 @@ enum CLI {
         do {
             expect("CMIO rule: another process using the device is active",
                    CmioObserver.isActiveElsewhere(runningSomewhere: true, runningHere: false))
-            expect("CMIO rule: BAT's own recording is not 'someone else'",
+            expect("CMIO rule: Lidvero's own recording is not 'someone else'",
                    !CmioObserver.isActiveElsewhere(runningSomewhere: true, runningHere: true))
             expect("CMIO rule: an idle device is inactive",
                    !CmioObserver.isActiveElsewhere(runningSomewhere: false, runningHere: false))
@@ -2362,7 +2370,7 @@ enum CLI {
 
         // A23. Dashboard sensor panel: the rows must state the truth.
         do {
-            var s = BATSettings()
+            var s = LidveroSettings()
             s.enabledSignals = [.motion, .light]
             var state = Engine.SensorState()
             state.motionAvailable = true
@@ -2406,10 +2414,10 @@ enum CLI {
         // kernel-mutating commands: probe lid, install-hold).
         // Safe + hermetic: a dedicated domain that ALWAYS wins (over the DEBUG
         // BAT_DEFAULTS_SUITE env var and the release default), wiped before
-        // the first BATSettings access and again on exit, so the suite — and
+        // the first LidveroSettings access and again on exit, so the suite — and
         // the notify queue inside it — starts empty and stays empty.
-        let domain = "com.bat.app.selftest"
-        BATSettings.forcedSuiteName = domain
+        let domain = "com.lidvero.app.selftest"
+        LidveroSettings.forcedSuiteName = domain
         UserDefaults.standard.removePersistentDomain(forName: domain)
         if UserDefaults(suiteName: domain)?.object(forKey: "snoozedUntil") != nil {
             fputs("SELFTEST ABORT: forced suite wipe failed\n", stderr); exit(1)
@@ -2445,13 +2453,13 @@ if !cliArgs.isEmpty {
 // any lock error except a live holder logs and continues unlocked, so
 // KeepAlive (SuccessfulExit=false) never sees a clean exit as protection down.
 var instanceLockFD: Int32 = -1
-let lockDir = NSHomeDirectory() + "/Library/Application Support/BAT"
+let lockDir = NSHomeDirectory() + "/Library/Application Support/Lidvero"
 try? FileManager.default.createDirectory(atPath: lockDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
 let lockPath = lockDir + "/instance.lock" // not TMPDIR: macOS cleans it, swapping inodes under a live lock
 instanceLockFD = Darwin.open(lockPath, Darwin.O_CREAT | Darwin.O_RDWR | Darwin.O_NOFOLLOW | Darwin.O_CLOEXEC, 0o600)
 if instanceLockFD < 0 {
     let err = errno
-    fputs("BAT instance lock open failed (errno \(err)); continuing unlocked\n", stderr)
+    fputs("Lidvero instance lock open failed (errno \(err)); continuing unlocked\n", stderr)
 } else {
     var st = stat()
     var trusted = fstat(instanceLockFD, &st) == 0
@@ -2464,16 +2472,32 @@ if instanceLockFD < 0 {
     }
     if !trusted {
         // A live holder is likelier than corruption: refuse a second instance.
-        fputs("BAT instance lock untrusted; refusing second instance\n", stderr)
+        fputs("Lidvero instance lock untrusted; refusing second instance\n", stderr)
         exit(0)
     } else if flock(instanceLockFD, LOCK_EX | LOCK_NB) != 0 {
         let err = errno
         if err == EWOULDBLOCK {
-            fputs("BAT already running\n", stderr)
+            fputs("Lidvero already running\n", stderr)
             exit(0)
         }
-        fputs("BAT instance lock failed (errno \(err)); continuing unlocked\n", stderr)
+        fputs("Lidvero instance lock failed (errno \(err)); continuing unlocked\n", stderr)
     }
+}
+// Also hold the pre-rename lock for this process's lifetime, so a still-running
+// old GUI instance and this one can never coexist mid-upgrade (and old CLIs
+// probing only the BAT path still see us). Fail-open like the primary lock;
+// a live holder under the old path means refuse to start.
+var legacyInstanceLockFD: Int32 = -1
+let legacyLockDir = NSHomeDirectory() + "/Library/Application Support/BAT"
+try? FileManager.default.createDirectory(atPath: legacyLockDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+let legacyLockPath = legacyLockDir + "/instance.lock"
+legacyInstanceLockFD = Darwin.open(legacyLockPath, Darwin.O_CREAT | Darwin.O_RDWR | Darwin.O_NOFOLLOW | Darwin.O_CLOEXEC, 0o600)
+if legacyInstanceLockFD >= 0, flock(legacyInstanceLockFD, LOCK_EX | LOCK_NB) != 0 {
+    if errno == EWOULDBLOCK {
+        fputs("Lidvero already running\n", stderr)
+        exit(0)
+    }
+    fputs("Lidvero instance lock failed (errno \(errno)); continuing unlocked\n", stderr)
 }
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)

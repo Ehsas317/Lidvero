@@ -12,7 +12,7 @@ import UniformTypeIdentifiers
 // Phone -> Protection -> Alerts -> Recording -> Extra checks -> Advanced,
 // with a sticky Cancel/Save footer outside the scroll view (§4/§6 #5).
 //
-// Presentation: BAT is a menu-bar app with no main window, so there is no
+// Presentation: Lidvero is a menu-bar app with no main window, so there is no
 // window to sheet on. `present()` activates the app and orders the window
 // front (makeKeyAndOrderFront via showWindow). Integration (parent):
 // replace `SettingsWindowController(engine:)` in UIController.openSettings
@@ -75,9 +75,9 @@ private enum SettingsChrome {
 final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate {
     private let engine: Engine
     /// Kept in sync with `engine.settings` on load/save. `engine.settings`
-    /// is the live source of truth (old window semantics): BATSettings is
+    /// is the live source of truth (old window semantics): LidveroSettings is
     /// UserDefaults-backed, and `Engine.enroll` writes through it directly.
-    private var settings: BATSettings
+    private var settings: LidveroSettings
 
     // Chrome (set during buildUI, before any use).
     private var scrollView: NSScrollView!
@@ -161,7 +161,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
 
     // MARK: - Init / public API
 
-    init(settings: BATSettings, engine: Engine) {
+    init(settings: LidveroSettings, engine: Engine) {
         self.settings = settings
         self.engine = engine
         let window = NSWindow(
@@ -170,7 +170,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         super.init(window: window)
         window.title = UICopy.Settings.windowTitle
         UITheme.applyDefaults(to: window)
-        window.setFrameAutosaveName("BATSettings")
+        window.setFrameAutosaveName("LidveroSettings")
         window.delegate = self
         buildUI()
         window.center()
@@ -182,7 +182,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    static func make(settings: BATSettings, engine: Engine) -> SettingsPanelWindowController {
+    static func make(settings: LidveroSettings, engine: Engine) -> SettingsPanelWindowController {
         SettingsPanelWindowController(settings: settings, engine: engine)
     }
 
@@ -1380,7 +1380,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
             }
             do {
                 let soundsDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                    .appendingPathComponent("BAT/Sounds", isDirectory: true)
+                    .appendingPathComponent("Lidvero/Sounds", isDirectory: true) // pre-rename siren copies stay readable via the stored absolute customSirenPath
                 try FileManager.default.createDirectory(at: soundsDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 let dest = soundsDir.appendingPathComponent("siren.\(ext)")
                 if url.path != dest.path {

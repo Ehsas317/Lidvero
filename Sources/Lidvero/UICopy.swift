@@ -1,6 +1,6 @@
 import Foundation
 
-/// Catalogue of every user-facing string in BAT (proposed wording).
+/// Catalogue of every user-facing string in Lidvero (proposed wording).
 ///
 /// Pure catalogue: constants and simple formatting functions only — no logic,
 /// no views, no behaviour. Call sites stay in UI.swift / Engine.swift /
@@ -16,7 +16,7 @@ enum UICopy {
     // MARK: - Dashboard popover
 
     enum Dashboard {
-        static let title = "BAT"
+        static let title = "Lidvero"
         static let placeholderDash = "—"
 
         // Sensor panel (dashboard popover)
@@ -53,16 +53,16 @@ enum UICopy {
         // Status line under the title
         static let statusAlarming = "Alarming. Tap Stop siren, unlock the Mac, or send /silence to your bot."
         static let statusWarningPhoneDidNotAnswer = "Warning. The phone didn't answer. Unlock the Mac to cancel — or tap Cancel warning. If neither happens, the siren may sound after the warning."
-        static let statusWarningCouldNotCheck = "Warning. BAT couldn't check the phone. Unlock the Mac to cancel — or tap Cancel warning. If neither happens, the siren may sound after the warning."
+        static let statusWarningCouldNotCheck = "Warning. Lidvero couldn't check the phone. Unlock the Mac to cancel — or tap Cancel warning. If neither happens, the siren may sound after the warning."
         static let statusSnoozedNoTime = "Snoozed. Protection is off."
         static func statusSnoozed(until: String) -> String { "Snoozed until \(until). Protection is off." }
         static let statusNotSetUp = "Phone not set up. Open Settings and set up your phone."
         static let statusNotCheckedYet = "The phone has not been checked yet. Keep it nearby and tap Check phone."
-        static let statusCouldNotCheck = "BAT couldn't check the phone. Make sure Bluetooth is on and the phone is paired, then tap Check phone."
+        static let statusCouldNotCheck = "Lidvero couldn't check the phone. Make sure Bluetooth is on and the phone is paired, then tap Check phone."
         static let statusScreenLockNotImmediate = "Screen lock is not immediate. Set Require password to Immediately in System Settings."
         static let statusNotArmed = "Not armed. Protection is off."
         static let holdUnverifiedCaption = "Sleep hold is unverified — the Mac may sleep when the lid closes. Open Settings → Protection to approve it."
-        static func batteryCriticalCaption(_ percent: Int) -> String { "Battery critical (\(percent)%) — plug in. BAT sleeps at the floor." }
+        static func batteryCriticalCaption(_ percent: Int) -> String { "Battery critical (\(percent)%) — plug in. Lidvero sleeps at the floor." }
         static let sirenDegradedCaption = "Siren may not be audible — retrying."
         static let statusArmedChimeOnly = "Armed. Chime only for automatic warnings — the siren sounds only if you sound it yourself."
         static let statusArmedSirenOn = "Armed. Siren mode is on — the siren sounds only if a warning isn't cancelled."
@@ -83,7 +83,7 @@ enum UICopy {
         static let stateCheckingPhone = "Checking phone…"
         static let stateUnlockToCancel = "Unlock to cancel"
         static let stateUnlockToStop = "Unlock to stop"
-        static let stateWrappingUp = "BAT is finishing the current episode…"
+        static let stateWrappingUp = "Lidvero is finishing the current episode…"
         static let lidOpen = "open"
         static let lidClosed = "closed"
         static let phoneSetUp = "Set up"
@@ -99,7 +99,7 @@ enum UICopy {
         static let modeSirenOn = "Siren on"
 
         // Setup hint (shown until the phone is set up and checked)
-        static let setupHint = "To set up: 1) Pair your phone over Bluetooth. 2) Open Settings → Your phone and tap Set up phone. 3) Tap Check phone, then turn protection on. How BAT works: close the lid and BAT locks the Mac and checks your phone. If it doesn't answer, BAT warns first — unlock to cancel. If no one unlocks, the siren may then sound (in siren mode)."
+        static let setupHint = "To set up: 1) Pair your phone over Bluetooth. 2) Open Settings → Your phone and tap Set up phone. 3) Tap Check phone, then turn protection on. How Lidvero works: close the lid and Lidvero checks your phone. The siren sounds only when the phone doesn't answer AND someone is trying to close the lid (or move the shut Mac) — unlock the Mac or send /silence to stop it. Either sign alone never sounds the siren."
 
         // Buttons
         static let checkPhoneButton = "Check phone"
@@ -124,8 +124,8 @@ enum UICopy {
     // MARK: - Status item and context menu
 
     enum StatusMenu {
-        static let itemTitle = "BAT"
-        static let itemToolTip = "BAT. Click for the dashboard. Right-click for the menu."
+        static let itemTitle = "Lidvero"
+        static let itemToolTip = "Lidvero. Click for the dashboard. Right-click for the menu."
 
         // Disabled status row at the top of the context menu
         static let statusPhoneNotSetUp = "Phone not set up — open Settings"
@@ -138,34 +138,34 @@ enum UICopy {
         static let checkPhoneItem = "Check phone"
         static let settingsItem = "Settings…"
         static let logItem = "Log…"
-        static let quitItem = "Quit BAT"
+        static let quitItem = "Quit Lidvero"
 
         // Status-item accessibility label (VoiceOver)
-        static let a11yAlarming = "BAT, alarming"
-        static let a11yWarning = "BAT, warning"
-        static func a11ySnoozed(until: String) -> String { "BAT, snoozed until \(until)" }
-        static let a11yPhoneNotSetUp = "BAT, phone not set up"
-        static let a11yNotCheckedYet = "BAT, phone not checked yet"
-        static let a11yCouldNotCheckPhone = "BAT, could not check phone"
-        static let a11yScreenLockNotImmediate = "BAT, screen lock is not set to immediate"
-        static let a11yNotArmed = "BAT, not armed"
-        static let a11yArmedWatching = "BAT, armed and watching"
+        static let a11yAlarming = "Lidvero, alarming"
+        static let a11yWarning = "Lidvero, warning"
+        static func a11ySnoozed(until: String) -> String { "Lidvero, snoozed until \(until)" }
+        static let a11yPhoneNotSetUp = "Lidvero, phone not set up"
+        static let a11yNotCheckedYet = "Lidvero, phone not checked yet"
+        static let a11yCouldNotCheckPhone = "Lidvero, could not check phone"
+        static let a11yScreenLockNotImmediate = "Lidvero, screen lock is not set to immediate"
+        static let a11yNotArmed = "Lidvero, not armed"
+        static let a11yArmedWatching = "Lidvero, armed and watching"
 
         // Spoken announcements (VoiceOver announcementRequested)
-        static let announcementWarning = "BAT warning. The phone didn't answer. Unlock the Mac to cancel."
-        static let announcementAlarming = "BAT is alarming. Unlock the Mac to stop the siren."
+        static let announcementWarning = "Lidvero warning. The phone didn't answer. Unlock the Mac to cancel."
+        static let announcementAlarming = "Lidvero is alarming. Unlock the Mac to stop the siren."
         static let announcementWarningCleared = "Warning cleared."
-        static func announcementSnoozed(until: String) -> String { "BAT snoozed until \(until). Protection is off." }
-        static let announcementSnoozeEndedArmed = "BAT snooze ended. Protection is on."
-        static let announcementSnoozeCleared = "BAT snooze cleared. Protection is off."
-        static let announcementArmed = "BAT is armed and watching for your phone."
-        static let announcementProtectionOff = "BAT protection is off."
+        static func announcementSnoozed(until: String) -> String { "Lidvero snoozed until \(until). Protection is off." }
+        static let announcementSnoozeEndedArmed = "Lidvero snooze ended. Protection is on."
+        static let announcementSnoozeCleared = "Lidvero snooze cleared. Protection is off."
+        static let announcementArmed = "Lidvero is armed and watching for your phone."
+        static let announcementProtectionOff = "Lidvero protection is off."
     }
 
     // MARK: - Settings window: headers, labels, placeholders, buttons
 
     enum Settings {
-        static let windowTitle = "BAT Settings"
+        static let windowTitle = "Lidvero Settings"
 
         // Section headers
         static let sectionPhone = "Your phone"
@@ -197,7 +197,7 @@ enum UICopy {
         static let triesPerCheckLabel = "Tries per check (1–5)"
         static let waitPerTryLabel = "Wait per try, seconds"
         static let warningChimeLabel = "Warning time before the siren, seconds (0 = none)"
-        static let stopSirenBelowBatteryLabel = "Battery % where BAT stops the siren and sleeps the Mac"
+        static let stopSirenBelowBatteryLabel = "Battery % where Lidvero stops the siren and sleeps the Mac"
         static let idleCheckLabel = "Check the phone after this many idle minutes (0 = off)"
 
         // Recording
@@ -209,7 +209,7 @@ enum UICopy {
         static let microphoneGranted = "Microphone access: allowed"
         static let microphoneNotAskedYet = "Microphone access: not asked yet. Recording stays off until you allow it."
         static let microphoneDenied = "Microphone access: not allowed. Recording stays off. To allow it, open System Settings, then Privacy and Security, then Microphone."
-        static let recordingPrivacy = "BAT keeps the last few minutes of microphone sound on this Mac. If the phone doesn't answer or can't be checked, BAT sends that recording to your Telegram chat if Telegram is set up. Recording is off unless you turn it on. macOS shows an orange dot while recording."
+        static let recordingPrivacy = "Lidvero keeps the last few minutes of microphone sound on this Mac. If the phone doesn't answer or can't be checked, Lidvero sends that recording to your Telegram chat if Telegram is set up. Recording is off unless you turn it on. macOS shows an orange dot while recording."
 
         // Phone alerts section
         static let alertMeByLabel = "Alert my phone by"
@@ -244,7 +244,7 @@ enum UICopy {
         static let saveFirstToTest = "Save first, then test." 
 
         // Extra phone checks section
-        static let presenceChecksWarning = "These checks can hide a real problem. If someone took the Mac and your phone is on the same Wi-Fi, or plugged into the Mac, BAT may stay quiet. Leave these off unless Bluetooth checks often fail."
+        static let presenceChecksWarning = "These checks can hide a real problem. If someone took the Mac and your phone is on the same Wi-Fi, or plugged into the Mac, Lidvero may stay quiet. Leave these off unless Bluetooth checks often fail."
         static let lanCheckToggle = "Also check the phone over Wi-Fi"
         static let phoneIPLabel = "Phone IP address(es)"
         static let phoneIPPlaceholder = "192.168.1.42"
@@ -253,13 +253,13 @@ enum UICopy {
 
         // Extra Mac sensors section
         static let sectionExtraSensors = "Extra Mac sensors (optional)"
-        static let extraSensorsCaption = "These are off by default. When switched on, BAT only uses them to double-check the phone if something moves. It never records, uploads, or sends sensor data anywhere."
+        static let extraSensorsCaption = "These are off by default. When switched on, Lidvero only uses them to double-check the phone if something moves. It never records, uploads, or sends sensor data anywhere."
         static let motionSensorToggle = "Movement sensor (picks up when the Mac moves)"
         static let imuSensorToggle = "Jolt sensor (picks up knocks and being carried)"
         static let lightSensorToggle = "Light sensor (picks up the Mac being covered)"
         static let micSensorToggle = "Microphone in use (by another app)"
         static let cameraSensorToggle = "Camera in use (by another app)"
-        static let sensorsUnavailableNote = "Some sensors are not available on every Mac. BAT shows them as unavailable instead of guessing."
+        static let sensorsUnavailableNote = "Some sensors are not available on every Mac. Lidvero shows them as unavailable instead of guessing."
 
         // Window buttons
         static let cancelButton = "Cancel"
@@ -272,12 +272,12 @@ enum UICopy {
     // MARK: - Settings guidance (phone-alert setup help)
 
     enum Guidance {
-        static let ntfy = "In the ntfy app or at https://ntfy.sh/<topic> on your phone, tap Subscribe. Anyone who knows the topic can read alerts, so keep it secret. BAT saves it in your Keychain and does not show it again."
-        static let email = "BAT sends email only through Gmail. Enter your Gmail address as the sender, a Gmail app password for that address (Google Account → Security → App passwords), and the address that should receive alerts. Emailing your own Gmail may not trigger a phone alert."
+        static let ntfy = "In the ntfy app or at https://ntfy.sh/<topic> on your phone, tap Subscribe. Anyone who knows the topic can read alerts, so keep it secret. Lidvero saves it in your Keychain and does not show it again."
+        static let email = "Lidvero sends email only through Gmail. Enter your Gmail address as the sender, a Gmail app password for that address (Google Account → Security → App passwords), and the address that should receive alerts. Emailing your own Gmail may not trigger a phone alert."
         static let telegram = "Create a bot with @BotFather (/newbot) and paste its token in the Telegram token field. Send your bot /start once, then enter your chat ID. To find the chat ID, open the getUpdates address for your token — it contains your token, so use a private browser window, close it afterwards, and never share that link."
         static let noPhoneAlerts = "No phone alerts. The chime or siren still sounds on this Mac."
         static func activeMethods(_ names: String) -> String {
-            "Sending alerts by: \(names). If every method fails, BAT saves the alert and tries again after the Mac wakes."
+            "Sending alerts by: \(names). If every method fails, Lidvero saves the alert and tries again after the Mac wakes."
         }
     }
 
@@ -297,19 +297,19 @@ enum UICopy {
         }
 
         static let bluetoothAddress = "Enter the phone's Bluetooth address like aa-bb-cc-dd-ee-ff, or leave the field blank."
-        static let addressNotVerified = "BAT hasn't confirmed this address yet. Tap Set up phone to confirm it, or clear the field to remove the phone."
+        static let addressNotVerified = "Lidvero hasn't confirmed this address yet. Tap Set up phone to confirm it, or clear the field to remove the phone."
         static let ntfyTopicCharacters = "Use only letters, numbers, - and _ in the ntfy topic, up to 64 characters."
         static let ntfyTopicTooShort = "That ntfy topic is too short. Use at least 16 characters. Tap Generate for a safe 32-character topic."
         static let ntfyTopicWeakWarning = "That topic is short and easy to guess. Replace it with a generated 32-character topic soon."
-        static let lanIPSavedWarning = "BAT saved the IP addresses as typed, but only IPv4 addresses work, like 192.168.1.42. Separate several with commas."
+        static let lanIPSavedWarning = "Lidvero saved the IP addresses as typed, but only IPv4 addresses work, like 192.168.1.42. Separate several with commas."
         static let sirenNoExtension = "That sound file has no file extension. Choose an mp3, m4a, wav, aiff or aac file."
-        static let sirenCopyFailed = "BAT could not copy that sound file. Choose the file again."
-        static let generateTopicFailed = "BAT could not generate a random topic. Tap Generate again."
-        static let launchNeedsApproval = "Opening at login needs approval. Open System Settings, then General, then Login Items, and allow BAT."
-        static let launchFailed = "BAT could not turn on opening at login. Move BAT to the Applications folder, then try again. You can also allow BAT in System Settings, then General, then Login Items."
-        static let passwordSaveFailed = "BAT saved your settings, but could not save the Gmail app password. Unlock your keychain, then save again."
-        static let telegramTokenSaveFailed = "BAT saved your settings, but could not save the Telegram bot token. Unlock your keychain, then save again."
-        static let ntfyTopicSaveFailed = "BAT saved your settings, but could not save the ntfy topic. Unlock your keychain, then save again."
+        static let sirenCopyFailed = "Lidvero could not copy that sound file. Choose the file again."
+        static let generateTopicFailed = "Lidvero could not generate a random topic. Tap Generate again."
+        static let launchNeedsApproval = "Opening at login needs approval. Open System Settings, then General, then Login Items, and allow Lidvero."
+        static let launchFailed = "Lidvero could not turn on opening at login. Move Lidvero to the Applications folder, then try again. You can also allow Lidvero in System Settings, then General, then Login Items."
+        static let passwordSaveFailed = "Lidvero saved your settings, but could not save the Gmail app password. Unlock your keychain, then save again."
+        static let telegramTokenSaveFailed = "Lidvero saved your settings, but could not save the Telegram bot token. Unlock your keychain, then save again."
+        static let ntfyTopicSaveFailed = "Lidvero saved your settings, but could not save the ntfy topic. Unlock your keychain, then save again."
         static let settingsSavedPrefix = "Settings saved. "
         static let recordingNeedsMicrophone = "Recording is on, but microphone access is not allowed. Tap Allow microphone access above, or turn recording off." 
 
@@ -319,7 +319,7 @@ enum UICopy {
             "Phone set up. It answered \(found) of 5 checks."
         }
         static func enrollRejected(_ found: Int) -> String {
-            "Phone didn't answer enough — BAT reached it \(found) of 5 times. Keep the phone nearby and paired over Bluetooth, then tap Set up phone again."
+            "Phone didn't answer enough — Lidvero reached it \(found) of 5 times. Keep the phone nearby and paired over Bluetooth, then tap Set up phone again."
         }
 
         // Channel failures (shown in the dashboard result line / notification row)
@@ -346,7 +346,7 @@ enum UICopy {
         static let telegramBadRequest = "Telegram: the alert could not be prepared. Try a test alert again."
         static let recordingUnreadable = "The recording could not be read, so it was not sent."
         static let recordingTooLarge = "The recording is too large to send (over 20 MB). Shorten the recording time in Settings."
-        static let emailOnlyGmail = "Email: BAT only sends through smtp.gmail.com on port 465. Fix the mail server in Settings, then save."
+        static let emailOnlyGmail = "Email: Lidvero only sends through smtp.gmail.com on port 465. Fix the mail server in Settings, then save."
         static let emailAddressInvalid = "Email: the sender or recipient address looks wrong. Check both addresses in Settings, then save."
         static let emailPasswordMissing = "Email: no app password is saved. Add a Gmail app password in Settings, then save."
         static func emailConnectError(_ code: Int) -> String {
@@ -407,41 +407,41 @@ enum UICopy {
 
     enum Notifications {
         // Incident alert (phone didn't answer, or couldn't check)
-        static let alertTitlePhoneDidNotAnswer = "BAT: your phone didn't answer"
-        static let alertTitleCouldNotCheck = "BAT: BAT couldn't check your phone"
+        static let alertTitlePhoneDidNotAnswer = "Lidvero: your phone didn't answer"
+        static let alertTitleCouldNotCheck = "Lidvero: Lidvero couldn't check your phone"
         static func alertBodyPhoneDidNotAnswer(time: String, sirenWillSound: Bool, confirmReCheck: Bool, recent: String) -> String {
-            "BAT checked the phone at \(time) and it didn't answer. The siren \(sirenWillSound ? "is expected to sound after the warning period, unless you unlock the Mac\(confirmReCheck ? " or the phone answers the re-check before the siren" : "")" : "is off (chime only)"). If this is you, unlock the Mac to cancel.\(recent)"
+            "Lidvero checked the phone at \(time) and it didn't answer. The siren \(sirenWillSound ? "is expected to sound after the warning period, unless you unlock the Mac\(confirmReCheck ? " or the phone answers the re-check before the siren" : "")" : "is off (chime only)"). If this is you, unlock the Mac to cancel.\(recent)"
         }
         static func alertBodyCouldNotCheck(time: String, sirenWillSound: Bool, confirmReCheck: Bool) -> String {
-            "BAT couldn't check the phone at \(time). Bluetooth may be off, or the phone may be out of range. This does not mean the phone is away. The siren \(sirenWillSound ? "is expected to sound after the warning period, unless you unlock the Mac\(confirmReCheck ? " or the phone answers the re-check before the siren" : "")" : "is off (chime only)"). If this is you, unlock the Mac to cancel."
+            "Lidvero couldn't check the phone at \(time). Bluetooth may be off, or the phone may be out of range. This does not mean the phone is away. The siren \(sirenWillSound ? "is expected to sound after the warning period, unless you unlock the Mac\(confirmReCheck ? " or the phone answers the re-check before the siren" : "")" : "is off (chime only)"). If this is you, unlock the Mac to cancel."
         }
         static func recentChecksSuffix(_ summary: String) -> String { " Recent checks: \(summary)." }
 
         // Manual siren (panic): the owner pressed the button, so no check wording
-        static let panicTitle = "BAT: you sounded the siren"
+        static let panicTitle = "Lidvero: you sounded the siren"
         static let panicBody = "The siren was sounded."
 
         // Remote-control code (Telegram only, never queued)
-        static let controlCodeTitle = "BAT: remote control code"
+        static let controlCodeTitle = "Lidvero: remote control code"
         static func controlCodeBody(code: String, validUntil: String) -> String {
             "From this chat, no code is needed. Stop the siren: /silence · Start the siren: /siren · Protection off: /disarm · Protection on: /arm. If you are asked for a code in another chat, use \(code) — one use, until \(validUntil)."
         }
 
         // Test alert
-        static let testTitle = "BAT test alert"
-        static func testBody(time: String) -> String { "This is a BAT test alert. Time: \(time)." }
+        static let testTitle = "Lidvero test alert"
+        static func testBody(time: String) -> String { "This is a Lidvero test alert. Time: \(time)." }
 
         // Startup heartbeat
-        static let startedTitle = "BAT started"
+        static let startedTitle = "Lidvero started"
         static func startedBody(armed: Bool, battery: String, pluggedIn: Bool, phoneSetUp: Bool, alertMethods: String) -> String {
-            "BAT started. Protection is \(armed ? "on" : "off"). Battery: \(battery) (\(pluggedIn ? "plugged in" : "on battery")). Phone set up: \(phoneSetUp ? "yes" : "no"). Alerts by: \(alertMethods)."
+            "Lidvero started. Protection is \(armed ? "on" : "off"). Battery: \(battery) (\(pluggedIn ? "plugged in" : "on battery")). Phone set up: \(phoneSetUp ? "yes" : "no"). Alerts by: \(alertMethods)."
         }
         static let noAlertMethods = "none set up"
         static let batteryUnknown = "unknown"
 
         // Power changes
-        static let unpluggedTitle = "BAT: the Mac was unplugged"
-        static let pluggedInTitle = "BAT: the Mac was plugged in"
+        static let unpluggedTitle = "Lidvero: the Mac was unplugged"
+        static let pluggedInTitle = "Lidvero: the Mac was plugged in"
         static func unpluggedBody(battery: String) -> String {
             "The Mac was unplugged. Battery is at \(battery) on battery power."
         }
@@ -450,53 +450,53 @@ enum UICopy {
         }
 
         // Low battery
-        static let batteryLowTitle = "BAT: Mac battery is low"
+        static let batteryLowTitle = "Lidvero: Mac battery is low"
         static func batteryLowBody(percent: Int) -> String {
-            "The Mac battery is at \(percent)%. BAT keeps watching. Plug in soon."
+            "The Mac battery is at \(percent)%. Lidvero keeps watching. Plug in soon."
         }
-        static let batteryCriticalTitle = "BAT: Mac battery is critical"
+        static let batteryCriticalTitle = "Lidvero: Mac battery is critical"
         static func batteryCriticalBody(percent: Int, floorPercent: Int) -> String {
-            "The Mac battery is at \(percent)%, at or below your \(floorPercent)% limit. BAT will stop and sleep at the limit. Plug in soon."
+            "The Mac battery is at \(percent)%, at or below your \(floorPercent)% limit. Lidvero will stop and sleep at the limit. Plug in soon."
         }
 
         // Siren ended (reason codes are internal; map them before display)
-        static let sirenEndedTitle = "BAT: siren ended"
-        static let sirenEndedBatteryLimit = "The battery fell below your limit, so the siren stopped. BAT is putting the Mac to sleep."
-        static let sirenEndedGeneric = "The siren stopped. BAT is putting the Mac to sleep." 
+        static let sirenEndedTitle = "Lidvero: siren ended"
+        static let sirenEndedBatteryLimit = "The battery fell below your limit, so the siren stopped. Lidvero is putting the Mac to sleep."
+        static let sirenEndedGeneric = "The siren stopped. Lidvero is putting the Mac to sleep." 
 
         // Incident recording caption (Telegram audio)
-        static func recordingCaption(episode: String) -> String { "BAT recording — \(episode)" }
+        static func recordingCaption(episode: String) -> String { "Lidvero recording — \(episode)" }
         static let recordingSent = "Recording sent by Telegram"
 
         // Telegram remote-command replies (Telegram chat only)
-        static let remoteCommandsHelp = "BAT commands: /status /check /siren /silence /arm /disarm /snooze [minutes] /sensors /settings /set key value /log /history /test — or tap the buttons on any BAT message."
+        static let remoteCommandsHelp = "Lidvero commands: /status /check /siren /silence /arm /disarm /snooze [minutes] /sensors /settings /set key value /log /history /test — or tap the buttons on any Lidvero message."
         static func remoteStatus(state: String, armed: Bool, battery: String, lidClosed: Bool, lastCheck: String, recording: String) -> String {
-            "BAT status: \(state). Armed: \(armed ? "yes" : "no"). Battery: \(battery). Lid: \(lidClosed ? "closed" : "open"). Last check: \(lastCheck). Recording: \(recording)."
+            "Lidvero status: \(state). Armed: \(armed ? "yes" : "no"). Battery: \(battery). Lid: \(lidClosed ? "closed" : "open"). Last check: \(lastCheck). Recording: \(recording)."
         }
         static let recordingOnBuffered = "on"
         static func recordingOnBufferedSeconds(_ seconds: Int) -> String { "on (\(seconds) \(seconds == 1 ? "second" : "seconds") saved)" }
         static let recordingOnNotRecording = "on (not recording)"
         static let recordingOff = "off"
-        static let remoteInvalidCode = "BAT: that code is wrong or has expired. In the chat where BAT alerts you, send the command with no code. Elsewhere, use a fresh code from an alert, or unlock the Mac. Repeated wrong codes lock remote control for a while."
-        static let remoteSilenced = "BAT: the siren was stopped from Telegram."
-        static let remoteWarningSilenced = "BAT: warning stopped. Protection is still on."
-        static let remoteNoSiren = "BAT: the siren is not sounding."
-        static let remoteSirenStarted = "BAT: the siren started."
-        static let remoteDisarmed = "BAT: protection is off."
-        static let remoteArmed = "BAT: protection is on."
-        static let remoteChecking = "BAT: checking your phone…"
+        static let remoteInvalidCode = "Lidvero: that code is wrong or has expired. In the chat where Lidvero alerts you, send the command with no code. Elsewhere, use a fresh code from an alert, or unlock the Mac. Repeated wrong codes lock remote control for a while."
+        static let remoteSilenced = "Lidvero: the siren was stopped from Telegram."
+        static let remoteWarningSilenced = "Lidvero: warning stopped. Protection is still on."
+        static let remoteNoSiren = "Lidvero: the siren is not sounding."
+        static let remoteSirenStarted = "Lidvero: the siren started."
+        static let remoteDisarmed = "Lidvero: protection is off."
+        static let remoteArmed = "Lidvero: protection is on."
+        static let remoteChecking = "Lidvero: checking your phone…"
         static func remoteCheckFound(rssi: Int?) -> String {
-            rssi.map { "BAT: phone found (signal \($0) dBm)." } ?? "BAT: phone found."
+            rssi.map { "Lidvero: phone found (signal \($0) dBm)." } ?? "Lidvero: phone found."
         }
-        static let remoteCheckNotFound = "BAT: phone didn't answer."
-        static let remoteCheckUnknown = "BAT: couldn't check the phone."
-        static let remoteCheckBusy = "BAT: a check is already running."
-        static let remoteCheckNoPhone = "BAT: phone not set up. Open Settings on the Mac."
-        static func remoteSnoozed(minutes: Int) -> String { "BAT: protection paused for \(minutes) min." }
-        static func remoteSettingSet(label: String, value: String) -> String { "BAT: \(label) is now \(value)." }
-        static let remoteSettingHint = "BAT: use /set warning 30. Keys: warning, retries, timeout, batteryfloor, alarmseconds, idleguard, recordingminutes, lidangle."
-        static let remoteTestSent = "BAT: test alert sent."
-        static let remoteTestFailed = "BAT: test alert failed — check Settings → Phone alerts."
+        static let remoteCheckNotFound = "Lidvero: phone didn't answer."
+        static let remoteCheckUnknown = "Lidvero: couldn't check the phone."
+        static let remoteCheckBusy = "Lidvero: a check is already running."
+        static let remoteCheckNoPhone = "Lidvero: phone not set up. Open Settings on the Mac."
+        static func remoteSnoozed(minutes: Int) -> String { "Lidvero: protection paused for \(minutes) min." }
+        static func remoteSettingSet(label: String, value: String) -> String { "Lidvero: \(label) is now \(value)." }
+        static let remoteSettingHint = "Lidvero: use /set warning 30. Keys: warning, retries, timeout, batteryfloor, alarmseconds, idleguard, recordingminutes, lidangle."
+        static let remoteTestSent = "Lidvero: test alert sent."
+        static let remoteTestFailed = "Lidvero: test alert failed — check Settings → Phone alerts."
         static func remoteToggled(title: String, on: Bool) -> String { "\(title) \(on ? "on" : "off")." }
         static let remoteCallbackInvalid = "That button is no longer valid."
 
@@ -564,7 +564,7 @@ enum UICopy {
     // MARK: - Log window
 
     enum LogWindow {
-        static let title = "BAT — Event Log"
+        static let title = "Lidvero — Event Log"
         static let emptyText = "(no events yet)"
     }
 }

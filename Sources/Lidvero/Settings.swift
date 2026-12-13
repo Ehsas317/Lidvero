@@ -29,24 +29,31 @@ enum SensorSignal: String, CaseIterable {
     case diskAttach = "diskAttach"       // DiskArbitration attach watch
 }
 
-struct BATSettings {
+struct LidveroSettings {
     /// Explicit app suite (was .standard). All settings + the notify queue live here.
-    // Test/chaos isolation override (unset in production): BAT_DEFAULTS_SUITE
-    // redirects the suite; $HOME does NOT (cfprefsd ignores it).
+    // Test/chaos isolation override (unset in production): LIDVERO_DEFAULTS_SUITE
+    // redirects the suite; $HOME does NOT (cfprefsd ignores it). The pre-rename
+    // BAT_DEFAULTS_SUITE name is still honored as an alias so existing chaos
+    // harnesses keep working unchanged.
     // forcedSuiteName (selftest only) outranks even the DEBUG env override, so
-    // `BAT selftest` can never write the owner's real suite in any build.
+    // `Lidvero selftest` can never write the owner's real suite in any build.
     static var forcedSuiteName: String?
+    /// DEBUG suite-selector env (primary + legacy alias), nil when unset.
+    static var envSuiteOverride: String? {
+        ProcessInfo.processInfo.environment["LIDVERO_DEFAULTS_SUITE"]
+            ?? ProcessInfo.processInfo.environment["BAT_DEFAULTS_SUITE"]
+    }
     static var suiteName: String {
         var raw: String?
         if let forcedSuiteName { raw = forcedSuiteName }
         else {
             #if DEBUG
-            raw = ProcessInfo.processInfo.environment["BAT_DEFAULTS_SUITE"]
+            raw = envSuiteOverride
             #endif
         }
         // Empty/whitespace names black-hole into an orphan domain: default.
         let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? "com.bat.app" : trimmed // env overrides DEBUG-only (release never redirects)
+        return trimmed.isEmpty ? "com.lidvero.app" : trimmed // env overrides DEBUG-only (release never redirects)
     }
     /// Resolved once: per-access suite creation + fallback logging on the
     /// poll path was wasteful and noisy (audit F8).
@@ -57,29 +64,37 @@ struct BATSettings {
         return .standard
     }()
     static var store: UserDefaults { resolvedStore }
-    // One-time copy-if-absent migration from the legacy Sentinel suite (literal must stay).
-    // Copy-not-delete: the legacy suite is left intact.
+    // One-time copy-if-absent migration from the legacy suites (literals must
+    // stay). Copy-not-delete: the legacy suites are left intact. Priority:
+    // pre-rename com.bat.app first (most recent state), then the older
+    // com.sentinel.app chain fills only keys still absent.
     private static let migrateOnce: Void = migrateIfNeeded()
     private static func migrateIfNeeded() {
         if forcedSuiteName != nil { return } // selftest suite: start clean, never migrate real legacy data in
 #if DEBUG
-        if ProcessInfo.processInfo.environment["BAT_DEFAULTS_SUITE"] != nil { return } // isolated test suite: never migrate real legacy data in
+        if envSuiteOverride != nil { return } // isolated test suite: never migrate real legacy data in
 #endif
         let newDefaults = UserDefaults(suiteName: suiteName) ?? .standard
-        // Copy-if-absent is idempotent, so re-running after the stage-2 flag
-        // also picks up keys stage 2 omitted (audit L5) on existing installs.
-        if let legacy = UserDefaults(suiteName: "com.sentinel.app") {
-            let alreadyMigrated = newDefaults.bool(forKey: "__batMigratedStage2")
-            for key in ["phoneAddress", "retries", "pageTimeout", "warningSeconds", "alarmSeconds", "batteryFloor", "alarmMode", "unknownSirens", "checkOnLidOpen", "notifyMethod", "notifyMethods", "ntfyServer", "smtpUser", "smtpTo", "smtpHost", "smtpPort", "telegramChatID", "recordingEnabled", "recordingMinutes", "customSirenPath", "pendingNotify", "lanProbeEnabled", "lanKnownIPs", "usbProbeEnabled", "sensorSignals", "snoozedUntil", "lastNotifyTestAt", "idleGuardMinutes", "confirmBeforeSiren", "checkOnPowerDisconnect", "lidCloseAngleDegrees", "unlockPauseMinutes"] {
-                // Volatile keys must not resurrect after intentional clearing (audit F6).
+        let alreadyMigrated = newDefaults.bool(forKey: "__lidveroMigrated")
+        // Full copy-if-absent (every key in the legacy domains, not an explicit
+        // list) so keys added after the old stage-2 list — telegram offsets,
+        // keychain gen/present flags, motion prefs — survive the rename.
+        // Idempotent: re-running also picks up keys a partial first run missed.
+        for legacyName in ["com.bat.app", "com.sentinel.app"] where legacyName != suiteName {
+            guard let legacy = UserDefaults(suiteName: legacyName) else { continue }
+            for (key, value) in legacy.dictionaryRepresentation() {
+                if key.hasPrefix("__batMigrated") || key == "__lidveroMigrated" { continue }
+                // Volatile keys must not resurrect after intentional clearing (audit F6):
+                // after the first migration they are never recopied.
                 if alreadyMigrated, ["snoozedUntil", "lastNotifyTestAt", "pendingNotify"].contains(key) { continue }
-                if newDefaults.object(forKey: key) == nil, let value = legacy.object(forKey: key),
+                if newDefaults.object(forKey: key) == nil,
                    value is String || value is NSNumber || value is Data || value is [Any] || value is [String: Any] {
                     newDefaults.set(value, forKey: key)
                 }
             }
         }
-        newDefaults.set(true, forKey: "__batMigratedStage2")
+        newDefaults.set(true, forKey: "__lidveroMigrated")
+        newDefaults.set(true, forKey: "__batMigratedStage2") // downgrade compat: pre-rename builds read this flag in their own suite only; harmless here
     }
 
     private var d: UserDefaults { Self.store }
@@ -179,16 +194,18 @@ struct BATSettings {
             // Test isolation (chaos F7): never touch the real Keychain or
             // purge defaults outside the owner's suite — mirrors
             // migrateIfNeeded's guards. Forced suite = selftest.
-            if BATSettings.forcedSuiteName != nil { return d.string(forKey: "ntfyTopic") ?? "" }
+            if LidveroSettings.forcedSuiteName != nil { return d.string(forKey: "ntfyTopic") ?? "" }
             #if DEBUG
-            if ProcessInfo.processInfo.environment["BAT_DEFAULTS_SUITE"] != nil { return d.string(forKey: "ntfyTopic") ?? "" }
+            if LidveroSettings.envSuiteOverride != nil { return d.string(forKey: "ntfyTopic") ?? "" }
             #endif
             if let stored = Keychain.ntfyTopic(), !stored.isEmpty { return stored }
             // One-time migration into Keychain. Sources, in order: current-suite
-            // defaults, then the legacy suite (read-only there: copy-not-delete,
-            // the legacy value is intentionally left intact).
+            // defaults, then the pre-rename suite, then the legacy suite
+            // (read-only there: copy-not-delete, the legacy value is left intact).
             let candidate = d.string(forKey: "ntfyTopic") ?? ""
-            let source = !candidate.isEmpty ? candidate : (UserDefaults(suiteName: "com.sentinel.app")?.string(forKey: "ntfyTopic") ?? "")
+            let source = !candidate.isEmpty ? candidate
+                : (UserDefaults(suiteName: "com.bat.app")?.string(forKey: "ntfyTopic")
+                    ?? UserDefaults(suiteName: "com.sentinel.app")?.string(forKey: "ntfyTopic") ?? "")
             guard !source.isEmpty else { return "" }
             // Negative-cache attempts (audit F3): a failing migration must
             // not retry SecItem write + logs on every read.
@@ -196,6 +213,7 @@ struct BATSettings {
             Self.lastNtfyMigrationAttempt = Date()
             if Keychain.setNtfyTopic(source) {
                 d.removeObject(forKey: "ntfyTopic") // secret now lives only in Keychain
+                UserDefaults(suiteName: "com.bat.app")?.removeObject(forKey: "ntfyTopic") // purge pre-rename defaults copy too
                 UserDefaults(suiteName: "com.sentinel.app")?.removeObject(forKey: "ntfyTopic") // purge legacy copy too (audit M2)
                 return Keychain.ntfyTopic() ?? source // verify-back: rotation may have won the race (audit F2)
             }
@@ -296,9 +314,10 @@ struct BATSettings {
 
 // Keychain helpers for the SMTP app password.
 enum Keychain {
-    static let service = "com.bat.app"
-    // DO NOT rename this literal: legacy Keychain service for pre-BAT installs.
-    // A later stage-2 rename must never touch it (read fallback + copy only).
+    static let service = "com.lidvero.app"
+    // DO NOT rename these literals: fallback services for pre-rename installs
+    // (read fallback + copy-to-new only; the com.bat.app copy is NEVER deleted).
+    static let batService = "com.bat.app"
     static let legacyService = "com.sentinel.app"
     static let account = "smtp-app-password"
     static let telegramAccount = "telegram-bot-token"
@@ -323,14 +342,14 @@ enum Keychain {
     /// here, so another process's rotation/deletion invalidates our cache
     /// instead of serving a revoked secret for up to the TTL (audit F4).
     private static func secretGeneration(_ account: String) -> Int {
-        BATSettings.store.integer(forKey: "keychain.gen." + account)
+        LidveroSettings.store.integer(forKey: "keychain.gen." + account)
     }
 
     private static func bumpGeneration(_ account: String) {
         let key = "keychain.gen." + account
         // Saturating wrap (chaos F5): Int.max + 1 would trap; wrapping to
         // Int.min still differs from any cached generation, forcing refetch.
-        BATSettings.store.set(BATSettings.store.integer(forKey: key) &+ 1, forKey: key)
+        LidveroSettings.store.set(LidveroSettings.store.integer(forKey: key) &+ 1, forKey: key)
     }
 
     private static func cachedFetch(_ account: String, _ fetch: () -> (value: String?, status: OSStatus, cacheable: Bool)) -> String? {
@@ -357,12 +376,12 @@ enum Keychain {
     /// Non-secret presence flag for placeholder rendering, so opening
     /// Settings never performs a Keychain read (audit H2).
     static func secretPresent(_ account: String) -> Bool {
-        BATSettings.store.bool(forKey: "keychain.present." + account)
+        LidveroSettings.store.bool(forKey: "keychain.present." + account)
     }
 
     private static func mirrorSecretFlag(_ account: String, _ present: Bool) {
-        if present { BATSettings.store.set(true, forKey: "keychain.present." + account) }
-        else { BATSettings.store.removeObject(forKey: "keychain.present." + account) }
+        if present { LidveroSettings.store.set(true, forKey: "keychain.present." + account) }
+        else { LidveroSettings.store.removeObject(forKey: "keychain.present." + account) }
     }
 
     private static func cacheStore(_ account: String, _ value: String?) {
@@ -396,15 +415,33 @@ enum Keychain {
             EventLog.log(event: "keychain_delete_failed", fields: ["account": account, "status": Int(status)])
             return false
         }
+        // Tombstone: the pre-rename copy is never deleted, so without this the
+        // fallback would resurrect a secret the owner just cleared. Set on
+        // successful delete, cleared by any successful store (setValue).
+        LidveroSettings.store.set(true, forKey: "keychain.deleted." + account)
         cacheStore(account, nil)
         return true
     }
 
+    /// Primary fetch with pre-rename fallback: new service first; on absent,
+    /// copy the com.bat.app value into the new service (never deleting the
+    /// old copy) and serve it. Copy failure serves the old value uncached so
+    /// the next read retries. Tombstoned (owner-cleared) accounts never fall back.
+    private static func fetchWithBatFallback(_ account: String) -> (value: String?, status: OSStatus, cacheable: Bool) {
+        let (value, status) = fetchTyped(service: service, account: account)
+        if status == errSecSuccess { return (value, status, true) }
+        if status != errSecItemNotFound { return (nil, status, false) }
+        if LidveroSettings.store.bool(forKey: "keychain.deleted." + account) { return (nil, errSecItemNotFound, true) }
+        let (batValue, batStatus) = fetchTyped(service: batService, account: account)
+        guard batStatus == errSecSuccess, let batValue else { return (nil, batStatus, batStatus == errSecItemNotFound) }
+        let copied = setValue(batValue, account: account)
+        return (batValue, errSecSuccess, copied)
+    }
+
     static func password() -> String? {
         cachedFetch(account) {
-            let (value, status) = fetchTyped(service: service, account: account)
-            if status == errSecSuccess { return (value, status, true) }
-            if status != errSecItemNotFound { return (nil, status, false) }
+            let primary = fetchWithBatFallback(account)
+            if primary.value != nil || primary.status != errSecItemNotFound { return primary }
             let (legacy, legacyStatus) = fetchTyped(service: legacyService, account: account)
             guard legacyStatus == errSecSuccess, let legacy else { return (nil, legacyStatus, legacyStatus == errSecItemNotFound) }
             let copied = setValue(legacy, account: account)
@@ -421,10 +458,7 @@ enum Keychain {
     }
 
     static func telegramToken() -> String? {
-        cachedFetch(telegramAccount) {
-            let (value, status) = fetchTyped(service: service, account: telegramAccount)
-            return (value, status, status == errSecSuccess || status == errSecItemNotFound)
-        }
+        cachedFetch(telegramAccount) { fetchWithBatFallback(telegramAccount) }
     }
 
     @discardableResult
@@ -434,10 +468,7 @@ enum Keychain {
     }
 
     static func ntfyTopic() -> String? {
-        cachedFetch(ntfyTopicAccount) {
-            let (value, status) = fetchTyped(service: service, account: ntfyTopicAccount)
-            return (value, status, status == errSecSuccess || status == errSecItemNotFound)
-        }
+        cachedFetch(ntfyTopicAccount) { fetchWithBatFallback(ntfyTopicAccount) }
     }
 
     @discardableResult
@@ -464,7 +495,10 @@ enum Keychain {
             kSecAttrSynchronizable as String: false,
         ]
         let updStatus = SecItemUpdate(base as CFDictionary, update as CFDictionary)
-        if updStatus == errSecSuccess { cacheStore(account, value); return true }
+        if updStatus == errSecSuccess {
+            LidveroSettings.store.removeObject(forKey: "keychain.deleted." + account) // a live store clears any tombstone
+            cacheStore(account, value); return true
+        }
         if updStatus != errSecItemNotFound {
             EventLog.log(event: "keychain_update_failed", fields: ["status": Int(updStatus)])
         }
@@ -477,6 +511,7 @@ enum Keychain {
             EventLog.log(event: "keychain_add_failed", fields: ["status": Int(addStatus)])
             return false
         }
+        LidveroSettings.store.removeObject(forKey: "keychain.deleted." + account) // a live store clears any tombstone
         cacheStore(account, value)
         return true
     }
@@ -513,25 +548,32 @@ enum EventLog {
         if let fileURLOverride { return fileURLOverride }
         if let resolvedFileURL { return resolvedFileURL }
 #if DEBUG
-        if let dirPath = ProcessInfo.processInfo.environment["BAT_LOG_DIR"] {
+        if let dirPath = ProcessInfo.processInfo.environment["LIDVERO_LOG_DIR"] ?? ProcessInfo.processInfo.environment["BAT_LOG_DIR"] {
             let dir = URL(fileURLWithPath: dirPath)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             return dir.appendingPathComponent("events.jsonl")
         }
 #endif
         let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
-        let dir = library.appendingPathComponent("Logs/BAT", isDirectory: true)
+        let dir = library.appendingPathComponent("Logs/Lidvero", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path) // tighten pre-existing dirs too
-        let bat = dir.appendingPathComponent("events.jsonl")
-        // One-time move of the legacy Sentinel log (best-effort, never blocks).
-        let legacy = library.appendingPathComponent("Logs/Sentinel/events.jsonl")
-        if FileManager.default.fileExists(atPath: legacy.path), !FileManager.default.fileExists(atPath: bat.path) {
-            try? FileManager.default.moveItem(at: legacy, to: bat)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: bat.path)
+        let dest = dir.appendingPathComponent("events.jsonl")
+        // One-time copy-if-absent of the pre-rename log, then the legacy
+        // Sentinel log — priority BAT > Sentinel (best-effort, never blocks;
+        // originals kept so a failed copy can never orphan history).
+        if !FileManager.default.fileExists(atPath: dest.path) {
+            for name in ["BAT", "Sentinel"] {
+                let legacy = library.appendingPathComponent("Logs/\(name)/events.jsonl")
+                if FileManager.default.fileExists(atPath: legacy.path) {
+                    try? FileManager.default.copyItem(at: legacy, to: dest)
+                    try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dest.path)
+                    break
+                }
+            }
         }
-        resolvedFileURL = bat
-        return bat
+        resolvedFileURL = dest
+        return dest
     }
 
     static func log(checkID: String? = nil, event: String, fields: [String: Any] = [:]) {

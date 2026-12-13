@@ -34,9 +34,9 @@ cd "$REPO_ROOT" || exit 1
 CHAOS_SUITE=com.bat.chaos1
 CHAOS_LOG_DIR=/tmp/bat-chaos1-logs
 REAL_HOME=$HOME
-REAL_PLIST="$REAL_HOME/Library/Preferences/com.bat.app.plist"
-REAL_EVENTS="$REAL_HOME/Library/Logs/BAT/events.jsonl"
-REAL_JOURNAL="$REAL_HOME/Library/Logs/BAT/sleepdisabled-owned.json"
+REAL_PLIST="$REAL_HOME/Library/Preferences/com.lidvero.app.plist"
+REAL_EVENTS="$REAL_HOME/Library/Logs/Lidvero/events.jsonl"
+REAL_JOURNAL="$REAL_HOME/Library/Logs/Lidvero/sleepdisabled-owned.json"
 REPORT="$REPO_ROOT/docs/CHAOS-PROCESS.md"
 
 # Binary: $BAT_BIN, else $BAT_SCRATCH_PATH/debug (default .build-chaos/debug,
@@ -47,8 +47,8 @@ REPORT="$REPO_ROOT/docs/CHAOS-PROCESS.md"
 BIN="${BAT_BIN:-}"
 SCRATCH="${BAT_SCRATCH_PATH:-$REPO_ROOT/.build-chaos}"
 if [ -z "$BIN" ]; then
-    if [ -x "$SCRATCH/debug/BAT" ]; then BIN="$SCRATCH/debug/BAT"
-    elif [ -x "$REPO_ROOT/.build/debug/BAT" ]; then BIN="$REPO_ROOT/.build/debug/BAT"
+    if [ -x "$SCRATCH/debug/Lidvero" ]; then BIN="$SCRATCH/debug/Lidvero"
+    elif [ -x "$REPO_ROOT/.build/debug/Lidvero" ]; then BIN="$REPO_ROOT/.build/debug/Lidvero"
     fi
 fi
 
@@ -79,8 +79,8 @@ cleanup() {
     rm -f "$REAL_HOME/Library/Preferences/$CHAOS_SUITE.plist" 2>/dev/null
     # selftest() forces suite com.bat.app.selftest (wiped by the app on clean
     # exit; a killed selftest can leave it behind — chaos litter only).
-    defaults delete com.bat.app.selftest >/dev/null 2>&1
-    rm -f "$REAL_HOME/Library/Preferences/com.bat.app.selftest.plist" 2>/dev/null
+    defaults delete com.lidvero.app.selftest >/dev/null 2>&1
+    rm -f "$REAL_HOME/Library/Preferences/com.lidvero.app.selftest.plist" 2>/dev/null
     case "$CHAOS_LOG_DIR" in                          # exact-path guard before rm -rf
         /tmp/bat-chaos1-logs) rm -rf "$CHAOS_LOG_DIR" ;;
         *) printf 'cleanup: refusing unexpected CHAOS_LOG_DIR=%s\n' "$CHAOS_LOG_DIR" >&2 ;;
@@ -94,7 +94,7 @@ hash_of() {  # hash_of <path> -> sha256 hex or "absent"
 
 # Live-export hash of the REAL suite via cfprefsd: catches suite changes the
 # plist file hash can miss while cfprefsd holds unflushed state.
-suite_hash() { defaults export com.bat.app - 2>/dev/null | shasum -a 256 | awk '{print $1}'; }
+suite_hash() { defaults export com.lidvero.app - 2>/dev/null | shasum -a 256 | awk '{print $1}'; }
 
 # Real-events guard: OK when unchanged, or only grown by appends with intact
 # prefix and no chaos markers — the owner's own running BAT appends check
@@ -191,9 +191,9 @@ write_report() {
         printf -- '- Date (UTC): %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
         printf -- '- Binary: `%s`\n' "${BIN:-<none found>}"
         printf -- '- Isolation: `BAT_DEFAULTS_SUITE=%s BAT_LOG_DIR=%s` on every BAT invocation\n' "$CHAOS_SUITE" "$CHAOS_LOG_DIR"
-        printf -- '- Pre-existing BAT processes at start: %s (`pgrep -x BAT`)\n' "$PRE_BAT"
+        printf -- '- Pre-existing BAT processes at start: %s (`pgrep -x Lidvero`)\n' "$PRE_BAT"
         printf -- '- Real state mutated during run: %s\n' "$mutated"
-        printf -- '- Real com.bat.app defaults-export sha256 before/after: `%s` / `%s`\n' "$REAL_SUITE_BEFORE" "$after_suite"
+        printf -- '- Real com.lidvero.app defaults-export sha256 before/after: `%s` / `%s`\n' "$REAL_SUITE_BEFORE" "$after_suite"
         printf -- '- Real plist sha256 before/after: `%s` / `%s`\n' "$REAL_HASH_BEFORE" "$after_plist"
         printf -- '- Real events sha256 before/after: `%s` / `%s`\n' "$REAL_HASH_BEFORE_EVENTS" "$after_events"
         printf -- '- Real events guard: %s\n' "$EVENTS_NOTE"
@@ -227,14 +227,14 @@ REAL_HASH_BEFORE_EVENTS=$(hash_of "$REAL_EVENTS")
 REAL_EVENTS_SIZE_BEFORE=$(stat -f '%z' "$REAL_EVENTS" 2>/dev/null || echo 0)
 REAL_JOURNAL_BEFORE=$(hash_of "$REAL_JOURNAL")
 REAL_SUITE_BEFORE=$(suite_hash)
-PRE_BAT=$(pgrep -x BAT 2>/dev/null | wc -l | tr -d ' ')
+PRE_BAT=$(pgrep -x Lidvero 2>/dev/null | wc -l | tr -d ' ')
 printf 'CHAOS MONKEY 1 -- binary: %s (pre-existing BAT pids: %s)\n' "${BIN:-<none>}" "$PRE_BAT"
-printf 'real com.bat.app defaults-export sha256(before): %s\n' "$REAL_SUITE_BEFORE"
+printf 'real com.lidvero.app defaults-export sha256(before): %s\n' "$REAL_SUITE_BEFORE"
 
 GATE_DETAIL="not run"; BUG_DETAIL="none recorded"; GATE_OK=0; EVENTS_OK=1; EVENTS_NOTE="not checked"
 
 if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
-    record T0 FAIL "no BAT binary found (looked in \$BAT_BIN, $SCRATCH/debug/BAT, .build/debug/BAT; .build/release deliberately NOT used — release ignores BAT_DEFAULTS_SUITE); run 'swift build --scratch-path $SCRATCH' first"
+    record T0 FAIL "no BAT binary found (looked in \$BAT_BIN, $SCRATCH/debug/Lidvero, .build/debug/Lidvero; .build/release deliberately NOT used — release ignores BAT_DEFAULTS_SUITE); run 'swift build --scratch-path $SCRATCH' first"
     GATE_DETAIL="FAIL: binary missing."
     BUG_DETAIL="Repro: missing binary, run scripts/chaos-process.sh -> T0 FAIL as designed. Not a BAT bug."
 else
@@ -273,7 +273,7 @@ else
     [ -n "$chaos_phone" ] \
         && gate_problems="${gate_problems}chaos1 suite already has phoneAddress='$chaos_phone' (not fresh/separate); "
     [ "$(hash_of "$REAL_PLIST")" != "$REAL_HASH_BEFORE" ] \
-        && gate_problems="${gate_problems}real com.bat.app.plist hash changed during chaos status; "
+        && gate_problems="${gate_problems}real com.lidvero.app.plist hash changed during chaos status; "
     events_intact || gate_problems="${gate_problems}real events guard failed during chaos status ($EVENTS_NOTE); "
     [ "$(hash_of "$REAL_JOURNAL")" != "$REAL_JOURNAL_BEFORE" ] \
         && gate_problems="${gate_problems}real pmset journal changed during chaos status; "
@@ -313,7 +313,7 @@ if [ "$GATE_OK" -eq 1 ]; then
     [ "$ws_ev" = "ABSENT" ] && GUI_BLOCK="no WindowServer process (pgrep -x WindowServer empty)"
     [ -z "$GUI_BLOCK" ] && [ "$gui_ev" = "FAIL" ] && GUI_BLOCK="no gui launchd domain (launchctl print gui/$(id -u) failed)"
     if [ -z "$GUI_BLOCK" ] && [ "$PRE_BAT" -gt 0 ]; then
-        GUI_BLOCK="pre-existing BAT instance(s) running (pgrep -x BAT=$PRE_BAT at preflight) hold the singleton instance lock; GUI spawns exit 0 'BAT already running' — quit the other BAT instance and re-run"
+        GUI_BLOCK="pre-existing BAT instance(s) running (pgrep -x Lidvero=$PRE_BAT at preflight) hold the singleton instance lock; GUI spawns exit 0 'BAT already running' — quit the other BAT instance and re-run"
     fi
     GUI_EVIDENCE="WindowServer=$ws_ev, launchctl gui/$(id -u)=$gui_ev, pre-existing BAT pids=$PRE_BAT"
     if [ -n "$GUI_BLOCK" ]; then
@@ -337,7 +337,7 @@ if [ "$GATE_OK" -eq 1 ]; then
     spawn_gui "$LOGDIR/t1-relaunch.log"; relaunch_pid=$GUI_PID
     sleep 2; alive "$relaunch_pid" || t1_ok=0
     status_sane || t1_ok=0
-    pgrep_now=$(pgrep -x BAT 2>/dev/null | wc -l | tr -d ' ')
+    pgrep_now=$(pgrep -x Lidvero 2>/dev/null | wc -l | tr -d ' ')
     if [ "$t1_ok" -eq 1 ]; then
         record T1 PASS "3 rapid GUI spawns -> 1 survivor (kill-9'd), losers exited:$loser_exits ; relaunch alive, status sane; pgrep BAT=$pgrep_now"
     else
@@ -506,10 +506,10 @@ if [ "$(hash_of "$REAL_PLIST")" = "$REAL_HASH_BEFORE" ] \
     && [ "$EVENTS_OK" -eq 1 ] \
     && [ "$(hash_of "$REAL_JOURNAL")" = "$REAL_JOURNAL_BEFORE" ] \
     && [ "$(suite_hash)" = "$REAL_SUITE_BEFORE" ]; then
-    record T7 PASS "real com.bat.app defaults-export sha256 unchanged before=$REAL_SUITE_BEFORE after=$(suite_hash); real plist + pmset journal hashes unchanged; $EVENTS_NOTE"
+    record T7 PASS "real com.lidvero.app defaults-export sha256 unchanged before=$REAL_SUITE_BEFORE after=$(suite_hash); real plist + pmset journal hashes unchanged; $EVENTS_NOTE"
 else
     record T7 FAIL "REAL STATE MUTATED despite env isolation: suiteExport $(suite_hash) (was $REAL_SUITE_BEFORE); plist $(hash_of "$REAL_PLIST") (was $REAL_HASH_BEFORE); $EVENTS_NOTE (events hash $(hash_of "$REAL_EVENTS") was $REAL_HASH_BEFORE_EVENTS); journal $(hash_of "$REAL_JOURNAL") (was $REAL_JOURNAL_BEFORE)"
-    [ "$BUG_DETAIL" = "none recorded" ] && BUG_DETAIL="BUG (isolation leak): real state changed during chaos run (see T7 hashes above). Repro: scripts/chaos-process.sh; compare sha256 of defaults export com.bat.app, ~/Library/Preferences/com.bat.app.plist and ~/Library/Logs/BAT/events.jsonl before/after."
+    [ "$BUG_DETAIL" = "none recorded" ] && BUG_DETAIL="BUG (isolation leak): real state changed during chaos run (see T7 hashes above). Repro: scripts/chaos-process.sh; compare sha256 of defaults export com.lidvero.app, ~/Library/Preferences/com.lidvero.app.plist and ~/Library/Logs/Lidvero/events.jsonl before/after."
 fi
 
 if [ -n "$EVIDENCE" ]; then

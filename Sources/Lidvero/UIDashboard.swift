@@ -407,7 +407,7 @@ final class DashboardPanelViewController: NSViewController {
                 r.pillTint = .systemGray
                 r.pillSymbolName = "moon.zzz.fill"
                 r.pillAccessibilityLabel = snoozedUntilText().isEmpty
-                    ? "BAT, snoozed" : UICopy.StatusMenu.a11ySnoozed(until: snoozedUntilText())
+                    ? "Lidvero, snoozed" : UICopy.StatusMenu.a11ySnoozed(until: snoozedUntilText())
                 r.pillAccessibilityHelp = UICopy.Dashboard.statusSnoozedNoTime
                 r.protectionText = snoozedUntilText().isEmpty
                     ? UICopy.Dashboard.statusSnoozedNoTime
@@ -607,16 +607,16 @@ final class DashboardPanelViewController: NSViewController {
                 A11y.announce(UICopy.StatusMenu.announcementAlarming)
                 return
             case .checking:
-                A11y.announce("BAT is checking your phone.")
+                A11y.announce("Lidvero is checking your phone.")
                 return
             case .recovering:
-                A11y.announce("BAT is wrapping up.")
+                A11y.announce("Lidvero is wrapping up.")
                 return
             default:
                 break
             }
             if prev.state == .alarming {
-                A11y.announce("BAT siren stopped.") // no UICopy string exists
+                A11y.announce("Lidvero siren stopped.") // no UICopy string exists
                 return
             }
             if prev.state == .warning, engine.state != .warning {
@@ -630,14 +630,14 @@ final class DashboardPanelViewController: NSViewController {
         if engine.snoozed != prev.snoozed {
             if engine.snoozed {
                 let until = snoozedUntilText()
-                A11y.announce(until.isEmpty ? "BAT snoozed — protection off." : "BAT snoozed until \(until) — protection off.")
+                A11y.announce(until.isEmpty ? "Lidvero snoozed — protection off." : "Lidvero snoozed until \(until) — protection off.")
             } else {
-                A11y.announce(engine.armed ? "BAT snooze ended — protection on." : "BAT snooze cleared — protection off.")
+                A11y.announce(engine.armed ? "Lidvero snooze ended — protection on." : "Lidvero snooze cleared — protection off.")
             }
             return
         }
         if engine.armed != prev.armed {
-            A11y.announce(engine.armed ? "BAT protection on." : "BAT protection off.")
+            A11y.announce(engine.armed ? "Lidvero protection on." : "Lidvero protection off.")
         }
     }
 
@@ -646,7 +646,7 @@ final class DashboardPanelViewController: NSViewController {
     // Height AppKit will actually draw the text at. NSString boundingRect
     // under-measures wrapping NSTextField labels by ~1pt per line (the
     // cell's line height runs taller than font leading), so a 7-line caption
-    // overflowed 7pt into the phone line below it — found via `bat uishot`
+    // overflowed 7pt into the phone line below it — found via `lidvero uishot`
     // (2026-12-13). cellSize(forBounds:) is the cell's own measure, the same
     // code path the draw uses. A scratch label keeps live texts (mid
     // cross-fade) untouched.
@@ -708,7 +708,7 @@ final class DashboardPanelViewController: NSViewController {
         // every wrapped text block has been measured).
         // Row 1 wraps the snooze button onto its own row when the armed
         // title ("Turn protection off for 60 minutes") + snooze would
-        // overflow the fixed popover width (found via `bat uishot`).
+        // overflow the fixed popover width (found via `lidvero uishot`).
         let snoozeWraps = armButton.frame.width + UITheme.spacingS + snoozeButton.frame.width > contentWidth
 
         var y = 12 + headerHeight + UITheme.spacingS

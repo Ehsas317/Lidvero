@@ -20,7 +20,7 @@ set -u
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_DIR" || exit 1
 SCRATCH="${BAT_SCRATCH_PATH:-$REPO_DIR/.build-chaos}"
-BIN="${BAT_BIN:-$SCRATCH/debug/BAT}"
+BIN="${BAT_BIN:-$SCRATCH/debug/Lidvero}"
 SUITE="com.bat.chaos2"
 LOGDIR="/tmp/bat-chaos2-logs"
 LOGFILE="$LOGDIR/events.jsonl"
@@ -37,7 +37,7 @@ note_skip() { echo "SKIP $1 — $2"; }
 # An externally supplied $BAT_BIN is never rebuilt in place; stale = SETUP error.
 if [ ! -x "$BIN" ] || [ -n "$(find "$REPO_DIR/Sources" -name '*.swift' -newer "$BIN" -print -quit 2>/dev/null)" ] || [ "$REPO_DIR/Package.swift" -nt "$BIN" ]; then
   if [ -n "${BAT_BIN:-}" ]; then
-    echo "FAIL SETUP — BAT_BIN=$BIN is missing or older than Sources (chaos suites must test a fresh DEBUG build). Rebuild it or unset BAT_BIN to use $SCRATCH/debug/BAT"; exit 1
+    echo "FAIL SETUP — BAT_BIN=$BIN is missing or older than Sources (chaos suites must test a fresh DEBUG build). Rebuild it or unset BAT_BIN to use $SCRATCH/debug/Lidvero"; exit 1
   fi
   if [ -z "${DEVELOPER_DIR:-}" ] && [ -d /Applications/Xcode.app/Contents/Developer ]; then export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer; fi
   echo "== building BAT (swift build --scratch-path $SCRATCH, debug) =="
@@ -51,17 +51,17 @@ if ! strings "$BIN" 2>/dev/null | grep -q "BAT_DEFAULTS_SUITE"; then
 fi
 # Journal preflight (audit H2): never run chaos while a live app holds the
 # pmset journal — transient controllers could clear its hold.
-JOURNAL="$HOME/Library/Logs/BAT/sleepdisabled-owned.json"
+JOURNAL="$HOME/Library/Logs/Lidvero/sleepdisabled-owned.json"
 if [ -e "$JOURNAL" ]; then
   echo "ABORT — real pmset journal exists ($JOURNAL): quit BAT / clear its hold before chaos runs"; exit 1
 fi
 
-real_hash() { defaults read com.bat.app 2>/dev/null | sort | shasum -a 256 | awk '{print $1}'; }
+real_hash() { defaults read com.lidvero.app 2>/dev/null | sort | shasum -a 256 | awk '{print $1}'; }
 # Live-export hash via cfprefsd: catches suite changes the plist/`defaults
 # read` hashes can miss while cfprefsd holds unflushed state.
-real_suite_hash() { defaults export com.bat.app - 2>/dev/null | shasum -a 256 | awk '{print $1}'; }
-real_events_size() { stat -f '%z' "$HOME/Library/Logs/BAT/events.jsonl" 2>/dev/null || echo 0; }
-real_events_hash() { if [ -f "$HOME/Library/Logs/BAT/events.jsonl" ]; then shasum -a 256 "$HOME/Library/Logs/BAT/events.jsonl" | awk '{print $1}'; else echo absent; fi; }
+real_suite_hash() { defaults export com.lidvero.app - 2>/dev/null | shasum -a 256 | awk '{print $1}'; }
+real_events_size() { stat -f '%z' "$HOME/Library/Logs/Lidvero/events.jsonl" 2>/dev/null || echo 0; }
+real_events_hash() { if [ -f "$HOME/Library/Logs/Lidvero/events.jsonl" ]; then shasum -a 256 "$HOME/Library/Logs/Lidvero/events.jsonl" | awk '{print $1}'; else echo absent; fi; }
 REAL_HASH_BEFORE="$(real_hash)"
 REAL_SUITE_HASH_BEFORE="$(real_suite_hash)"
 REAL_EVENTS_SIZE_BEFORE="$(real_events_size)"
@@ -71,7 +71,7 @@ REAL_EVENTS_HASH_BEFORE="$(real_events_hash)"
 # BAT appends check events legitimately; that is not chaos damage. Shrink,
 # prefix mutation, or marker appends FAIL loudly.
 events_intact() {  # sets EVENTS_NOTE; 0 = intact, 1 = damaged
-  local f="$HOME/Library/Logs/BAT/events.jsonl" sz hash
+  local f="$HOME/Library/Logs/Lidvero/events.jsonl" sz hash
   sz="$(real_events_size)"; hash="$(real_events_hash)"
   if [ "$hash" = "$REAL_EVENTS_HASH_BEFORE" ]; then EVENTS_NOTE="real events.jsonl unchanged"; return 0; fi
   if [ "$sz" -ge "$REAL_EVENTS_SIZE_BEFORE" ] \
@@ -93,8 +93,8 @@ cleanup_all() {
   rm -f "$HOME/Library/Preferences/$SUITE.plist" 2>/dev/null
   # selftest() forces suite com.bat.app.selftest (app wipes it on clean exit;
   # a killed selftest can leave it behind — clean it up, chaos litter only).
-  defaults delete com.bat.app.selftest >/dev/null 2>&1
-  rm -f "$HOME/Library/Preferences/com.bat.app.selftest.plist" 2>/dev/null
+  defaults delete com.lidvero.app.selftest >/dev/null 2>&1
+  rm -f "$HOME/Library/Preferences/com.lidvero.app.selftest.plist" 2>/dev/null
 }
 trap 'cleanup_all; exit 130' INT TERM
 
@@ -111,8 +111,8 @@ ensure_logfile() {
 }
 
 echo "== CHAOS-CONFIG (suite=$SUITE logdir=$LOGDIR bin=$BIN) =="
-echo "real com.bat.app hash(before): $REAL_HASH_BEFORE"
-echo "real com.bat.app defaults-export sha256(before): $REAL_SUITE_HASH_BEFORE"
+echo "real com.lidvero.app hash(before): $REAL_HASH_BEFORE"
+echo "real com.lidvero.app defaults-export sha256(before): $REAL_SUITE_HASH_BEFORE"
 
 # ---------- SETUP probe: binary must honor BAT_DEFAULTS_SUITE ----------
 # Seed a sentinel phone into the CHAOS suite only; `status` under the chaos
@@ -296,7 +296,7 @@ EVENTS_OK=1; events_intact || EVENTS_OK=0
 cleanup_all
 cleanup_note="chaos2 domain deleted (plist removed), logdir removed"
 if [ "$(real_hash)" = "$REAL_HASH_BEFORE" ] && [ "$REAL_SUITE_HASH_AFTER" = "$REAL_SUITE_HASH_BEFORE" ] && [ "$EVENTS_OK" -eq 1 ]; then
-  note_pass "FINAL" "real com.bat.app hash unchanged before=$REAL_HASH_BEFORE after=$REAL_HASH_AFTER; real suite defaults-export sha256 before=$REAL_SUITE_HASH_BEFORE after=$REAL_SUITE_HASH_AFTER; $EVENTS_NOTE; $cleanup_note"
+  note_pass "FINAL" "real com.lidvero.app hash unchanged before=$REAL_HASH_BEFORE after=$REAL_HASH_AFTER; real suite defaults-export sha256 before=$REAL_SUITE_HASH_BEFORE after=$REAL_SUITE_HASH_AFTER; $EVENTS_NOTE; $cleanup_note"
 else
   note_fail "FINAL" "REAL STATE CHANGED hashBefore=$REAL_HASH_BEFORE hashAfter=$REAL_HASH_AFTER suiteExportBefore=$REAL_SUITE_HASH_BEFORE suiteExportAfter=$REAL_SUITE_HASH_AFTER $EVENTS_NOTE"
 fi

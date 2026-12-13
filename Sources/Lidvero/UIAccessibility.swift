@@ -1,6 +1,6 @@
 import AppKit
 
-/// Dependency-free accessibility helpers for BAT's AppKit UI.
+/// Dependency-free accessibility helpers for Lidvero's AppKit UI.
 /// Call on the main thread (all AppKit view mutation belongs there).
 /// Nothing in UI.swift calls these yet — see docs/UI-A11Y-AUDIT.md for the
 /// exact wiring instructions. Adding this file changes no behaviour.
@@ -33,7 +33,7 @@ enum A11y {
 
     /// Set an explicit VoiceOver linear-navigation order for `views`,
     /// inferred to live in their shared superview (the common case in
-    /// BAT: the dashboard root view and the settings document view both
+    /// Lidvero: the dashboard root view and the settings document view both
     /// hold their controls directly). AppKit's spelling of the ordering
     /// API is `accessibilityChildrenInNavigationOrder` (macOS 13+,
     /// `NSAccessibilityProtocols.h`: "ordered for linear navigation") —
@@ -87,7 +87,7 @@ enum A11y {
     /// Grow a control's frame symmetrically so both dimensions reach
     /// `atLeast` points, clamped inside its superview when it fits.
     /// Returns the new frame. Call before final layout or accept the
-    /// small growth: BAT's dashboard buttons are 26pt (UI.swift:360) and
+    /// small growth: Lidvero's dashboard buttons are 26pt (UI.swift:360) and
     /// most settings controls 20–24pt, so this adds ≤8pt.
     /// shortcut: stock controls expose no hit-test inset and `hitTest(_:)`
     /// cannot be overridden on an instance, so the frame (and with it the
@@ -158,27 +158,27 @@ enum A11y {
         case .idle:
             return armed
                 ? StatusPill(text: "ARMED", symbolName: "shield.fill",
-                             label: "BAT, armed and watching",
-                             help: "Protection on. BAT is watching your phone.")
+                             label: "Lidvero, armed and watching",
+                             help: "Protection on. Lidvero is watching your phone.")
                 : StatusPill(text: "NOT ARMED", symbolName: "shield",
-                             label: "BAT, not armed",
-                             help: "Protection off. Turn protection on to arm BAT.")
+                             label: "Lidvero, not armed",
+                             help: "Protection off. Turn protection on to arm Lidvero.")
         case .checking:
             return StatusPill(text: "CHECKING", symbolName: "magnifyingglass",
-                              label: "BAT, checking phone",
-                              help: "BAT is checking whether your phone is nearby.")
+                              label: "Lidvero, checking phone",
+                              help: "Lidvero is checking whether your phone is nearby.")
         case .warning:
             return StatusPill(text: "WARNING", symbolName: "exclamationmark.shield.fill",
-                              label: "BAT, warning — phone did not answer. Unlock to cancel.",
+                              label: "Lidvero, warning — phone did not answer. Unlock to cancel.",
                               help: "Unlock the Mac to cancel the warning.")
         case .alarming:
             return StatusPill(text: "ALARMING", symbolName: "exclamationmark.octagon.fill",
-                              label: "BAT, alarming — unlock the Mac to stop.",
+                              label: "Lidvero, alarming — unlock the Mac to stop.",
                               help: "Unlock the Mac to stop the alarm.")
         case .recovering:
             return StatusPill(text: "RECOVERING", symbolName: "arrow.clockwise",
-                              label: "BAT, recovering",
-                              help: "BAT is recovering after the previous alarm.")
+                              label: "Lidvero, recovering",
+                              help: "Lidvero is recovering after the previous alarm.")
         }
     }
 }

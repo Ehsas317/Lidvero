@@ -52,7 +52,7 @@ extension Engine {
     /// by any local process): never trusted alone. Schedules a corroborated
     /// re-check — still locked after the delay + CGSession confirms — then
     /// runs the phone check. Lock-with-lid-open is otherwise invisible to
-    /// BAT until the next trigger.
+    /// Lidvero until the next trigger.
     func handleScreenLockPush() { // internal: selftest drives it
         guard currentLockState() == true, state == .idle, !snoozed else { return }
         lockCheckWork?.cancel()
@@ -67,7 +67,7 @@ extension Engine {
         DispatchQueue.main.asyncAfter(deadline: .now() + screenLockCheckDelay, execute: work)
     }
 
-    /// System-clock jumps defeat BAT's Date-based maths (snooze, code
+    /// System-clock jumps defeat Lidvero's Date-based maths (snooze, code
     /// expiry, deadlines). Small NTP slews are ignored; a >120 s jump
     /// while locked+idle runs a check, elsewhere it is logged evidence.
     func handleClockChange(now: Date) { // internal: selftest drives it
@@ -97,7 +97,7 @@ extension Engine {
     /// Home tuple via SystemConfiguration (permission-free reads): primary
     /// interface + DHCP router/subnet/server. No SSID (Location-gated).
     private func currentNetworkTuple() -> NetworkTuple? {
-        guard let store = SCDynamicStoreCreate(nil, "BAT" as CFString, nil, nil),
+        guard let store = SCDynamicStoreCreate(nil, "Lidvero" as CFString, nil, nil),
               let global = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any],
               let iface = global["PrimaryInterface"] as? String else { return nil }
         let gateway = global["Router"] as? String ?? ""
@@ -461,8 +461,8 @@ extension Engine {
         guard let session = DASessionCreate(kCFAllocatorDefault) else { return }
         daSession = session
         let ref = Unmanaged.passUnretained(self).toOpaque()
-        DARegisterDiskAppearedCallback(session, nil, batDiskAppeared, ref)
-        DARegisterDiskDisappearedCallback(session, nil, batDiskDisappeared, ref)
+        DARegisterDiskAppearedCallback(session, nil, lidveroDiskAppeared, ref)
+        DARegisterDiskDisappearedCallback(session, nil, lidveroDiskDisappeared, ref)
         DASessionScheduleWithRunLoop(session, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
     }
 
@@ -476,7 +476,7 @@ extension Engine {
 }
 
 /// @convention(c) DiskArbitration appeared handler (captures nothing).
-private func batDiskAppeared(_ disk: DADisk?, _ context: UnsafeMutableRawPointer?) {
+private func lidveroDiskAppeared(_ disk: DADisk?, _ context: UnsafeMutableRawPointer?) {
     guard let disk, let context else { return }
     let engine = Unmanaged<Engine>.fromOpaque(context).takeUnretainedValue()
     guard let rawDesc = DADiskCopyDescription(disk) else { return }
@@ -489,7 +489,7 @@ private func batDiskAppeared(_ disk: DADisk?, _ context: UnsafeMutableRawPointer
 }
 
 /// @convention(c) DiskArbitration disappeared handler (captures nothing).
-private func batDiskDisappeared(_ disk: DADisk?, _ context: UnsafeMutableRawPointer?) {
+private func lidveroDiskDisappeared(_ disk: DADisk?, _ context: UnsafeMutableRawPointer?) {
     guard let context else { return }
     let engine = Unmanaged<Engine>.fromOpaque(context).takeUnretainedValue()
     var info: [String: String] = [:]

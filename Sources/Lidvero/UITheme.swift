@@ -1,6 +1,6 @@
 import AppKit
 
-// MARK: - Design tokens + control factories for BAT's AppKit UI
+// MARK: - Design tokens + control factories for Lidvero's AppKit UI
 //
 // A small, stateless layer extracted from the patterns already used in
 // UI.swift (DashboardViewController / SettingsWindowController): system
@@ -118,7 +118,7 @@ enum UITheme {
 
     // MARK: Window defaults (settings sheet) — conservative
 
-    /// Sets sensible behaviour for the BAT settings window without fighting
+    /// Sets sensible behaviour for the Lidvero settings window without fighting
     /// the caller: style bits are only added (never removed), and the minimum
     /// size only ever grows to the current settings floor (470×520).
     static func applyDefaults(to window: NSWindow, minSize: NSSize = NSSize(width: 470, height: 520)) {

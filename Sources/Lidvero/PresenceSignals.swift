@@ -269,7 +269,7 @@ enum PresenceSignals {
         lastSeenLock.lock()
         memoryLastSeen = now
         lastSeenLock.unlock()
-        BATSettings.store.set(now.timeIntervalSinceReferenceDate, forKey: lastSeenKey)
+        LidveroSettings.store.set(now.timeIntervalSinceReferenceDate, forKey: lastSeenKey)
     }
 
     /// Seconds since the phone was last confirmed present; `nil` if never
@@ -281,7 +281,7 @@ enum PresenceSignals {
         let memory = memoryLastSeen
         lastSeenLock.unlock()
         if let memory { return max(0, Date().timeIntervalSince(memory)) }
-        let store = BATSettings.store
+        let store = LidveroSettings.store
         guard store.object(forKey: lastSeenKey) != nil else { return nil }
         let raw = store.double(forKey: lastSeenKey)
         guard raw > 0 else { return nil }

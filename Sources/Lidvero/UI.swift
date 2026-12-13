@@ -74,12 +74,12 @@ final class UIController: NSObject {
         self.engine = engine
         super.init()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.length = 104 // fixed: widest title word + shield, no per-state jitter (audit #20-2)
+        statusItem.length = 148 // fixed: widest title word ("Lidvero setup"/"Lidvero chime") + shield, no per-state jitter (audit #20-2); was 104 for the 3-letter name
         if let button = statusItem.button {
             button.image = UIIdentity.menuBarImage(state: engine.state, armed: engine.armed, snoozed: engine.snoozed)
             button.imagePosition = .imageLeading
-            button.title = "BAT"
-            button.toolTip = "BAT — click for dashboard, right-click for menu"
+            button.title = "Lidvero"
+            button.toolTip = "Lidvero — click for dashboard, right-click for menu"
             button.setAccessibilityHelp("Click for dashboard, right-click for menu")
             button.target = self
             button.action = #selector(togglePopover)
@@ -95,10 +95,11 @@ final class UIController: NSObject {
         popover.behavior = .transient
         engine.onChange = { [weak self] in self?.refresh() }
         engine.onRecordingChange = { recording in
-            Interaction.announce(recording ? "BAT recording started. Buffering sound on this Mac." : "BAT recording stopped.")
+            Interaction.announce(recording ? "Lidvero recording started. Buffering sound on this Mac." : "Lidvero recording stopped.")
         }
         refresh()
-        if !UserDefaults.standard.bool(forKey: "bat.firstLaunchSeen") {
+        if !UserDefaults.standard.bool(forKey: "lidvero.firstLaunchSeen"), !UserDefaults.standard.bool(forKey: "bat.firstLaunchSeen") {
+            UserDefaults.standard.set(true, forKey: "lidvero.firstLaunchSeen")
             UserDefaults.standard.set(true, forKey: "bat.firstLaunchSeen")
             DispatchQueue.main.async { [weak self] in self?.togglePopover() } // first launch: show, don't hide (audit onboarding #8)
         }
@@ -114,10 +115,10 @@ final class UIController: NSObject {
            prevArmed != armedNow || prevSnoozed != snoozedNow {
             if !popover.isShown { // dashboard owns announcements while visible (audit #20-8)
                 var parts: [String] = []
-                if snoozedNow && !prevSnoozed { parts.append("BAT snoozed until \(snoozedUntilText(for: engine)) — protection off") }
-                if prevSnoozed && !snoozedNow { parts.append(armedNow ? "BAT snooze ended — protection on" : "BAT snooze cleared — protection off") }
+                if snoozedNow && !prevSnoozed { parts.append("Lidvero snoozed until \(snoozedUntilText(for: engine)) — protection off") }
+                if prevSnoozed && !snoozedNow { parts.append(armedNow ? "Lidvero snooze ended — protection on" : "Lidvero snooze cleared — protection off") }
                 if prevArmed != armedNow, prevSnoozed == snoozedNow {
-                    parts.append(armedNow ? "BAT is armed and watching for your phone." : "BAT protection is off.")
+                    parts.append(armedNow ? "Lidvero is armed and watching for your phone." : "Lidvero protection is off.")
                 }
                 if !parts.isEmpty { Interaction.announce(parts.joined(separator: " ")) }
             }
@@ -139,31 +140,31 @@ final class UIController: NSObject {
 
     private func statusItemTitleWord(for ds: DisplayState) -> String {
         switch ds {
-        case .alarming: return "BAT!!"
-        case .warning: return "BAT!"
-        case .snoozed: return "BAT zzz"
-        case .notEnrolled: return "BAT setup"
-        case .neverChecked: return "BAT ?"
-        case .unknown: return "BAT ?!"
-        case .screenLock: return "BAT lock"
-        case .notArmed: return "BAT off"
-        case .armedChime: return "BAT chime"
-        case .armedSiren: return "BAT on"
+        case .alarming: return "Lidvero!!"
+        case .warning: return "Lidvero!"
+        case .snoozed: return "Lidvero zzz"
+        case .notEnrolled: return "Lidvero setup"
+        case .neverChecked: return "Lidvero ?"
+        case .unknown: return "Lidvero ?!"
+        case .screenLock: return "Lidvero lock"
+        case .notArmed: return "Lidvero off"
+        case .armedChime: return "Lidvero chime"
+        case .armedSiren: return "Lidvero on"
         }
     }
 
     private func statusItemAccessibilityLabel(for ds: DisplayState) -> String {
         switch ds {
-        case .alarming: return "BAT!!, alarming"
-        case .warning: return "BAT!, warning"
-        case .snoozed: return "BAT zzz, snoozed until \(snoozedUntilText(for: engine))"
-        case .notEnrolled: return "BAT setup, phone not set up"
-        case .neverChecked: return "BAT ?, not checked yet"
-        case .unknown: return "BAT ?!, couldn't check phone"
-        case .screenLock: return "BAT lock, screen lock not immediate"
-        case .notArmed: return "BAT off, not armed"
-        case .armedChime: return "BAT chime, armed and watching (chime only)"
-        case .armedSiren: return "BAT on, armed and watching"
+        case .alarming: return "Lidvero!!, alarming"
+        case .warning: return "Lidvero!, warning"
+        case .snoozed: return "Lidvero zzz, snoozed until \(snoozedUntilText(for: engine))"
+        case .notEnrolled: return "Lidvero setup, phone not set up"
+        case .neverChecked: return "Lidvero ?, not checked yet"
+        case .unknown: return "Lidvero ?!, couldn't check phone"
+        case .screenLock: return "Lidvero lock, screen lock not immediate"
+        case .notArmed: return "Lidvero off, not armed"
+        case .armedChime: return "Lidvero chime, armed and watching (chime only)"
+        case .armedSiren: return "Lidvero on, armed and watching"
         }
     }
 
@@ -209,7 +210,7 @@ final class UIController: NSObject {
         menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Log…", action: #selector(openLog), keyEquivalent: "").target = self
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit BAT", action: #selector(quit), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Quit Lidvero", action: #selector(quit), keyEquivalent: "").target = self
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: 0), in: statusItem.button)
     }
 
@@ -242,10 +243,10 @@ final class UIController: NSObject {
     @objc private func quit() {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Quit BAT?"
-        alert.informativeText = "Protection stops until BAT is launched again."
+        alert.messageText = "Quit Lidvero?"
+        alert.informativeText = "Protection stops until Lidvero is launched again."
         alert.addButton(withTitle: "Keep protection")
-        alert.addButton(withTitle: "Quit BAT")
+        alert.addButton(withTitle: "Quit Lidvero")
         guard alert.runModal() == .alertSecondButtonReturn else { return }
         engine.shutdown(); NSApp.terminate(nil)
     }

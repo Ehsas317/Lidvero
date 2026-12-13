@@ -1,0 +1,72 @@
+# Lidvero — production-readiness tracker
+
+Goal: production-ready, smooth animation, A+ safety, perfect at its one job.
+Rule: nothing here is "done" without reproduced evidence (build output, test
+count, screenshot, probe).
+
+## In flight (agents)
+
+- [ ] Rename BAT → Lidvero (package, bundle id + migration, UI strings, scripts, CI)
+- [ ] Logo via ChatGPT/ego-lite (3 concepts → critique → refine → production vectors)
+- [ ] README rewrite + screenshots (ChatGPT via ego-lite) — agent done, lead audit done; commit after rename literals align
+- [ ] Motion/animation smoothness audit (specialist)
+- [ ] Safety follow-up: verify F1/F5 fixes, specs for F3/F4, memos F6/F7/F9 (security-reviewer)
+- [ ] Release-readiness audit (first-run, upgrade, uninstall, crash drills)
+- [ ] Debate: Turn 2 verdicts (A running, C pending), then Turn 3 (C proposes)
+
+## Safety backlog (from audits)
+
+- [ ] F3: recovered ALARMING journal — re-page-confirm before resuming siren (spec pending)
+- [ ] F4: persist executed-update-id BEFORE execution + synchronize; toggles idempotent
+- [ ] F6: code-gate destructive Telegram `/set` keys or clamp battery floor via Telegram
+- [ ] F7: record code — document as speed-bump; lengthen only if it becomes load-bearing
+- [ ] F9: cap peek-flap confirm restarts per episode
+- [ ] F2 (owner decision): identity-bind LAN/USB fusion or downgrade when lid marker set
+
+## Test backlog (must-fail coverage)
+
+- [ ] Alarming-state seam: battery-floor stop (S3), alarm-limit cap (S8) — extract tick
+- [ ] Snapshot: peek-escalate oracle strengthening (S12/S21), snooze-blocks-sensors (S16)
+- [ ] Unlocked-negative sweep for Wave-A/B handlers (S30)
+- [ ] External-display suppression arms (S22)
+
+## Energy backlog (measured by performance-optimizer)
+
+- [ ] Gate sensor streams by relevance (armed && locked-ish); ALS off while lid shut
+- [ ] Adaptive angle poll 1 Hz when stable (state c: ~4.1 → ~1.1 wakes/s)
+- [ ] Merge 60 s reapply+idle timers; skip UI refresh/HID read when popover hidden
+- [ ] Timer tolerances (hold 30 s tol 5; siren reapply tol 0.1)
+
+## Live hardware evidence
+
+- [x] **USB phone test (owner plugged Samsung phone, 2026-12-13)**: live registry entry `SAMSUNG_Android`, idVendor 0x04E8, idProduct 0x6860, bDeviceClass 0 (not mass-storage-excluded) → `isPhoneUSBEntry` matcher verified TRUE against real hardware; phone mounts no disk volume (no disk spam); plug logged (`device_plugged`), zero episodes from plug-in while unlocked; `usbProbeEnabled=0` (default off, nothing changed). Serial captured live — deliberately NOT committed; re-capture via ioreg anytime.
+- [ ] F2 fix input ready: bind USB corroboration to (idVendor, idProduct, serial) of the enrolled phone instead of name-substring match
+
+## Copy honesty catches (lead visual audits)
+
+- [ ] `setupHint` (UICopy) still claimed "Lidvero locks the Mac" + warn-first flow — false since no-self-lock/grace-0; replacement text sent to rename agent, verify in its return screenshot
+- [ ] Rename log migration gap: Logs/BAT → Logs/Lidvero chain (events.jsonl + episode.json) — flagged to rename agent
+
+## UX/animation backlog
+
+- [ ] CI-check: 14 px detail width, pill truncation ellipsis, popover 567→579 pt
+- [ ] Apply motion audit fixes (HID-read off refresh path / TTL cache)
+- [ ] Settings: unlock-pause row; age beside every last-check verdict (Turn 2 surviving fix)
+- [ ] `phone_found_weak` log-only measurement (Turn 1 surviving feature, Phase 1)
+
+## Release mechanics
+
+- [ ] Commit + CI green + DMG from renamed tree; verify checksum/codesign/MenuBar assets
+- [ ] README literal alignment (BAT_* env vars, log paths, identity name) post-rename
+- [ ] Recapture screenshots showing Lidvero build
+- [ ] Uninstall doc (login item, sudoers rule, logs)
+- [ ] Signing: parked by owner (scripts ready; Developer ID + notarize when wanted)
+
+## Verification ledger
+
+| Date       | Check                                                       | Result                              |
+| ---------- | ----------------------------------------------------------- | ----------------------------------- |
+| 2026-12-13 | Release WAE build + selftest (pre-rename HEAD)              | 186 PASS / 0 FAIL, CI green         |
+| 2026-12-13 | DMG `dd1daa1f…` checksum/codesign/assets                    | VALID (via copy; Finder mount race) |
+| 2026-12-13 | Renamed `Lidvero` binary build + selftest (mid-rename tree) | Build complete; 186 PASS / 0 FAIL   |
+| 2026-12-13 | README image links (6) resolve; set size                    | All OK; 564K total                  |

@@ -18,7 +18,7 @@ import CoreMediaIO
 /// than pretending to watch a camera it cannot see.
 final class CmioObserver {
     /// True when a device is open somewhere OTHER than this process.
-    /// `gone` is true while BAT's own recorder holds the mic, so the
+    /// `gone` is true while Lidvero's own recorder holds the mic, so the
     /// in-process flag has to be excluded.
     static func isActiveElsewhere(runningSomewhere: Bool, runningHere: Bool) -> Bool {
         runningSomewhere && !runningHere

@@ -162,7 +162,18 @@ final class LidController {
     private var selectorHold = false
     private var didApplyHold = false
     private var pmsetJournalURL: URL {
-        URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Logs/BAT/sleepdisabled-owned.json")
+        let dest = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Logs/Lidvero/sleepdisabled-owned.json")
+        // One-time copy-if-absent of the ownership journal stranded by the
+        // rename, so a dead pre-rename instance's pmset bit still reconciles.
+        if !FileManager.default.fileExists(atPath: dest.path) {
+            let legacy = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Logs/BAT/sleepdisabled-owned.json")
+            if FileManager.default.fileExists(atPath: legacy.path) {
+                try? FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                try? FileManager.default.copyItem(at: legacy, to: dest)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dest.path)
+            }
+        }
+        return dest
     }
 
     func setLidSleep(disabled: Bool) -> kern_return_t {
@@ -267,13 +278,16 @@ final class LidController {
     }
 
     /// One-time sudoers rule presence (installed by `installPmsetRule()` /
-    /// `bat install-hold`). Presence of the visudo-checked file is the
-    /// signal; runtime code never prompts (`sudo -n` only).
+    /// `lidvero install-hold`). Presence of the visudo-checked file is the
+    /// signal; runtime code never prompts (`sudo -n` only). The pre-rename
+    /// /etc/sudoers.d/bat path also counts: its rule is identical, so an
+    /// existing install never re-prompts just because of the rename.
     func pmsetRuleInstalled() -> Bool {
-        FileManager.default.fileExists(atPath: "/etc/sudoers.d/bat")
+        FileManager.default.fileExists(atPath: "/etc/sudoers.d/lidvero")
+            || FileManager.default.fileExists(atPath: "/etc/sudoers.d/bat")
     }
 
-    /// Install /etc/sudoers.d/bat behind ONE admin prompt (AlwaysOn pattern,
+    /// Install /etc/sudoers.d/lidvero behind ONE admin prompt (AlwaysOn pattern,
     /// MIT): exactly two passwordless commands for this user —
     /// `pmset -a disablesleep 1|0` — visudo-checked, mode 0440 root:wheel.
     /// Trade-off (documented by Insomnia/AlwaysOn): any process running as
@@ -306,8 +320,8 @@ final class LidController {
             return false
         }
         let rule = "\(user) ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 1, /usr/bin/pmset -a disablesleep 0"
-        let shell = "t=$(/usr/bin/mktemp) && /usr/bin/printf '%s\\n' '\(rule)' > $t && /usr/sbin/visudo -cf $t >/dev/null && /usr/bin/install -m 0440 -o root -g wheel $t /etc/sudoers.d/bat; s=$?; /bin/rm -f $t; exit $s"
-        let prompt = "BAT needs your password once to prevent sleep with the lid closed. It installs a rule allowing only two exact pmset commands."
+        let shell = "t=$(/usr/bin/mktemp) && /usr/bin/printf '%s\\n' '\(rule)' > $t && /usr/sbin/visudo -cf $t >/dev/null && /usr/bin/install -m 0440 -o root -g wheel $t /etc/sudoers.d/lidvero; s=$?; /bin/rm -f $t; exit $s"
+        let prompt = "Lidvero needs your password once to prevent sleep with the lid closed. It installs a rule allowing only two exact pmset commands."
         let escaped = shell.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
         let source = "do shell script \"\(escaped)\" with prompt \"\(prompt)\" with administrator privileges"
         guard Shell.run("/usr/bin/osascript", ["-e", source]) == 0, pmsetRuleInstalled() else {
@@ -350,7 +364,7 @@ final class LidController {
                     // belief (isArmed re-reads the bit) and tell Engine, or
                     // "armed" lies forever (audit S9#1/F1).
                     self.pmsetHold = false
-                    EventLog.log(event: "pmset_hold_reassert_failed", fields: ["reason": "check sudoers rule: bat install-hold"])
+                    EventLog.log(event: "pmset_hold_reassert_failed", fields: ["reason": "check sudoers rule: lidvero install-hold"])
                     self.onHoldLost?()
                 }
             }
@@ -365,7 +379,7 @@ final class LidController {
 
     /// Disable sleep. Primary: journal-first `sudo -n pmset -a disablesleep 1`
     /// verified by reading `SleepDisabled` back (≤2 s poll; a foreign tool can
-    /// flip it back — Insomnia waits 5 s, BAT re-asserts every 30 s instead
+    /// flip it back — Insomnia waits 5 s, Lidvero re-asserts every 30 s instead
     /// of blocking the lid path). Fallback: selector 12, unverified.
     @discardableResult
     func applyHold() -> Bool {
@@ -513,7 +527,7 @@ final class LidController {
         let ref = Unmanaged.passUnretained(self).toOpaque()
         for className in ["IOUSBHostDevice", "IOUSBDevice", "IOHIDDevice", "IOBlockStorageDevice"] {
             var iter: io_iterator_t = 0
-            let result = IOServiceAddMatchingNotification(port, kIOFirstMatchNotification, IOServiceMatching(className), batDeviceMatched, ref, &iter)
+            let result = IOServiceAddMatchingNotification(port, kIOFirstMatchNotification, IOServiceMatching(className), lidveroDeviceMatched, ref, &iter)
             guard result == KERN_SUCCESS else { continue }
             plugIterators.append(iter)
             while case let entry = IOIteratorNext(iter), entry != 0 {
@@ -565,8 +579,8 @@ final class LidController {
         }
         // External display removed while closed -> surface as a lid close (spec §4).
         // C callback must be @convention(c): route through userInfo pointer.
-        displayCallback = batDisplayReconfiguration
-        CGDisplayRegisterReconfigurationCallback(batDisplayReconfiguration,
+        displayCallback = lidveroDisplayReconfiguration
+        CGDisplayRegisterReconfigurationCallback(lidveroDisplayReconfiguration,
                                                    Unmanaged.passUnretained(self).toOpaque())
         registerPlugNotifications()
         lastClosed = lidClosedIfKnown()
@@ -705,7 +719,7 @@ final class LidController {
 
 
 /// @convention(c) plug matched callback (captures nothing).
-private func batDeviceMatched(_ userInfo: UnsafeMutableRawPointer?, _ iterator: io_iterator_t) {
+private func lidveroDeviceMatched(_ userInfo: UnsafeMutableRawPointer?, _ iterator: io_iterator_t) {
     guard let userInfo else { return }
     let controller = Unmanaged<LidController>.fromOpaque(userInfo).takeUnretainedValue()
     var entry = IOIteratorNext(iterator)
@@ -720,7 +734,7 @@ private func batDeviceMatched(_ userInfo: UnsafeMutableRawPointer?, _ iterator: 
 }
 
 /// @convention(c) display reconfiguration handler (captures nothing).
-private func batDisplayReconfiguration(_: CGDirectDisplayID, flags: CGDisplayChangeSummaryFlags, userInfo: UnsafeMutableRawPointer?) {
+private func lidveroDisplayReconfiguration(_: CGDirectDisplayID, flags: CGDisplayChangeSummaryFlags, userInfo: UnsafeMutableRawPointer?) {
     guard let userInfo else { return }
     let controller = Unmanaged<LidController>.fromOpaque(userInfo).takeUnretainedValue()
     DispatchQueue.main.async { [weak controller] in controller?.handleDisplayReconfiguration(flags: flags) }

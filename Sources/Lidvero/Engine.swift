@@ -16,7 +16,7 @@ enum EngineState: String {
     case recovering = "RECOVERING"
 }
 
-/// BAT state machine (spec §5). All transitions on the main actor;
+/// Lidvero state machine (spec §5). All transitions on the main actor;
 /// Bluetooth paging runs on a background queue (it blocks).
 /// Plain class + onChange callback (no SwiftUI macros — CLT has no macro plugin).
 @MainActor
@@ -42,7 +42,7 @@ final class Engine {
 
     private func changed() { onChange?() }
 
-    var settings = BATSettings()
+    var settings = LidveroSettings()
     var detector: PhoneDetector
     /// Corroborating presence probes (LAN / USB), run off the main thread once
     /// per check. Injectable so the selftest can drive the fusion rule without
@@ -110,13 +110,13 @@ final class Engine {
     /// Telegram update high-water mark. Persisted so a relaunch does not
     /// re-deliver (and re-execute) commands the owner already sent.
     var telegramOffset: Int64 {
-        get { (BATSettings.store.object(forKey: Self.telegramOffsetKey) as? NSNumber)?.int64Value ?? 0 }
-        set { BATSettings.store.set(NSNumber(value: newValue), forKey: Self.telegramOffsetKey) }
+        get { (LidveroSettings.store.object(forKey: Self.telegramOffsetKey) as? NSNumber)?.int64Value ?? 0 }
+        set { LidveroSettings.store.set(NSNumber(value: newValue), forKey: Self.telegramOffsetKey) }
     }
     private static let telegramOffsetKey = "telegramUpdateOffset"
     var lastExecutedUpdateID: Int64 {
-        get { (BATSettings.store.object(forKey: Self.lastExecutedKey) as? NSNumber)?.int64Value ?? 0 }
-        set { BATSettings.store.set(NSNumber(value: newValue), forKey: Self.lastExecutedKey) }
+        get { (LidveroSettings.store.object(forKey: Self.lastExecutedKey) as? NSNumber)?.int64Value ?? 0 }
+        set { LidveroSettings.store.set(NSNumber(value: newValue), forKey: Self.lastExecutedKey) }
     }
     private static let lastExecutedKey = "telegramLastExecutedUpdateID"
 
@@ -139,7 +139,7 @@ final class Engine {
     var unlockPauseUntil: Date? // internal: A33 expiry test sets it directly
 
     /// True while the post-unlock stand-down window is running (owner
-    /// unlocked = presence proven; BAT stays quiet even if both siren
+    /// unlocked = presence proven; Lidvero stays quiet even if both siren
     /// conditions later match inside the window).
     var unlockPauseActive: Bool {
         settings.unlockPauseMinutes > 0 && (unlockPauseUntil.map { $0 > Date() } ?? false)
@@ -289,7 +289,7 @@ final class Engine {
             Task { @MainActor in
                 guard let self else { return }
                 self.refreshArmed()
-                self.notifyNow(title: "BAT: sleep hold lost", body: "BAT couldn't verify its sleep hold, so closing the lid may sleep the Mac before BAT can check the phone. Open Settings → Protection to approve the lid hold.")
+                self.notifyNow(title: "Lidvero: sleep hold lost", body: "Lidvero couldn't verify its sleep hold, so closing the lid may sleep the Mac before Lidvero can check the phone. Open Settings → Protection to approve the lid hold.")
             }
         }
         // FIRST in start(): unconditionally clear the selector-12 bit. The
@@ -420,7 +420,7 @@ final class Engine {
         if !dryRun {
             let pctStr = Self.batteryPercent().map { "\($0)%" } ?? "unknown"
             let activeChannels = settings.notifyMethods.map(\.rawValue).joined(separator: ", ")
-            notifyNow(title: "BAT started", body: UICopy.Notifications.startedBody(armed: armed, battery: pctStr, pluggedIn: Self.isOnACPower(), phoneSetUp: !settings.phoneAddress.isEmpty, alertMethods: activeChannels.isEmpty ? "none" : activeChannels))
+            notifyNow(title: "Lidvero started", body: UICopy.Notifications.startedBody(armed: armed, battery: pctStr, pluggedIn: Self.isOnACPower(), phoneSetUp: !settings.phoneAddress.isEmpty, alertMethods: activeChannels.isEmpty ? "none" : activeChannels))
         }
     }
 
@@ -429,7 +429,7 @@ final class Engine {
         let immediate = out.contains("immediate")
         screenLockImmediate = immediate
         if !immediate {
-            EventLog.log(event: "screenlock_not_immediate", fields: ["detail": "Require password: immediately is not set; BAT arms anyway (spec §11 surface-only)"])
+            EventLog.log(event: "screenlock_not_immediate", fields: ["detail": "Require password: immediately is not set; Lidvero arms anyway (spec §11 surface-only)"])
         }
     }
 
@@ -439,7 +439,7 @@ final class Engine {
         wasOnAC = nowAC
         if !dryRun, let wasAC, wasAC != nowAC {
             let pctStr = Self.batteryPercent().map { "\($0)%" } ?? "unknown"
-            notifyNow(title: wasAC ? "BAT: Mac unplugged" : "BAT: Mac plugged in", body: "Mac was \(wasAC ? "unplugged" : "plugged in"). Battery is at \(pctStr) (\(wasAC ? "on battery power" : "on AC power")).")
+            notifyNow(title: wasAC ? "Lidvero: Mac unplugged" : "Lidvero: Mac plugged in", body: "Mac was \(wasAC ? "unplugged" : "plugged in"). Battery is at \(pctStr) (\(wasAC ? "on battery power" : "on AC power")).")
         }
         // Mid-episode power change (§4/P0-2): reapply holds + re-derive the
         // remaining cap from the stored deadline (a plug-in can force a
@@ -542,9 +542,9 @@ final class Engine {
                         let threshold = isCritical ? floor : 20
                         EventLog.log(event: "battery_low_notified", fields: ["percent": pct, "threshold": threshold, "critical": isCritical])
                         if isCritical {
-                            notifyNow(title: "BAT: Mac battery critical", body: UICopy.Notifications.batteryCriticalBody(percent: pct, floorPercent: floor))
+                            notifyNow(title: "Lidvero: Mac battery critical", body: UICopy.Notifications.batteryCriticalBody(percent: pct, floorPercent: floor))
                         } else {
-                            notifyNow(title: "BAT: Mac battery low", body: UICopy.Notifications.batteryLowBody(percent: pct))
+                            notifyNow(title: "Lidvero: Mac battery low", body: UICopy.Notifications.batteryLowBody(percent: pct))
                         }
                     }
                 }
@@ -571,7 +571,7 @@ final class Engine {
     private func checkIdleGuard() {
         guard !dryRun, state == .idle, !lidClosedNow, !snoozed,
               settings.idleGuardMinutes > 0, !hasExternalDisplay() else { return }
-        // BAT never locks the screen itself (owner, 2026-12-13): it only
+        // Lidvero never locks the screen itself (owner, 2026-12-13): it only
         // re-checks once the owner/macOS already locked it.
         guard currentLockState() == true else { return }
         // Global NSEvent monitors are permission-gated; if undelivered, lastInputAt
@@ -883,7 +883,7 @@ final class Engine {
         let episodeID = beginEpisode(trigger: trigger, watchdogSeconds: watchdogSeconds)
         state = .checking
         EventLog.log(checkID: episodeID, event: "check_started", fields: ["trigger": trigger])
-        // BAT never locks/displaysleeps the screen itself (owner, 2026-12-13):
+        // Lidvero never locks/displaysleeps the screen itself (owner, 2026-12-13):
         // it only reacts to locks the owner/macOS already made.
 
         watchdogWork?.cancel()
@@ -1086,7 +1086,7 @@ final class Engine {
     /// they are the owner's live state, not a broadcast alert.
     func replyToOwner(_ body: String, buttons: [[Notifier.TelegramButton]]? = nil) {
         guard settings.notifyMethods.contains(.telegram) else { return }
-        var payload = Notifier.Payload(title: "BAT", body: body)
+        var payload = Notifier.Payload(title: "Lidvero", body: body)
         payload.telegramButtons = buttons
         Notifier.sendTelegramOnly(settings: settings, payload: payload) { _, _ in }
     }
@@ -1199,16 +1199,25 @@ final class Engine {
         EventLog.log(checkID: episodeID, event: "record_code_locked", fields: ["attempts": recordCodeFailedAttempts])
     }
 
-    /// Mirrors EventLog.fileURL's isolation: $BAT_LOG_DIR/recordings under
-    /// DEBUG when set, else ~/Library/Logs/BAT/recordings.
+    /// Mirrors EventLog.fileURL's isolation: $LIDVERO_LOG_DIR/recordings under
+    /// DEBUG when set (pre-rename BAT_LOG_DIR honored as alias), else
+    /// ~/Library/Logs/Lidvero/recordings.
     private func recordingsDirectoryURL() -> URL {
 #if DEBUG
-        if let dirPath = ProcessInfo.processInfo.environment["BAT_LOG_DIR"] {
+        if let dirPath = ProcessInfo.processInfo.environment["LIDVERO_LOG_DIR"] ?? ProcessInfo.processInfo.environment["BAT_LOG_DIR"] {
             return URL(fileURLWithPath: dirPath).appendingPathComponent("recordings", isDirectory: true)
         }
 #endif
         let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
-        return library.appendingPathComponent("Logs/BAT/recordings", isDirectory: true)
+        let dest = library.appendingPathComponent("Logs/Lidvero/recordings", isDirectory: true)
+        // One-time copy-if-absent of incident recordings stranded by the rename.
+        if !FileManager.default.fileExists(atPath: dest.path) {
+            let legacy = library.appendingPathComponent("Logs/BAT/recordings", isDirectory: true)
+            if FileManager.default.fileExists(atPath: legacy.path) {
+                try? FileManager.default.copyItem(at: legacy, to: dest)
+            }
+        }
+        return dest
     }
 
     /// Exports the buffered audio at incident time into a LOCAL file and
@@ -1259,7 +1268,7 @@ final class Engine {
         pendingRecordingUploadApproved = true // latch before URL guard: snapshot may still be encoding (audit E#1)
         guard let url = pendingRecordingURL else { return }
         pendingRecordingURL = nil
-        Notifier.sendTelegramAudio(settings: settings, fileURL: url, caption: "BAT incident recording — \(episodeID)") { ok, msg in
+        Notifier.sendTelegramAudio(settings: settings, fileURL: url, caption: "Lidvero incident recording — \(episodeID)") { ok, msg in
             let sanitized = String(msg.filter { $0 != "\r" && $0 != "\n" && !($0.unicodeScalars.contains { $0 < " " || $0 == "\u{7f}" }) }.prefix(200))
             if ok {
                 try? FileManager.default.removeItem(at: url)
@@ -1811,7 +1820,7 @@ final class Engine {
 
     func reapplyEpisodeHolds(episodeID: String, event: String) {
         guard self.episodeID == episodeID else { return }
-        let ok = lid.reacquireIdleAssertionAfterWake(reason: "BAT episode \(episodeID) \(state.rawValue)")
+        let ok = lid.reacquireIdleAssertionAfterWake(reason: "Lidvero episode \(episodeID) \(state.rawValue)")
         EventLog.log(checkID: episodeID, event: "idle_assertion_refreshed", fields: [
             "event": event, "ok": ok, "refCount": lid.idleAssertionRefCount,
         ])
@@ -1913,7 +1922,7 @@ final class Engine {
             completion(false, "not configured")
             return
         }
-        let payload = Notifier.Payload(title: "BAT test", body: "BAT test notification. Time: \(Self.stamp()).")
+        let payload = Notifier.Payload(title: "Lidvero test", body: "Lidvero test notification. Time: \(Self.stamp()).")
         // A test alert is never queued for retry — only real incidents retry.
         sendOnChannels(payload, generation: generation, queueFailures: false) { [weak self] ok, msg in
             guard let self else { completion(ok, msg); return }

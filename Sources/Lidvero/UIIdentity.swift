@@ -1,8 +1,8 @@
 import AppKit
 
-// MARK: - BAT iconography + visual identity
+// MARK: - Lidvero iconography + visual identity
 //
-// One source of truth for every SF Symbol BAT draws. State → symbol/tint is
+// One source of truth for every SF Symbol Lidvero draws. State → symbol/tint is
 // owned by `UITheme.statusStyle(for:)` and only delegated to here; evidence
 // (FOUND / NOT_FOUND / UNKNOWN) and alert channels get their glyphs here.
 // See docs/UI-IDENTITY.md for the symbol table and rationale.
@@ -18,7 +18,7 @@ enum UIIdentity {
     /// The menu-bar status-item glyph in its primary (armed) form: a solid
     /// shield. Chosen over `shield.lefthalf.filled` (half-tone detail muddies
     /// at 16pt and reads as a battery gauge), `lock.shield` (double metaphor,
-    /// busy at 16–18pt, and a padlock claims a locked-down certainty BAT has
+    /// busy at 16–18pt, and a padlock claims a locked-down certainty Lidvero has
     /// not proven — Gate B), and `antenna.radiowaves.left.and.right` (thin
     /// arcs fade at 16pt and imply continuous broadcast/Bluetooth presence).
     /// A solid silhouette is the only candidate that stays legible as a
@@ -289,29 +289,29 @@ enum UIIdentity {
     static func accessibilityDescription(for symbolName: String) -> String {
         switch symbolName {
         case "shield.fill", "checkmark.shield.fill":
-            return "BAT is watching your phone"
+            return "Lidvero is watching your phone"
         case "shield":
             // Outline shield is the off form in `menuBarImage`, so its
             // spoken form must not claim watching.
-            return "BAT protection is off"
+            return "Lidvero protection is off"
         case "shield.slash.fill", "shield.slash":
-            return "BAT protection is snoozed"
+            return "Lidvero protection is snoozed"
         case "magnifyingglass":
-            return "BAT is checking the phone"
+            return "Lidvero is checking the phone"
         case "exclamationmark.triangle.fill", "exclamationmark.triangle",
              "exclamationmark.shield.fill", "exclamationmark.shield",
              "exclamationmark.octagon.fill", "exclamationmark.octagon":
             return symbolName.hasPrefix("exclamationmark.octagon")
                 ? "Siren is sounding"
-                : "BAT warning"
+                : "Lidvero warning"
         case "checkmark.circle.fill", "checkmark.circle":
-            return "BAT is recovering"
+            return "Lidvero is recovering"
         case "iphone":
             return "Phone nearby"
         case "iphone.slash":
             return "The phone didn't answer"
         case "questionmark.circle", "questionmark.circle.fill", "questionmark":
-            return "BAT couldn't check the phone"
+            return "Lidvero couldn't check the phone"
         case "bell.badge", "bell.badge.fill":
             return "ntfy alerts"
         case "envelope", "envelope.fill":
@@ -321,7 +321,7 @@ enum UIIdentity {
         case "bell":
             return "Alerts"
         default:
-            return "BAT status icon"
+            return "Lidvero status icon"
         }
     }
 }

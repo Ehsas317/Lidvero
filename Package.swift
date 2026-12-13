@@ -2,11 +2,11 @@
 import PackageDescription
 
 let package = Package(
-    name: "BAT",
+    name: "Lidvero",
     platforms: [.macOS(.v13)],
     targets: [
         .executableTarget(
-            name: "BAT",
+            name: "Lidvero",
             linkerSettings: [
                 .linkedFramework("IOBluetooth"),
                 .linkedFramework("IOKit"),

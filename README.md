@@ -1,351 +1,384 @@
-# BAT
+# Lidvero
 
-Mac-only, lid-triggered anti-theft alarm — named BAT after the bat, for its ears:
-it listens for your phone before it screams. Native Swift menu-bar app for
-MacBook Pro M1 Pro + Samsung Galaxy S24. No Android app, no continuous
-scanning, no accounts/analytics/location/camera. Microphone is the one
-opt-in exception (incident recording, **off by default** — see the privacy
-warning under Setup); Telegram control likewise is bounded (see below).
+Lidvero is a macOS menu-bar app that listens for your phone before it
+screams. It is a lid-triggered anti-theft alarm: when the lid closes,
+Lidvero pages your paired phone over Bluetooth and checks whether the
+phone answers.
 
-Design: `docs/BAT-design.md`. This app implements it.
+![Dashboard, protection on, phone answered](docs/images/lidvero-dashboard-armed.png)
 
-## How it works
+_The dashboard popover, protection on. Chime-only is the default alarm
+mode, so the status line says the siren sounds only if you sound it
+yourself._
 
-1. While the lid is **open**, BAT prevents sleep with
-   `pmset -a disablesleep 1` (kernel sleep kill-switch) behind a one-time
-   sudoers rule (`bat install-hold`), verified by reading the
-   `SleepDisabled` property back and re-asserted every 30 s. This blocks
-   _all_ sleep while armed (including idle sleep — quit/snooze BAT to
-   let the Mac sleep). The undocumented selector-12 trick is only a
-   no-root fallback: on macOS 27 it can report success while the Mac
-   still sleeps.
-2. When the lid **closes** (real clamshell event, not display sleep),
-   BAT locks the screen and pages your phone's Bluetooth address
-   directly (`IOBluetoothDevice.openConnection`, 5 s timeout, up to 3 tries).
-   - **FOUND** → log, release the hold, sleep the Mac. Done.
-   - **NOT_FOUND** → notify the phone immediately, then a 10 s warning
-     chime (**unlocking the Mac cancels**), then the siren.
-   - **UNKNOWN** (Mac BT off, permission denied, controller error) →
-     chime + notify + log + sleep. Never reported as "absent".
-3. The siren loops a generated two-tone tone on the built-in speakers at
-   max volume (forced via CoreAudio, re-applied every 0.5 s, previous
-   output/volume restored after), until unlock, `/silence`, `/disarm`,
-   or the battery floor (default 10%, battery only — on AC power the
-   floor does not stop the siren). There is no siren time limit.
-4. Docked use (external display connected) skips the check entirely.
-   Removing the external display with the lid closed runs the check.
+Lidvero runs from the menu bar. There is no Android app, no account, and no
+continuous Bluetooth scanning: the phone is paged when a check runs, and
+not before.
 
-## Build & run
+## How the siren rule works
 
-Xcode 27.2 is installed on this Mac, but `xcode-select -p` still points at the
-Command Line Tools (switching needs sudo). `build.sh` therefore defaults
-`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` when Xcode is
-present — an explicit `DEVELOPER_DIR` always wins, and the CLT toolchain is
-the fallback when Xcode is absent. Every build prints the toolchain/SDK in
+The automatic siren sounds only when **both** conditions hold:
+
+1. The phone doesn't answer the Bluetooth check.
+2. There was a lid-close attempt: the lid was closed fully, closed to your
+   picked lid angle, or the laptop was moved while shut (motion or jolt
+   sensor).
+
+Either condition alone never sounds the siren. With the default warning
+time of 0 seconds, a single condition alone ends in complete silence: no
+chime, no alert. If you set a warning time above 0, a single condition can
+warn and chime during that window, but it still never sirens.
+
+Before the siren, Lidvero checks the phone again. This confirm re-check is on
+by default, and if the phone answers it, the siren is cancelled.
+
+![Dashboard, warning: the phone didn't answer](docs/images/lidvero-dashboard-warning-dark.png)
+
+_Warning, dark appearance. Unlock the Mac, tap Cancel warning, or send
+/silence to stop it._
+
+![Dashboard, alarming: the siren is sounding](docs/images/lidvero-dashboard-alarming-dark.png)
+
+_Alarming, dark appearance. Unlock the Mac, tap Stop siren, or send
+/silence to stop it._
+
+Two defaults decide whether the automatic siren can sound at all:
+
+- **Alarm mode defaults to chime-only.** The automatic siren only sounds
+  if Alarm mode is set to Siren enabled in Settings. The manual Sound
+  siren button and Telegram `/siren` work in either mode.
+- **"Couldn't check" is not "didn't answer."** If Bluetooth is off, the
+  permission was denied, or the controller errors, the check result is
+  UNKNOWN. By default that path chimes, alerts and sleeps. It only reaches
+  the siren if "Also sound the siren if the phone can't be checked"
+  (Settings → Protection) is on **and** siren mode is on.
+
+The siren has no time limit. It stops when you unlock the Mac, tap Stop
+siren, or send `/silence` or `/disarm` on Telegram. On battery power only,
+it also stops when the battery falls below your battery floor (10% by
+default) and the Mac sleeps. On AC power the floor does not stop it.
+
+Lidvero never locks the screen itself. It reacts to locks macOS already made,
+so set Require password to Immediately (System Settings → Lock Screen).
+If it is not set to Immediately, Lidvero shows a warning in Settings and arms
+anyway. Docked use (an external display connected) skips the check
+entirely; removing the external display with the lid closed runs the check.
+
+## Features
+
+### Lid-close check, sleep hold, and picked lid angle
+
+While the lid is open and protection is on, Lidvero holds the Mac awake so a
+lid close does not put it to sleep before the check runs. The hold uses
+`pmset -a disablesleep 1` behind a one-time admin approval (Settings →
+Protection → Approve lid hold…, or `lidvero install-hold`), verified by reading
+`SleepDisabled` back. Without the approval, Lidvero falls back to an unverified
+hold and the dashboard says the sleep hold is unverified. Snoozing or
+disarming releases the hold.
+
+The picked lid angle (Settings → Protection, default 0) decides what counts
+as a close attempt before the lid is fully shut: 0 means only fully shut
+counts. Above 0, closing the lid to that angle also counts, for the check
+and for the siren. The angle is watched only while protection is on and not
+snoozed.
+
+Other built-in checks: check the phone when the lid opens (off by default),
+check when power is unplugged (on by default), and an idle check after a set
+number of idle minutes (5 by default, 0 turns it off) that only runs once
+the Mac is already locked.
+
+### Extra Mac sensors (optional)
+
+Sensors only add phone checks. They never sound the siren by themselves,
+with one exception: motion or a jolt while the lid is shut also counts as
+the lid-close attempt. Sensor data never leaves the Mac.
+
+| Sensor            | Default | What it does                                                                                                 |
+| ----------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
+| Movement          | Off     | The Mac starts moving while locked and idle: Lidvero checks the phone.                                       |
+| Jolt              | Off     | A knock or being carried (sudden acceleration or spin) while locked: Lidvero checks the phone.               |
+| Light             | Off     | Ambient light collapses from lit to dark (covered or bagged) while locked: Lidvero checks the phone.         |
+| Microphone in use | Off     | Another app opens the microphone while locked: Lidvero checks the phone. This sensor records nothing.        |
+| Camera in use     | Off     | Another app opens the camera while locked: Lidvero checks the phone. Lidvero captures no images.             |
+| Remote logins     | On      | A new remote login (SSH/VNC-style session from another host) appears while locked: Lidvero checks the phone. |
+| Disk attach       | On      | A new disk or volume attaches while locked: Lidvero checks the phone.                                        |
+
+Any of the seven can be toggled from Telegram with `/sensors`. The first
+five also have switches in Settings → Extra Mac sensors. Some sensors are
+not available on every Mac; Lidvero shows those as unavailable instead of
+guessing.
+
+![Settings, Extra Mac sensors section](docs/images/lidvero-settings-extra-sensors.png)
+
+_Settings → Extra Mac sensors (optional). The five switches shown default
+to off._
+
+### Extra phone checks (optional)
+
+Settings → Extra phone checks can also look for the phone over Wi-Fi (LAN)
+or over USB (plugged in). Both default to off. Leave them off unless
+Bluetooth checks often fail: if someone took the Mac and your phone is on
+the same Wi-Fi, or plugged into the Mac, Lidvero may stay quiet.
+
+### Phone alerts
+
+Phone alerts are optional and default to None. The chime or siren on the
+Mac runs either way. Methods: ntfy web push, Email (Gmail SMTP only,
+`smtp.gmail.com` port 465, app password stored in Keychain), or a Telegram
+bot. If every method fails, Lidvero saves the alert and tries again after the
+Mac wakes.
+
+### Telegram control
+
+Setup: create a bot with @BotFather (`/newbot`), message it `/start` once,
+then find your chat ID from the bot's `getUpdates` address (it contains
+your token, so use a private browser window and close it afterwards). In
+Settings → Phone alerts, choose Telegram, paste the bot token (stored in
+Keychain, blank means keep) and the chat ID, Save, then tap Send test
+alert on the dashboard.
+
+While Telegram is selected, Lidvero polls for commands and accepts them only
+from the configured private chat. That chat is the credential: anyone who
+can send from it can run the codeless commands at any time. Incident alerts
+also carry a 6-digit code (valid 10 minutes, single use). A supplied code
+must be valid or the command is refused; repeated wrong codes lock remote
+control for a while. Commands older than about 10 minutes are ignored.
+
+The bot's command menu is registered at launch, and Lidvero messages carry
+buttons for the common actions. The full command list, verbatim from the
+bot's own help text:
+
+```text
+Lidvero remote control — tap buttons or type commands.
+
+Protection:
+/arm — protection on
+/disarm — protection off for 1 hour
+/snooze [minutes] — pause protection (default 60 min)
+/silence — stop warning/siren
+/siren — sound the siren now
+
+Checks:
+/check — check the phone right now
+/status — state, battery, lid, sensors
+/history — recent phone checks
+
+Sensing & settings:
+/sensors — sensor switches (tap to toggle)
+/settings — switches + values (/set warning 30)
+/log — recent events in plain words
+/test — send a test alert
+
+When does the siren sound? Only when BOTH: phone doesn't answer AND a lid-close attempt (closing the lid, your picked angle, or the laptop moved while shut). Details: /help siren
+```
+
+`/help <topic>` gives detail on siren, sensors, settings, snooze, check,
+status, and log/history. `/set` changes numbers, with keys: warning,
+retries, timeout, batteryfloor, alarmseconds, idleguard, recordingminutes,
+lidangle, unlockpause. `/stop` also silences and `/panic` also sounds the
+siren. `/status` is the first stop when something looks wrong; `/log`
+shows recent events in plain words.
+
+### Incident recording (optional, off by default)
+
+> Privacy warning, read before enabling: when recording is on, audio of
+> your surroundings is captured, and on an incident it is sent through
+> Telegram's servers to your chat. Recording and consent laws vary by
+> place. Keep recording off unless you accept this.
+
+The Settings toggle is "Record sound while protection is on (sent to
+Telegram after a warning or alarm, if Telegram is set up)". Lidvero keeps a
+rolling buffer on this Mac only (last 1, 2, 3, 5 or 10 minutes; default 3).
+Audio is sent only on incident episodes (a warning, or a manual siren);
+if the phone answers, nothing is sent. On a failed send the file is kept
+under `~/Library/Logs/Lidvero/recordings`. macOS shows its orange microphone
+indicator while recording. This is separate from the microphone-in-use
+sensor above, which records nothing.
+
+### Custom siren sound
+
+Settings lets you pick your own siren file (mp3, m4a, wav, aiff or aac, at
+least 1 second; near-silent files are rejected). Lidvero copies it to
+`~/Library/Application Support/Lidvero/Sounds/` and plays it looped like the
+built-in two-tone siren. If the file is invalid or goes missing, Lidvero falls
+back to the built-in tone and logs an event. Loudness depends on the file:
+a quiet master stays quiet even at max volume, so test it with the lid
+closed.
+
+### Event log
+
+The log window (dashboard Log…, or Telegram `/log`) renders one
+plain-language row per event, filterable by Checks, Alerts, Siren,
+Recording and System. "Couldn't check" is never worded as absence. The raw
+log is JSON Lines at `~/Library/Logs/Lidvero/events.jsonl`. Settings live in
+the app's own defaults suite; secrets (Telegram bot token, Gmail app
+password, ntfy topic) live in Keychain and are never shown again.
+
+![Event log window, plain-language rows](docs/images/lidvero-log.png)
+
+_Event log window: plain-language event text with the raw event name
+underneath._
+
+## Install
+
+1. Download lidvero.dmg, open it, and drag Lidvero.app to Applications.
+2. First launch: right-click Lidvero.app and choose Open. This build is
+   unsigned, so Gatekeeper blocks a plain double-click.
+3. Pair your phone over Bluetooth (System Settings → Bluetooth). On
+   Android, copy the Bluetooth address from Settings → About phone →
+   Status information. On iPhone, pair under Settings → Bluetooth first,
+   then enter the address shown for your phone.
+4. In Lidvero Settings → Your phone, paste the address and tap Set up phone.
+   Lidvero tests the address right away and saves it only if the phone answers
+   at least 4 of 5 checks.
+5. In Settings → Protection, tap Approve lid hold… and approve the one-time
+   admin prompt. `lidvero install-hold` from the command line does the same.
+6. Set System Settings → Lock Screen → Require password to Immediately.
+   You can confirm with `sysadminctl -screenLock status`.
+7. Start in chime-only mode (the default). Run it for a while, count false
+   alarms in the log, then enable siren mode in Settings if you trust it.
+
+![Settings, Protection section](docs/images/lidvero-settings-protection.png)
+
+_Settings → Protection, at defaults: chime-only alarm mode, lid-close
+angle 0, check on unplug on, confirm-before-siren on._
+
+## Signing
+
+The scripts sign with an identity named by `BAT_SIGN_IDENTITY`, defaulting
+to `Lidvero Local Signing` when present (falling back to the pre-rename
+`BAT Local Signing` if that is what your keychain already holds). If no
+identity resolves, the build
+falls back to ad-hoc signing and warns loudly; if you set
+`BAT_SIGN_IDENTITY` explicitly to a missing identity, the scripts refuse
+to build instead. A stable identity matters: ad-hoc signing changes the
+code identity on every rebuild, which resets Bluetooth (TCC) grants and
+can re-prompt for Keychain secrets.
+
+### Developer ID Application (the Xcode way)
+
+For a build that opens on other Macs without Gatekeeper warnings, you need
+a Developer ID Application certificate, created interactively by the owner
+(paid Apple Developer Program membership required):
+
+1. Xcode → Settings → Accounts → sign in with your Apple ID.
+2. Manage Certificates → **+** → Developer ID Application.
+3. Confirm it landed in your keychain:
+   `security find-identity -v -p codesigning`
+
+Then build and sign with it explicitly. One-time, owner-run notarization
+setup first (credentials stay in your keychain; never put them in this
+repo or any script):
+
+```sh
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun notarytool store-credentials bat-notary
+BAT_SIGN_IDENTITY="Developer ID Application: <Name> (<TEAMID>)" BAT_NOTARY_PROFILE=bat-notary ./scripts/make-dmg.sh
+```
+
+`make-dmg.sh` signs the app and the DMG and, with `BAT_NOTARY_PROFILE` set,
+submits the DMG for notarization and staples the ticket. `./build.sh
+--notarize` does the same for the app alone. Re-signing or rebuilding after
+stapling invalidates the ticket, so notarize the final artifact last.
+
+### Free local signing identity
+
+The scripts look for an identity named `lidvero Local Signing`. Create a local
+self-signed code-signing certificate with that exact common name, import
+it into your login keychain, trust it for code signing, and confirm with
+`security find-identity -v -p codesigning` that it is listed. `./build.sh`
+then picks it up automatically. It has no TeamID, so whether macOS keeps
+Bluetooth and Keychain grants stable across rebuilds with it is something
+to verify on your own Mac: save secrets, rebuild, relaunch, and check for
+prompts. Only a Developer ID identity fixes a failure there.
+
+## Build from source
+
+On a Mac with Xcode installed, `build.sh` prefers the Xcode toolchain via
+`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`; an explicit
+`DEVELOPER_DIR` always wins, and the Command Line Tools toolchain is the
+fallback when Xcode is absent. Every build prints the toolchain and SDK in
 use on one line.
 
 ```sh
-cd ~/bat
-./build.sh            # swift build -c release + assemble/sign BAT.app (see Signing identity below)
-./build.sh install    # also copies to /Applications + installs LaunchAgent (KeepAlive)
+./build.sh                 # release build + assemble/sign Lidvero.app
+./build.sh install         # also install to /Applications + LaunchAgent
+./scripts/make-dmg.sh      # release DMG (arm64-only, verifies the rebuild, prints SHA-256)
 DEVELOPER_DIR=/Library/Developer/CommandLineTools ./build.sh   # force CLT toolchain
 ```
 
-Release DMG — rebuilds from current sources, verifies `BAT.app` was assembled
-from the current `.build/release/BAT` (via the pre-sign hash stamp `build.sh`
-writes, since codesign rewrites the binary), signs app+DMG when an identity
-resolves, and prints the exact size + SHA-256:
+`swift build` also works for a plain package build without packaging
+`Lidvero.app`. The simulated tests run against a fake detector and never touch
+audio hardware:
 
 ```sh
-./scripts/make-dmg.sh
-hdiutil attach dist/BAT.dmg
-ls /Volumes/BAT/BAT.app/Contents/MacOS/BAT && codesign -dv /Volumes/BAT/BAT.app
-/Volumes/BAT/BAT.app/Contents/MacOS/BAT --help   # read-only CLI check (does not launch the GUI)
-hdiutil detach /Volumes/BAT
+.build/release/lidvero selftest
 ```
 
-With no signing identity, `make-dmg.sh` still succeeds but warns loudly: the
-DMG is **unsigned** (app only ad-hoc signed) and Gatekeeper will block it on
-other Macs.
+The same binary is the CLI (`lidvero --help` lists it):
 
-CLI (same binary):
+| Command                            | What it does                                                                                                                 |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `lidvero probe <addr> [name\|lid]` | Gate A: 20 pages to test phone reachability. Gate B (`lid`): 60 s lid-hold test.                                             |
+| `lidvero enroll <addr>`            | 5 test pages; saves the address if at least 4 answer.                                                                        |
+| `lidvero status`                   | Phone, lid, armed state, sleep-hold rule, last check.                                                                        |
+| `lidvero selftest`                 | Simulated state-machine tests (found / didn't answer / couldn't check, unlock and lid-reopen cancels, notification failure). |
+| `lidvero install-hold`             | One-time admin prompt: installs the sudoers rule for the `pmset` sleep hold.                                                 |
+| `lidvero lidangle`                 | Print the current lid angle in degrees.                                                                                      |
+| `lidvero uishot <file.png>`        | Render the dashboard offscreen to a PNG, using an isolated test suite.                                                       |
 
-```sh
-.build/release/BAT probe aa-bb-cc-dd-ee-ff        # Gate A: can it find the phone? (20 pages)
-.build/release/BAT probe aa-bb-cc-dd-ee-ff name   # Gate A via remote name request
-.build/release/BAT probe aa-bb-cc-dd-ee-ff lid    # Gate B: close lid, stays awake 60 s?
-.build/release/BAT enroll aa-bb-cc-dd-ee-ff       # 5 test pages; saves address if ≥4 answer
-.build/release/BAT selftest                       # simulated state-machine tests (§10)
-.build/release/BAT status                         # phone / lid / armed / external / mode
-```
+## FAQ
 
-### Signing identity (one-time setup)
+**The siren didn't sound. Why not?**
+The automatic siren needs both conditions, siren mode enabled, and a
+confirm re-check that still fails. Check `/status` on Telegram (or the
+dashboard) and the log for the trigger and result. "Couldn't check" is
+UNKNOWN, not absence, and by default it does not siren. Docked use skips
+the check, and the minutes right after you unlock are a stand-down
+(unlock pause, 5 minutes by default).
 
-`build.sh` signs with a stable local identity (`BAT Local Signing`, override
-with `BAT_SIGN_IDENTITY`) so rebuilds keep the same code identity — ad-hoc
-signing churns the cdhash on every rebuild, which resets Bluetooth (TCC)
-grants and can re-prompt for Keychain secrets. If the identity is missing,
-the build warns and falls back to ad-hoc; if you set `BAT_SIGN_IDENTITY`
-explicitly to a missing identity, it refuses to build instead.
+**It chimed but never sirened.**
+Alarm mode defaults to chime-only. Set Alarm mode to Siren enabled in
+Settings → Protection when you are ready for the automatic siren.
 
-Create a self-signed code-signing certificate **outside the repo**:
+**Gatekeeper blocked the app on first launch.**
+This build is unsigned. Right-click Lidvero.app and choose Open for the first
+launch. To distribute your own build without that step, see Signing.
 
-```sh
-mkdir -p ~/.config/bat-signing && chmod 700 ~/.config/bat-signing
-openssl req -x509 -newkey rsa:2048 -nodes \
-  -keyout ~/.config/bat-signing/bat-signing.key \
-  -out ~/.config/bat-signing/bat-signing.crt \
-  -days 3650 -subj "/CN=BAT Local Signing" \
-  -addext "extendedKeyUsage=codeSigning" \
-  -addext "keyUsage=digitalSignature"
-chmod 600 ~/.config/bat-signing/bat-signing.key
-openssl pkcs12 -export \
-  -out ~/.config/bat-signing/bat-signing.p12 \
-  -inkey ~/.config/bat-signing/bat-signing.key \
-  -in ~/.config/bat-signing/bat-signing.crt \
-  -name "BAT Local Signing"
-security import ~/.config/bat-signing/bat-signing.p12 \
-  -k ~/Library/Keychains/login.keychain-db \
-  -T /usr/bin/codesign
-security add-trusted-cert -d -r trustRoot -p codeSign \
-  ~/.config/bat-signing/bat-signing.crt
-security find-identity -v -p codesigning   # must list "BAT Local Signing"
-```
+**Bluetooth permission prompt.**
+Allow Lidvero (or Terminal, for CLI probes) under System Settings → Privacy &
+Security → Bluetooth. Without it, checks come back as couldn't check.
 
-Then `./build.sh` (or `./build.sh install`) picks it up automatically; use a
-different identity with e.g. `BAT_SIGN_IDENTITY="My Other Identity" ./build.sh`.
+**Phone not found / won't set up.**
+Pair the phone over Bluetooth first, paste the exact address from the
+phone's settings, and keep the phone nearby, unlocked and paired while
+you tap Set up phone or Check phone. Range is limited: test the spots you
+care about with `lidvero probe <addr>` (Gate A) before trusting it.
 
-> **Backup warning:** the private key in `~/.config/bat-signing/` _is_ BAT's
-> identity for TCC/Keychain grants — losing it means re-granting Bluetooth
-> and re-saving secrets. Keep an **encrypted** backup only (e.g. an encrypted
-> disk image in your backup set), never commit `*.p12`/`*.key`/`bat-signing*`
-> (already in `.gitignore`), and never store it in the repo or cloud-synced
-> folders unencrypted.
+**The siren stopped and the Mac slept.**
+On battery power, the siren stops when the battery falls below your floor
+(10% by default) and the Mac sleeps. Plug in to keep watching; on AC power
+the floor does not stop the siren.
 
-> **Honest caveat:** a self-signed cert has no TeamID, and whether macOS
-> keeps Keychain partitions/grants stable across rebuilds with it must be
-> verified empirically on this Mac: build → save secrets in Settings →
-> rebuild → launch while locked → no Keychain prompt = pass. If that gate
-> fails, only a Developer ID identity (paid Apple Developer Program) fixes
-> it — worth it only if distributing BAT beyond this Mac.
+**The dashboard says the sleep hold is unverified.**
+Approve the hold once: Settings → Protection → Approve lid hold…, or
+`lidvero install-hold`. `lidvero status` shows whether the `pmset` rule is
+installed.
 
-### Developer ID Application (distribution / notarization)
+**Recording stays off.**
+Recording needs microphone permission. Tap Allow microphone access in
+Settings when recording is on, or allow Lidvero under System Settings →
+Privacy & Security → Microphone. Until then recording stays off.
 
-For a DMG that opens on other Macs without Gatekeeper warnings you need a
-Developer ID Application certificate. It must be created interactively by
-the owner (paid Apple Developer Program + signed-in Apple ID) — no script
-can do it unattended:
+## Status
 
-1. Xcode → Settings → Accounts → sign in → Manage Certificates → **+** →
-   Developer ID Application.
-2. Confirm it landed in your keychain:
-   `security find-identity -v -p codesigning`
-3. Build/sign with it explicitly:
-   `BAT_SIGN_IDENTITY="Developer ID Application: <Name> (<TEAMID>)" ./build.sh`
-   (Developer ID builds automatically add hardened runtime + secure
-   timestamp.) `./scripts/make-dmg.sh` then signs both the app and the DMG.
+Lidvero is a personal project, currently unsigned unless you sign and notarize
+your own build (see Signing). The DMG pipeline is arm64-only. Requires
+macOS 13 or later. There is no LICENSE file in this repository yet. Design
+notes live in [`docs/BAT-design.md`](docs/BAT-design.md).
 
-### Notarization + stapling (opt-in, never automatic)
-
-One-time, owner-run — credentials go to your keychain; never put an Apple
-ID, app-specific password, or profile contents in this repo or any script:
-
-```sh
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun notarytool \
-  store-credentials bat-notary
-BAT_SIGN_IDENTITY="Developer ID Application: <Name> (<TEAMID>)" \
-BAT_NOTARY_PROFILE=bat-notary ./build.sh --notarize
-```
-
-`--notarize` (or setting `BAT_NOTARY_PROFILE`) zips the signed app, runs
-`xcrun notarytool submit --wait --keychain-profile …`, then staples and
-validates the ticket on `BAT.app`. It fails before any network call if the
-profile is unset or the resolved identity is not Developer ID. Re-signing
-or rebuilding after stapling invalidates the ticket — re-notarize the final
-app. `make-dmg.sh` preserves an already-stapled app, so `./build.sh
---notarize` followed by `SKIP_BUILD=1 ./scripts/make-dmg.sh` keeps the
-ticket. To also notarize the finished DMG: `xcrun notarytool submit --wait
---keychain-profile bat-notary dist/BAT.dmg`, then
-`xcrun stapler staple dist/BAT.dmg`.
-
-## Setup
-
-1. **Pair the phone**: System Settings → Bluetooth → pair the S24.
-   Get its address: phone Settings → About phone → Status information.
-2. **Run the gates before trusting it** (spec §9):
-   - **Gate A** — `probe <addr>` (20 pages each): phone beside the Mac,
-     locked; locked and idle 30+ minutes; in a pocket or bag; next room;
-     out of range; Bluetooth off. Want ≥19/20 in the first three and
-     0/20 for out of range and Bluetooth off (next room is recorded,
-     not pass/fail).
-   - **Gate B** — `probe <addr> lid`: on battery, no external display
-     (unplug power and displays), close the lid, listen for beeps every
-     5 s for 60 s (want: no time gaps, audible). Repeat while plugging
-     and unplugging power. Ctrl-C restores lid sleep cleanly.
-   - Gate B exercises the **real hold** (`LidController.applyHold`:
-     pmset-verified, selector-12 fallback). If it fails, run
-     `bat install-hold` once (admin prompt) so the pmset path works;
-     the app shows NOT ARMED until a verified hold exists.
-3. **Allow Bluetooth**: when prompted, allow BAT (or Terminal for CLI
-   probes) under System Settings → Privacy & Security → Bluetooth.
-4. **Lock immediately**: System Settings → Lock Screen → "Require password:
-   Immediately" (so `displaysleepnow` actually locks). Verify with
-   `sysadminctl -screenLock status`. If it is not set to Immediately, the
-   app logs a `screenlock_not_immediate` warning and arms anyway.
-5. **Set up phone** from the menu bar (shield icon → Settings → Set up
-   phone), or CLI `bat enroll <addr>`.
-   - **Approve the sleep hold once**: `bat install-hold` (one admin
-     password prompt; installs a sudoers rule for exactly two pmset
-     commands). Verify with `bat status` (`pmset rule: installed`).
-     Without it BAT falls back to the unverified selector-12 hold.
-6. **Start in chime-only mode** (default). Run a week, count false alarms
-   in the log, then enable the siren in Settings.
-
-## Phone notification (no Android app)
-
-Default is **None**: until you choose a method in Settings, no phone
-notification is sent (the chime/siren and log still run).
-
-- **ntfy web push**: pick a topic in Settings, open
-  `https://ntfy.sh/<topic>` in the phone browser and subscribe. No install.
-- **Email**: Gmail SMTP locked to `smtp.gmail.com:465` (implicit TLS) —
-  the app refuses any other host/port — with an app password stored in
-  Keychain. Use a separate sender account; mail to yourself may not notify.
-- Offline? Notifications queue and retry on next wake; the siren is
-  never blocked by notification state.
-
-### Telegram bot
-
-1. Open Telegram, message @BotFather, /newbot, choose name+username ending in bot, copy the token.
-2. Message your new bot /start once.
-3. In a browser open https://api.telegram.org/bot<TOKEN>/getUpdates and read message.chat.id (your numeric chat ID; negative for groups).
-4. In BAT Settings: Notification = Telegram bot, paste token (stored in Keychain, never shown again; blank=keep) + chat ID, Save, then dashboard "Send test alert".
-
-Note: token is a secret — anyone with it can message as your bot; BAT never logs it. Method default remains None.
-
-### Incident recording + Telegram control
-
-> **Privacy warning — read before enabling.** When incident recording is
-> on, audio of your surroundings and of people near the Mac is captured,
-> and on an incident it is **sent through Telegram's servers to your
-> chat**. Bystander/consent (recording) laws vary by place. BAT stores
-> the rolling buffer only on this Mac until an incident occurs, and
-> sends nothing on FOUND. **Keep recording OFF unless you accept this.**
-
-Setup:
-
-1. **Enable in Settings** (Settings → recording) and grant the macOS
-   microphone permission when prompted (System Settings → Privacy &
-   Security → Microphone → BAT). The orange mic indicator shows while
-   recording is active. If permission is denied, recording stays off
-   and the UI says so.
-2. **Set the minutes**: `recordingMinutes` ∈ {1, 2, 3, 5, 10}, default
-   **3**. BAT keeps a rolling 16 kHz mono buffer of that many minutes
-   on this Mac only.
-3. **Test during the chime week**: trigger a test incident (or panic)
-   and confirm the audio note arrives in your Telegram chat. Recording
-   fires **only** on incident episodes (phone NOT_FOUND or UNKNOWN, or
-   panic) — the last N minutes are sent via Telegram `sendAudio` to the
-   configured chat with a caption. FOUND (known owner present) records
-   and sends nothing; snooze/disarm stops recording. The local file is
-   deleted after a successful send; on failure it is kept in
-   `~/Library/Logs/BAT/recordings` for retry.
-
-Remote control: while the Telegram method is selected (armed or
-disarmed, so `/arm` stays reachable), BAT long-polls Telegram
-`getUpdates` and accepts commands **only** from the configured private
-`telegramChatID`. BAT registers its command menu with Telegram
-(`setMyCommands`) at launch, so the bot's menu button lists them.
-
-| Command         | Code needed                    | Effect                                                            |
-| --------------- | ------------------------------ | ----------------------------------------------------------------- |
-| `/status`       | No                             | Replies with state, battery, lid, last result and recording state |
-| `/silence`      | No (this chat only)            | Silences the siren                                                |
-| `/siren`        | No (this chat only)            | Sounds the siren                                                  |
-| `/disarm`       | No (this chat only)            | Disarms BAT                                                       |
-| `/arm`          | No (this chat only)            | Arms BAT                                                          |
-
-Security notes:
-
-- Commands are accepted **only** from the configured private
-  `telegramChatID` — possessing that chat _is_ the credential, so
-  anyone who can send from it can run them at any time. A 6-digit
-  per-episode code is still sent with incident alerts (valid
-  **10 minutes**, retained 10 minutes after the episode ends) and is
-  accepted when supplied — single-use when valid; a wrong supplied
-  code is refused and counted toward lockout. Commands older than
-  ~10 minutes (queued while the Mac was offline) are ignored.
-- Anyone with access to your unlocked phone/Telegram session can send
-  these commands. Keep the chat private.
-
-## Custom siren sound (Settings)
-
-In Settings you can pick your own audio file — mp3, m4a, wav, aiff or
-aac, at least 1 second long. BAT copies it to
-`~/Library/Application Support/BAT/Sounds/` and plays it looped at forced
-built-in-speaker max volume, exactly like the built-in two-tone siren.
-If the file is invalid or goes missing, BAT falls back to the built-in
-tone and logs an event. **Use built-in** in Settings resets to the
-built-in tone.
-
-> **Loudness warning:** loudness depends on the file itself — a quiet
-> master recording stays quiet even at max volume. Normalize your file
-> (bring its peak up near 0 dB) before importing it, and test it with
-> the lid closed.
-
-## Defaults taken on spec §11 (owner decisions, all in Settings)
-
-| Decision                  | Default here                                                           |
-| ------------------------- | ---------------------------------------------------------------------- |
-| Check on lid open too     | **Off** (toggle exists in Settings)                                    |
-| Re-check 60 s after FOUND | **Skipped** (keeps the single-check rule)                              |
-| UNKNOWN policy            | **Chime only** (toggle exists)                                         |
-| Alarm mode                | **Chime-only** until you explicitly enable the siren                   |
-| Incident recording        | **Off** (`recordingEnabled` default OFF; `recordingMinutes` default 3) |
-
-## Limitations (spec §8 — read these)
-
-- Bluetooth range ~10 m, sometimes through walls: a thief who grabs the
-  Mac while you're still in range may not trigger anything.
-- A closed Mac left behind (lid closed while you were nearby) triggers
-  nothing later; a Mac taken with the lid open triggers nothing.
-- Phone Bluetooth off / flat battery = false alarm.
-- Forcing power-off stops the siren. Nothing runs before login.
-- The pmset hold needs the one-time sudoers rule (`bat install-hold`);
-  without it BAT falls back to the unverified selector-12 trick and
-  shows NOT ARMED. Keep FileVault + Find My Mac on — BAT doesn't
-  replace them.
-
-## Logs
-
-JSON Lines at `~/Library/Logs/BAT/events.jsonl` (event log window in
-the menu). Settings in `UserDefaults`; SMTP app password only in Keychain.
-
-## Research notes (web R&D, 2026-12-12) — read before trusting the siren
-
-- **The shipped hold is pmset, not selector 12.** Selector 12 is
-  unverified on macOS 27.2 / M1 Pro (reports on 26.3 say it covers only
-  the external-display path and the Mac still sleeps on battery;
-  `AppleClamshellCausesSleep` reading "disabled" is _not_ proof). BAT
-  therefore holds sleep with `pmset -a disablesleep 1` behind a
-  one-time sudoers rule, verified via the `SleepDisabled` property and
-  re-asserted every 30 s; selector 12 remains an unverified fallback.
-  Gate B (`probe <addr> lid`) exercises the real hold on this Mac. BAT
-  clears a stranded pmset bit at launch only when the journaled owner
-  PID is dead, so a crash can't strand the hold.
-- **Persistence:** the LaunchAgent uses `KeepAlive={SuccessfulExit:false}`
-  (relaunch on crash, not on clean Quit) + 10 s throttle. `SMAppService`
-  "Launch at login" does NOT relaunch after crashes — don't rely on it alone.
-- **ntfy web push pauses** if the browser tab stays unopened ~a week;
-  open it monthly or use email. Run a monthly test page.
-- **Screen lock check:** `displaysleepnow` only locks if "Require password"
-  is _Immediately_ — verify with `sysadminctl -screenLock status`.
-- Retry pacing matters: back-to-back pages can fail ~50% even beside the
-  phone; BAT spaces attempts ~2–3 s apart.
-
-## Tests
-
-`.build/release/BAT selftest` runs the simulated §10 scenarios (FOUND, NOT_FOUND→
-warning, UNKNOWN, unlock-cancel, lid-reopen-cancel, notify-failure) with a
-fake detector. Hardware scenarios (external display, headphones/muted,
-kill-mid-check) are manual — see spec §10.
+Honest limits: Bluetooth range is short, so a Mac taken while you are
+still in range may not trigger anything. A Mac taken with the lid open
+triggers nothing unless "check the phone when the lid opens" is on. Phone
+Bluetooth off or a flat phone battery reads as "didn't answer". Forcing
+power off stops the siren. Keep FileVault and Find My Mac on; Lidvero does not
+replace them.
