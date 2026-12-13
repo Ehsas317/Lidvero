@@ -85,6 +85,25 @@ Measured: fresh launch footprint **19MB**; aged/long-running **49MB** (RSS 62.5M
 Batch A (no T-agent collision — dispatched): HID lid-angle TTL cache in LidController + `sensorState()` cached read (509µs median main-thread per refresh today) · SensorPanelView equality early-out · UIIdentity menu-bar image memoisation · transitionState generation guard (re-entrancy pop) · iconSwapIn centre pivot (≈2.4pt corner drift measured).
 Batch B (after T1/T2/T3 lands; UIDashboard/UI callers): pill-tint explicit CABasicAnimation + last-colour cache (measured: NSAnimationContext does NOT animate layer.backgroundColor — tint snaps today) · refresh coalescing per runloop turn · layout measurement caching · popover height animate-or-freeze (needs on-screen verify) · delete dead dismissDashboard call · alarm-pulse Reduce-Motion reconcile · Settings visible-only refresh · Log re-present guard + pill rebuild-on-change.
 
+## Release backlog (audit returned 2026-12-13: NO-GO public / GO personal after wording fixes)
+
+- [ ] B2/B3 (README, no code): uninstall section (agent bootout, sudoers×2 + `pmset disablesleep 0`, login item off before delete, suites, Keychain services, logs, both app copies) + "Upgrading from BAT" drag-install cleanup steps
+- [ ] B4 honesty: pill/menu-bar must not read "armed" while `holdUnverified` (display-state chain check, like screen-lock case)
+- [ ] M1 caption: siren mode + zero notify methods → dashboard warning (copy exists UICopy:278)
+- [ ] M2 caption: Alarm-mode popup explains instant-siren default
+- [ ] M3: login-toggle save-off surfaces LaunchAgent coexistence note
+- [ ] M6: BT-denied/UNKNOWN caption with System Settings path (copy UICopy:61)
+- [ ] Minors: battery-floor `<=`→`<` alignment for critical notify; delete dead ReduceTransparency accessor; README `Lidvero.dmg` case; `bat.firstLaunchSeen` removal-after-one-release note
+- [ ] M5 (with signing decision): versioned+arch DMG name, refuse `-dirty`, CI publishes DMG+SHA
+- [ ] B1 signing: parked by owner (Developer ID + notarize wired in scripts; relabel personal/unsigned until then)
+
+## A11y backlog (audit returned 2026-12-13; implement after motion batch B — same files)
+
+Critical: C1 dashboard rows 2/3 wrap at large text (only row 1 wraps today) · C2 Log table cells may be VO-silent (confirm via AX dump first, then `A11y.role(cell,.staticText)`) · C3 Settings `A11y.order` replaces AX children — informational captions/sirenValueLabel/etc. dropped from traversal (append all or split order-vs-children) · C4 Dynamic Type frozen at launch (observe text-size change → re-apply fonts+layout; UISensors.rowHeight static→computed).
+Major: M1 alarm-pulse RM reconcile (= motion batch B item, verify there) · M2 arm/snooze double/swallowed announcements · M3 focus rescue in Settings (`updateMicAccessUI` hides focused button) · M4 permanent visible labels for placeholder-only fields · M5 per-field AX error help + footer cap 132pt · M6 disabled test-button explanation (announce/help) · M7 context-menu AX reachability [RT] · M8 Log refresh churn under VO focus [RT symptom].
+Minor one-liners: bundled template accessibilityDescription · saved-secret label on type ("saved"→"new value not yet saved") · logPath 11pt→scaledFont · status-item width dynamic · Log footer 28pt targets · heading role #available(macOS 26).
+Verified sound (keep): triple-coded state everywhere, sensor-panel single-element rows, safe alert defaults, Reduce Motion coverage, Increase Contrast pill.
+
 ## UX/animation backlog
 
 - [ ] CI-check: 14 px detail width, pill truncation ellipsis, popover 567→579 pt
