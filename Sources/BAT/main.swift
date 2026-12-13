@@ -307,6 +307,7 @@ enum CLI {
             // test enables one (the suite shares one defaults domain).
             s.enabledSignals = BATSettings.defaultEnabledSignals
             s.lidCloseAngleDegrees = 0
+            s.unlockPauseMinutes = 5
             s.alarmModeRaw = AlarmMode.chimeOnly.rawValue
             s.confirmBeforeSiren = true
             s.snoozedUntil = nil // shared suite: an earlier test's snooze must not skip later episodes
@@ -1208,6 +1209,47 @@ enum CLI {
             expect("Grace off + single condition: silent end, never warns",
                    fired && eSilent.state == .idle && logEventCount("warning_started") == warnBefore,
                    "state=\(eSilent.state.rawValue)")
+        }
+
+        // A31. Unlock pause (owner, 2026-12-13): unlock proves presence ->
+        // stand-down window: fetch the phone freely inside it; setting 0
+        // disables; default 5 min.
+        do {
+            let eP = makeEngine([outcome(.notFound)])
+            var sP = eP.settings
+            sP.warningSeconds = 0; sP.alarmModeRaw = AlarmMode.siren.rawValue; sP.confirmBeforeSiren = false
+            eP.settings = sP
+            eP.lockStateProvider = { true }
+            eP.lidClosedProvider = { true }
+            eP.handleUnlock() // owner present -> pause window starts
+            let suppressedBefore = logEventCount("siren_suppressed_no_lid_close")
+            let warnBefore = logEventCount("warning_started")
+            eP.handleLidClosed() // close during pause, phone absent
+            let fired = await poll(eP, until: { _ in logEventCount("siren_suppressed_no_lid_close") > suppressedBefore }, timeout: 3)
+            expect("Unlock pause: lid-close during pause ends silently (no warn, no siren)",
+                   fired && eP.state == .idle && logEventCount("warning_started") == warnBefore,
+                   "state=\(eP.state.rawValue)")
+        }
+        do {
+            let eP2 = makeEngine([outcome(.notFound)])
+            var sP2 = eP2.settings
+            sP2.warningSeconds = 0; sP2.alarmModeRaw = AlarmMode.siren.rawValue; sP2.confirmBeforeSiren = false
+            sP2.unlockPauseMinutes = 0
+            eP2.settings = sP2
+            eP2.lockStateProvider = { true }
+            eP2.lidClosedProvider = { true }
+            eP2.handleUnlock()
+            let chimeBefore = logEventCount("alarm_suppressed_chime_only")
+            eP2.handleLidClosed()
+            let passed = await poll(eP2, until: { _ in logEventCount("alarm_suppressed_chime_only") > chimeBefore }, timeout: 3)
+            expect("Pause off (0 min): lid-close + phone absent passes gate",
+                   passed, "state=\(eP2.state.rawValue)")
+            eP2.handleUnlock()
+        }
+        do {
+            BATSettings.store.removeObject(forKey: "unlockPauseMinutes")
+            expect("Unlock pause default is 5 min", BATSettings().unlockPauseMinutes == 5,
+                   "value=\(BATSettings().unlockPauseMinutes)")
         }
 
         // A9. Launch reconcile branches (pr-test audit): CHECKING is

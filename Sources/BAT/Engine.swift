@@ -162,6 +162,14 @@ final class Engine {
     // exempt — it is the owner deliberately sounding the siren.
     private var episodeLidCloseAttempted = false
     private var pendingLidCloseAt: Date?
+    private var unlockPauseUntil: Date?
+
+    /// True while the post-unlock stand-down window is running (owner
+    /// unlocked = presence proven; BAT stays quiet even if both siren
+    /// conditions later match inside the window).
+    private var unlockPauseActive: Bool {
+        settings.unlockPauseMinutes > 0 && (unlockPauseUntil.map { $0 > Date() } ?? false)
+    }
     private var episodeDeadlineContinuous: ContinuousClock.Instant?
     private var episodeDeadlineWall: Date?
     private var episodeDurationSeconds: Double?
@@ -1578,6 +1586,13 @@ final class Engine {
         lastInputCounters = nil; lastPokeAt = Date.distantPast // next sample re-baselines
         learnHomeNetworkTuple() // owner present: current network is home
         learnPortBaseline() // owner present: ports/adapter are baseline
+        // Unlock pause (owner, 2026-12-13): proving presence starts a
+        // stand-down window so the owner can fetch the phone, move the
+        // Mac, etc. without a siren. 0 minutes disables.
+        if settings.unlockPauseMinutes > 0 {
+            unlockPauseUntil = Date().addingTimeInterval(TimeInterval(settings.unlockPauseMinutes * 60))
+            EventLog.log(event: "unlock_pause_started", fields: ["minutes": settings.unlockPauseMinutes])
+        }
         if state == .checking {
             EventLog.log(checkID: episodeID, event: "check_cancelled_unlock")
             cleanup(episodeID: teardownEpisodeID(), reason: "unlocked", destination: .idle)
@@ -1762,8 +1777,9 @@ final class Engine {
     /// stops (episode already cleaned up).
     @discardableResult
     private func endSilentlySingleCondition(episodeID: String) -> Bool {
-        guard settings.warningSeconds == 0, !episodeLidCloseAttempted else { return false }
-        EventLog.log(checkID: episodeID, event: "siren_suppressed_no_lid_close", fields: ["stage": "check_complete"])
+        let pauseActive = unlockPauseActive
+        guard settings.warningSeconds == 0, !episodeLidCloseAttempted || pauseActive else { return false }
+        EventLog.log(checkID: episodeID, event: "siren_suppressed_no_lid_close", fields: ["stage": "check_complete", "pause": pauseActive])
         cleanup(episodeID: episodeID, reason: "no_lid_close_end", destination: .idle)
         return true
     }
@@ -2415,6 +2431,9 @@ final class Engine {
         if snoozed, let until = settings.snoozedUntil {
             lines.append("Snoozed: \(Notifier.snoozeRemainingText(until.timeIntervalSinceNow))")
         }
+        if unlockPauseActive, let until = unlockPauseUntil {
+            lines.append("Unlock pause: \(Notifier.snoozeRemainingText(until.timeIntervalSinceNow))")
+        }
         let snapshot = sensorState()
         if let angle = snapshot.lidAngle {
             lines.append("Lid angle: \(angle)°")
@@ -2491,6 +2510,7 @@ final class Engine {
         case "idleguard": settings.idleGuardMinutes = value; label = "Idle guard"
         case "recordingminutes": settings.recordingMinutes = value; label = "Recording length"
         case "lidangle": settings.lidCloseAngleDegrees = value; label = "Lid-close angle"
+        case "unlockpause": settings.unlockPauseMinutes = value; label = "Unlock pause"
         default: return nil
         }
         EventLog.log(event: "remote_set", fields: ["key": cmd.key, "value": cmd.rawValue])
@@ -2504,6 +2524,7 @@ final class Engine {
         case "idleguard": stored = "\(settings.idleGuardMinutes) min"
         case "recordingminutes": stored = "\(settings.recordingMinutes) min"
         case "lidangle": stored = "\(settings.lidCloseAngleDegrees)°"
+        case "unlockpause": stored = "\(settings.unlockPauseMinutes) min"
         default: stored = cmd.rawValue
         }
         return UICopy.Notifications.remoteSettingSet(label: label, value: stored)
@@ -2747,13 +2768,14 @@ final class Engine {
         // The confirm re-check did not find the phone: this is a confirmed
         // incident, so the captured audio may be uploaded.
         approveIncidentRecording(episodeID: episodeID)
-        if !episodeLidCloseAttempted {
+        if !episodeLidCloseAttempted || unlockPauseActive {
             // Siren rule: phone absent alone never sounds the siren — this
             // episode saw no lid-close attempt, so it ends like chime-only
             // but stays awake (the lid is open). Manual panic is exempt.
             // Checked BEFORE chime-only/dryRun so the log names the real
-            // reason (and dry-run tests can observe the gate firing).
-            EventLog.log(checkID: episodeID, event: "siren_suppressed_no_lid_close")
+            // reason (and dry-run tests can observe the gate firing). The
+            // unlock pause suppresses identically (owner present recently).
+            EventLog.log(checkID: episodeID, event: "siren_suppressed_no_lid_close", fields: ["pause": unlockPauseActive])
             if !dryRun { alarm.playChime() }
             cleanup(episodeID: episodeID, reason: "no_lid_close_end", destination: .idle)
             return

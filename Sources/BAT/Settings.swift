@@ -70,7 +70,7 @@ struct BATSettings {
         // also picks up keys stage 2 omitted (audit L5) on existing installs.
         if let legacy = UserDefaults(suiteName: "com.sentinel.app") {
             let alreadyMigrated = newDefaults.bool(forKey: "__batMigratedStage2")
-            for key in ["phoneAddress", "retries", "pageTimeout", "warningSeconds", "alarmSeconds", "batteryFloor", "alarmMode", "unknownSirens", "checkOnLidOpen", "notifyMethod", "notifyMethods", "ntfyServer", "smtpUser", "smtpTo", "smtpHost", "smtpPort", "telegramChatID", "recordingEnabled", "recordingMinutes", "customSirenPath", "pendingNotify", "lanProbeEnabled", "lanKnownIPs", "usbProbeEnabled", "sensorSignals", "snoozedUntil", "lastNotifyTestAt", "idleGuardMinutes", "confirmBeforeSiren", "checkOnPowerDisconnect"] {
+            for key in ["phoneAddress", "retries", "pageTimeout", "warningSeconds", "alarmSeconds", "batteryFloor", "alarmMode", "unknownSirens", "checkOnLidOpen", "notifyMethod", "notifyMethods", "ntfyServer", "smtpUser", "smtpTo", "smtpHost", "smtpPort", "telegramChatID", "recordingEnabled", "recordingMinutes", "customSirenPath", "pendingNotify", "lanProbeEnabled", "lanKnownIPs", "usbProbeEnabled", "sensorSignals", "snoozedUntil", "lastNotifyTestAt", "idleGuardMinutes", "confirmBeforeSiren", "checkOnPowerDisconnect", "lidCloseAngleDegrees", "unlockPauseMinutes"] {
                 // Volatile keys must not resurrect after intentional clearing (audit F6).
                 if alreadyMigrated, ["snoozedUntil", "lastNotifyTestAt", "pendingNotify"].contains(key) { continue }
                 if newDefaults.object(forKey: key) == nil, let value = legacy.object(forKey: key),
@@ -117,6 +117,9 @@ struct BATSettings {
     /// is a close attempt for checks and the siren rule. Watched only
     /// while armed and not snoozed (see Engine.reconcileAngleTimer).
     var lidCloseAngleDegrees: Int { get { typedInt("lidCloseAngleDegrees", default: 0, range: 0...90) } set { d.set(min(90, max(0, newValue)), forKey: "lidCloseAngleDegrees") } }
+    /// Minutes of stand-down after the owner unlocks (0 = off). Lets the
+    /// owner fetch the phone / move the Mac without a siren (2026-12-13).
+    var unlockPauseMinutes: Int { get { typedInt("unlockPauseMinutes", default: 5, range: 0...60) } set { d.set(min(60, max(0, newValue)), forKey: "unlockPauseMinutes") } }
 
     // Compat shim (legacy single-method key): the setter also syncs "notifyMethods"
     // (single-element set, or "" for none) so pre-multi callers/tests keep working

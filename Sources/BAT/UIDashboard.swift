@@ -448,9 +448,10 @@ final class DashboardPanelViewController: NSViewController {
         }
 
         // Captions under the protection sentence: setup hint only while
-        // setup is incomplete (brief §1), screen-lock fault whenever present.
-        let setupIncomplete = !enrolled || neverChecked
-        if setupIncomplete, state == .idle {
+        // the phone is not enrolled (brief §1), screen-lock fault whenever
+        // present. Never-checked keeps its own protection sentence; the
+        // step-by-step hint would wrongly repeat the enrolment steps.
+        if !enrolled, state == .idle {
             r.captionTexts.append(UICopy.Dashboard.setupHint)
         }
         if screenLockFault, state == .idle {
@@ -700,6 +701,11 @@ final class DashboardPanelViewController: NSViewController {
         // Distance-from-top offsets, then one conversion at the end
         // (AppKit frames are bottom-up; total height is known only after
         // every wrapped text block has been measured).
+        // Row 1 wraps the snooze button onto its own row when the armed
+        // title ("Turn protection off for 60 minutes") + snooze would
+        // overflow the fixed popover width (found via `bat uishot`).
+        let snoozeWraps = armButton.frame.width + UITheme.spacingS + snoozeButton.frame.width > contentWidth
+
         var y = 12 + headerHeight + UITheme.spacingS
         let protectionTop = y; y += protectionHeight + UITheme.spacingXS
         let captionTop = y; y += captionHeight + (captionHeight > 0 ? UITheme.spacingXS : 0)
@@ -709,6 +715,8 @@ final class DashboardPanelViewController: NSViewController {
         let panelTop = y; y += panelHeight + (panelHeight > 0 ? UITheme.spacingM : 0)
         let separator1Top = y; y += 1 + UITheme.spacingS
         let row1Top = y; y += 28 + UITheme.spacingS
+        let row1bTop = y
+        if snoozeWraps { y += 28 + UITheme.spacingS }
         let row2Top = y; y += 28 + UITheme.spacingS
         let separator2Top = y; y += 1 + UITheme.spacingS
         let row3Top = y; y += 28
@@ -741,9 +749,13 @@ final class DashboardPanelViewController: NSViewController {
             separators[1].frame = rect(top: separator2Top, x: pad, w: contentWidth, h: 1)
         }
 
-        armButton.frame = rect(top: row1Top, x: pad, w: armButton.frame.width, h: 28)
-        snoozeButton.frame = rect(top: row1Top, x: pad + armButton.frame.width + UITheme.spacingS,
-                                  w: snoozeButton.frame.width, h: 28)
+        armButton.frame = rect(top: row1Top, x: pad, w: min(armButton.frame.width, contentWidth), h: 28)
+        if snoozeWraps {
+            snoozeButton.frame = rect(top: row1bTop, x: pad, w: snoozeButton.frame.width, h: 28)
+        } else {
+            snoozeButton.frame = rect(top: row1Top, x: pad + armButton.frame.width + UITheme.spacingS,
+                                      w: snoozeButton.frame.width, h: 28)
+        }
         checkPhoneButton.frame = rect(top: row2Top, x: pad, w: checkPhoneButton.frame.width, h: 28)
         testAlertButton.frame = rect(top: row2Top, x: pad + checkPhoneButton.frame.width + UITheme.spacingS,
                                      w: testAlertButton.frame.width, h: 28)

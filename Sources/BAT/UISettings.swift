@@ -293,6 +293,15 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         return stack
     }
 
+    /// NSStackView's `.width` alignment does not stretch arranged views
+    /// that have an intrinsic width (labels, short rows): they hug the
+    /// trailing edge instead. Pinning restores the intended full width.
+    private func stretchArrangedWidth(_ stack: NSStackView) {
+        for sub in stack.arrangedSubviews {
+            sub.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+    }
+
     private func horizontalStack(spacing: CGFloat = UITheme.spacingS) -> NSStackView {
         let stack = NSStackView()
         stack.orientation = .horizontal
@@ -459,19 +468,19 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
 
     private func buildSectionsStack() -> NSStackView {
         let outer = verticalStack(spacing: UITheme.spacingM)
-        outer.addArrangedSubview(buildPhoneSection())
-        outer.addArrangedSubview(separatorWithSpacing())
-        outer.addArrangedSubview(buildProtectionSection())
-        outer.addArrangedSubview(separatorWithSpacing())
-        outer.addArrangedSubview(buildAlertsSection())
-        outer.addArrangedSubview(separatorWithSpacing())
-        outer.addArrangedSubview(buildRecordingSection())
-        outer.addArrangedSubview(separatorWithSpacing())
-        outer.addArrangedSubview(buildExtraChecksSection())
-        outer.addArrangedSubview(separatorWithSpacing())
-        outer.addArrangedSubview(buildExtraSensorsSection())
-        outer.addArrangedSubview(separatorWithSpacing())
-        outer.addArrangedSubview(buildAdvancedSection())
+        let sections: [NSView] = [
+            buildPhoneSection(), buildProtectionSection(), buildAlertsSection(),
+            buildRecordingSection(), buildExtraChecksSection(),
+            buildExtraSensorsSection(), buildAdvancedSection(),
+        ]
+        for (index, sectionView) in sections.enumerated() {
+            if index > 0 { outer.addArrangedSubview(separatorWithSpacing()) }
+            outer.addArrangedSubview(sectionView)
+            if let sectionStack = sectionView as? NSStackView {
+                stretchArrangedWidth(sectionStack)
+            }
+        }
+        stretchArrangedWidth(outer)
         return outer
     }
 
@@ -644,6 +653,9 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         telegramGroup.addArrangedSubview(chatLabel)
         telegramGroup.addArrangedSubview(telegramChatIDField)
         stack.addArrangedSubview(telegramGroup)
+        stretchArrangedWidth(ntfyGroup)
+        stretchArrangedWidth(smtpGroup)
+        stretchArrangedWidth(telegramGroup)
         return stack
     }
 
@@ -699,6 +711,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         let lanStack = verticalStack(spacing: UITheme.spacingXS)
         lanStack.addArrangedSubview(lanKnownIPsLabel)
         lanStack.addArrangedSubview(lanKnownIPsField)
+        stretchArrangedWidth(lanStack)
         stack.addArrangedSubview(lanStack)
 
         lanIPHintLabel = UITheme.captionLabel("")

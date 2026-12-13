@@ -247,9 +247,15 @@ enum UITheme {
         stack.addArrangedSubview(imageView)
         stack.addArrangedSubview(label)
 
-        let stackSize = stack.intrinsicContentSize
-        let height = max(20, stackSize.height + 6)
-        let width = spacingS * 2 + stackSize.width
+        // NSStackView.intrinsicContentSize is (-1,-1) before the stack has
+        // been laid out in a hierarchy, so size from the arranged views'
+        // own intrinsic sizes instead (dashboard pill uses the same math).
+        let iconSlot: CGFloat = 12
+        imageView.widthAnchor.constraint(equalToConstant: iconSlot).isActive = true
+        imageView.heightAnchor.constraint(equalToConstant: iconSlot).isActive = true
+        let labelSize = label.intrinsicContentSize
+        let height = max(20, labelSize.height + 6)
+        let width = spacingS * 2 + iconSlot + spacingXS + labelSize.width
         let pill = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
         pill.wantsLayer = true
         pill.layer?.cornerRadius = height / 2
@@ -258,9 +264,10 @@ enum UITheme {
         pill.layer?.backgroundColor = highContrast ? UITheme.controlBackground.cgColor : style.tint.withAlphaComponent(tintFillAlpha).cgColor
         pill.layer?.borderWidth = highContrast ? 1 : 0
         pill.layer?.borderColor = highContrast ? UITheme.separator.cgColor : nil
+        pill.addSubview(stack)
         stack.frame = pill.bounds.insetBy(dx: spacingS, dy: 0)
         stack.autoresizingMask = [.width, .height]
-        pill.addSubview(stack)
+        stack.distribution = .fill
         label.setAccessibilityElement(false) // container carries the label
         A11y.role(pill, .staticText)
         A11y.label(pill, labelText)

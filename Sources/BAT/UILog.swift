@@ -563,12 +563,12 @@ final class StateCardView: NSView {
 
         valueLabel.font = UITheme.cardValueFont
         valueLabel.textColor = UITheme.labelColor
-        valueLabel.lineBreakMode = .byWordWrapping
+        valueLabel.lineBreakMode = .byTruncatingTail // ellipsis, never a silent clip
         valueLabel.maximumNumberOfLines = 2
 
         captionLabel.font = UITheme.captionFont
         captionLabel.textColor = UITheme.secondaryLabel
-        captionLabel.lineBreakMode = .byWordWrapping
+        captionLabel.lineBreakMode = .byTruncatingTail // ellipsis, never a silent clip
         captionLabel.maximumNumberOfLines = 2
 
         let textStack = NSStackView(views: [titleLabel, valueLabel, captionLabel])
@@ -608,6 +608,11 @@ final class StateCardView: NSView {
         valueLabel.setAccessibilityElement(false)
         captionLabel.setAccessibilityElement(false)
         iconView.setAccessibilityElement(false)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        UITheme.styleGroupedView(self) // layer CGColors snapshot the old appearance
     }
 
     /// Sets all three texts and the spoken label ("Title: value, caption").
@@ -730,6 +735,7 @@ final class LogPanelWindowController: NSWindowController {
         let cards = NSStackView(views: [lastCheckCard, signalCard, lastAlarmCard, alertsCard])
         cards.orientation = .horizontal
         cards.distribution = .fillEqually
+        cards.alignment = .height // equal card heights (was: centred, ragged bottoms)
         cards.spacing = UITheme.spacingS
         cards.translatesAutoresizingMaskIntoConstraints = false
         cards.heightAnchor.constraint(greaterThanOrEqualToConstant: 72).isActive = true
