@@ -261,11 +261,30 @@ final class SensorPanelView: NSView {
         detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         detail.setAccessibilityElement(false)
 
-        let titleRow = NSStackView(views: [title, value])
-        titleRow.orientation = .horizontal
-        titleRow.alignment = .firstBaseline
-        titleRow.spacing = UITheme.spacingS
+        // Title/value row as a plain container (not a nested stack): the
+        // stack ignored width pins, leaving the value hugging the title
+        // instead of sitting flush right. Baselines stay aligned.
+        let titleRow = NSView()
         titleRow.translatesAutoresizingMaskIntoConstraints = false
+        titleRow.addSubview(title)
+        titleRow.addSubview(value)
+        // Frame-created labelWithString fields keep autoresizing layout
+        // unless flipped (the old stack did this implicitly).
+        title.translatesAutoresizingMaskIntoConstraints = false
+        value.translatesAutoresizingMaskIntoConstraints = false
+        func lineHeight(_ font: NSFont) -> CGFloat { font.ascender - font.descender + font.leading }
+        let titleRowHeight = ceil(max(lineHeight(title.font ?? UITheme.rowLabelFont),
+                                      lineHeight(value.font ?? UITheme.valueFont)))
+        NSLayoutConstraint.activate([
+            title.leadingAnchor.constraint(equalTo: titleRow.leadingAnchor),
+            title.topAnchor.constraint(equalTo: titleRow.topAnchor),
+            titleRow.heightAnchor.constraint(equalToConstant: titleRowHeight),
+            value.trailingAnchor.constraint(equalTo: titleRow.trailingAnchor),
+            value.firstBaselineAnchor.constraint(equalTo: title.firstBaselineAnchor),
+            value.topAnchor.constraint(greaterThanOrEqualTo: titleRow.topAnchor),
+            value.bottomAnchor.constraint(lessThanOrEqualTo: titleRow.bottomAnchor),
+            title.trailingAnchor.constraint(lessThanOrEqualTo: value.leadingAnchor, constant: -UITheme.spacingS),
+        ])
 
         let column = NSStackView(views: [titleRow, detail])
         column.orientation = .vertical
@@ -285,6 +304,7 @@ final class SensorPanelView: NSView {
             column.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor),
         ])
         titleRow.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
+        detail.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
         title.setContentHuggingPriority(.defaultLow, for: .horizontal)
         value.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         value.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)

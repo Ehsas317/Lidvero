@@ -1219,9 +1219,12 @@ enum CLI {
             var sP = eP.settings
             sP.warningSeconds = 0; sP.alarmModeRaw = AlarmMode.siren.rawValue; sP.confirmBeforeSiren = false
             eP.settings = sP
-            eP.lockStateProvider = { true }
+            var lockNow31 = true
+            eP.lockStateProvider = { lockNow31 }
             eP.lidClosedProvider = { true }
+            lockNow31 = false // genuine unlock: CGSession corroborates (audit F1)
             eP.handleUnlock() // owner present -> pause window starts
+            lockNow31 = true
             let suppressedBefore = logEventCount("siren_suppressed_no_lid_close")
             let warnBefore = logEventCount("warning_started")
             eP.handleLidClosed() // close during pause, phone absent
@@ -1265,6 +1268,452 @@ enum CLI {
                    Engine.RemoteHelp.full.contains("/sensors") && Engine.RemoteHelp.full.contains("/snooze")
                        && Engine.RemoteHelp.full.contains("/help siren"),
                    "len=\(Engine.RemoteHelp.full.count)")
+        }
+
+        // A33. Must-fail specs from the coverage audit (pr-test-analyzer):
+        // invariants that had NO failing-capable test. Each pins the exact
+        // production branch it guards.
+        do { // S1: snooze blocks the lid-close check entirely
+            let eSnz = makeEngine([outcome(.notFound)])
+            var sSnz = eSnz.settings; sSnz.snoozedUntil = Date().addingTimeInterval(3600); eSnz.settings = sSnz
+            eSnz.lockStateProvider = { true }
+            eSnz.lidClosedProvider = { true }
+            let skipBefore = logEventCount("skipped_snoozed")
+            eSnz.handleLidClosed()
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            let det = eSnz.detector as? FakeDetector
+            expect("S1 snooze blocks lid-close check (no page, no episode)",
+                   eSnz.state == .idle && (det?.calls ?? -1) == 0 && logEventCount("skipped_snoozed") > skipBefore,
+                   "state=\(eSnz.state.rawValue) calls=\(det?.calls ?? -1)")
+        }
+        do { // S4 + S5: confirm page NOT_FOUND proceeds; confirm UNKNOWN+policy proceeds
+            let eCF2 = makeEngine([outcome(.notFound), outcome(.notFound)])
+            var sC2 = eCF2.settings; sC2.confirmBeforeSiren = true; sC2.warningSeconds = 1; sC2.alarmModeRaw = AlarmMode.siren.rawValue; eCF2.settings = sC2
+            let chimeB = logEventCount("alarm_suppressed_chime_only")
+            eCF2.handleLidClosed()
+            let proceeded = await poll(eCF2, until: { _ in logEventCount("alarm_suppressed_chime_only") > chimeB }, timeout: 5)
+            expect("S4 confirm NOT_FOUND proceeds to alarm end",
+                   proceeded && logEventCount("confirm_not_found") > 0,
+                   "state=\(eCF2.state.rawValue)")
+            let eCU2 = makeEngine([outcome(.notFound), outcome(.unknown)])
+            var sC3 = eCU2.settings; sC3.confirmBeforeSiren = true; sC3.unknownSirens = true; sC3.alarmModeRaw = AlarmMode.siren.rawValue; sC3.warningSeconds = 1; eCU2.settings = sC3
+            let chimeB2 = logEventCount("alarm_suppressed_chime_only")
+            let suppB2 = logEventCount("confirm_unknown_suppressed")
+            eCU2.handleLidClosed()
+            let proceeded2 = await poll(eCU2, until: { _ in logEventCount("alarm_suppressed_chime_only") > chimeB2 }, timeout: 5)
+            expect("S5 confirm UNKNOWN + unknownSirens ON proceeds (not suppressed)",
+                   proceeded2 && logEventCount("confirm_unknown_suppressed") == suppB2,
+                   "state=\(eCU2.state.rawValue)")
+            // Main-check UNKNOWN + policy ON enters WARNING (mirror arm).
+            let eCU3 = makeEngine([outcome(.unknown)])
+            var sC4 = eCU3.settings; sC4.unknownSirens = true; sC4.alarmModeRaw = AlarmMode.siren.rawValue; sC4.warningSeconds = 30; sC4.confirmBeforeSiren = false; eCU3.settings = sC4
+            eCU3.handleLidClosed()
+            let warnedU = await poll(eCU3, until: { $0 == .warning }, timeout: 3)
+            expect("S5b main-check UNKNOWN + policy ON enters WARNING", warnedU, "state=\(eCU3.state.rawValue)")
+            eCU3.handleUnlock()
+        }
+        do { // S11: confirm-side LAN fusion parity with main check
+            let eF11 = makeEngine([outcome(.notFound), outcome(.notFound)])
+            var sF11 = eF11.settings; sF11.lanProbeEnabled = true; sF11.confirmBeforeSiren = true; sF11.warningSeconds = 1; eF11.settings = sF11
+            final class ProbeCounter: @unchecked Sendable {
+                private let lock = NSLock()
+                private var n = 0
+                func next() -> Int { lock.lock(); defer { lock.unlock() }; n += 1; return n }
+            }
+            let probeCounter = ProbeCounter()
+            eF11.presenceProbe = { _, _, _ in (probeCounter.next() >= 2, false) } // main: absent; confirm: present
+            let foundB = logEventCount("confirm_found")
+            eF11.handleLidClosed()
+            let fused = await poll(eF11, until: { _ in logEventCount("confirm_found") > foundB }, timeout: 5)
+            expect("S11 confirm-side LAN fusion cancels episode", fused, "state=\(eF11.state.rawValue)")
+        }
+        do { // S7: latch — second close without verified open is ignored
+            let eLatch = makeEngine([outcome(.found), outcome(.notFound)])
+            var lidPhys = true
+            eLatch.lidClosedProvider = { lidPhys }
+            let detL = eLatch.detector as? FakeDetector
+            eLatch.handleLidClosed()
+            _ = await poll(eLatch, until: { _ in eLatch.lastResult == "FOUND" && eLatch.state == .idle }, timeout: 3)
+            let latchedB = logEventCount("lid_close_ignored_latched")
+            eLatch.handleLidClosed() // no intervening verified open
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            let stillOne = (detL?.calls ?? -1) == 1 && logEventCount("lid_close_ignored_latched") > latchedB
+            lidPhys = false
+            eLatch.handleLidOpened() // verified open clears the latch
+            lidPhys = true
+            eLatch.handleLidClosed()
+            let two = await poll(eLatch, until: { _ in (detL?.calls ?? 0) >= 2 }, timeout: 3)
+            expect("S7 latch: second close ignored until verified open",
+                   stillOne && two, "calls=\(detL?.calls ?? -1)")
+            eLatch.handleUnlock()
+        }
+        do { // S9: record-code expiry enforced
+            let eExp = makeEngine([outcome(.notFound)])
+            var sE = eExp.settings; sE.warningSeconds = 30; eExp.settings = sE
+            eExp.lockStateProvider = { true }
+            eExp.lidClosedProvider = { true }
+            eExp.handleLidClosed()
+            _ = await poll(eExp, until: { $0 == .warning }, timeout: 3)
+            eExp.plantRecordCodeForTesting("123456", expiresAt: Date().addingTimeInterval(-1))
+            eExp.handleRemoteCommand("/silence 123456")
+            let expiredRejected = eExp.state == .warning
+            eExp.plantRecordCodeForTesting("123456", expiresAt: Date().addingTimeInterval(600))
+            eExp.handleRemoteCommand("/silence 123456")
+            expect("S9 expired record code rejected; fresh code accepted",
+                   expiredRejected && eExp.state == .idle, "state=\(eExp.state.rawValue)")
+        }
+        do { // S10: lockout lower boundary — 4 wrong guesses still allow the right code
+            let eLock2 = makeEngine([outcome(.notFound)])
+            var sL2 = eLock2.settings; sL2.warningSeconds = 30; eLock2.settings = sL2
+            eLock2.lockStateProvider = { true }
+            eLock2.lidClosedProvider = { true }
+            eLock2.handleLidClosed()
+            _ = await poll(eLock2, until: { $0 == .warning }, timeout: 3)
+            eLock2.plantRecordCodeForTesting("654321")
+            for _ in 0..<4 { eLock2.handleRemoteCommand("/silence 000000") }
+            eLock2.handleRemoteCommand("/silence 654321")
+            expect("S10 four wrong codes do not lock out the correct code",
+                   eLock2.state == .idle, "state=\(eLock2.state.rawValue)")
+        }
+        do { // S14: first-sample baselines (motion 4 / ALS dark must not fire)
+            let eB1 = makeEngine([outcome(.notFound)])
+            var sB1 = eB1.settings; sB1.enabledSignals = [.motion]; sB1.warningSeconds = 30; eB1.settings = sB1
+            eB1.lockStateProvider = { true }
+            eB1.handleMotionState(4) // first-ever sample IS moving: already-moving is the signal (RT2)
+            let firedFirst = await poll(eB1, until: { $0 == .warning }, timeout: 3)
+            let eB2 = makeEngine([outcome(.notFound)])
+            var sB2 = eB2.settings; sB2.enabledSignals = [.light]; eB2.settings = sB2
+            eB2.lockStateProvider = { true }
+            eB2.handleAmbientLux(0.2) // first-ever sample IS dark: baseline only
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            let detB2 = eB2.detector as? FakeDetector
+            expect("S14 first motion sample=4 fires; first ALS dark baselines",
+                   firedFirst && eB2.state == .idle && (detB2?.calls ?? -1) == 0,
+                   "motionWarn=\(firedFirst) als=\(eB2.state.rawValue)/\(detB2?.calls ?? -1)")
+            eB1.handleUnlock()
+        }
+        do { // S15: IMU mild-streak semantics (1 no, 2 yes, calm resets)
+            func imuEngine() -> Engine {
+                let e = makeEngine([outcome(.notFound)])
+                var s = e.settings; s.enabledSignals = [.imu]; s.warningSeconds = 30; e.settings = s
+                e.lockStateProvider = { true }
+                return e
+            }
+            let mild = SIMD3<Double>(0, 0, -1.2) // |a|-1 = 0.20 (mild band)
+            let calm = SIMD3<Double>(0, 0, -1.0)
+            let eI1 = imuEngine()
+            eI1.handleIMUSample(accel: mild, gyro: SIMD3(0, 0, 0))
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            let detI1 = eI1.detector as? FakeDetector
+            let eI2 = imuEngine()
+            eI2.handleIMUSample(accel: mild, gyro: SIMD3(0, 0, 0))
+            eI2.handleIMUSample(accel: mild, gyro: SIMD3(0, 0, 0))
+            let warned2 = await poll(eI2, until: { $0 == .warning }, timeout: 3)
+            let eI3 = imuEngine()
+            eI3.handleIMUSample(accel: mild, gyro: SIMD3(0, 0, 0))
+            eI3.handleIMUSample(accel: calm, gyro: SIMD3(0, 0, 0))
+            eI3.handleIMUSample(accel: mild, gyro: SIMD3(0, 0, 0))
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            let detI3 = eI3.detector as? FakeDetector
+            expect("S15 IMU streak: one mild no, two mild yes, calm resets",
+                   eI1.state == .idle && (detI1?.calls ?? -1) == 0 && warned2
+                       && eI3.state == .idle && (detI3?.calls ?? -1) == 0,
+                   "one=\(eI1.state.rawValue) two=\(warned2) reset=\(eI3.state.rawValue)")
+            eI2.handleUnlock()
+        }
+        do { // S17: angle equality boundaries + peek 10->11
+            let eA17 = makeEngine([outcome(.notFound)])
+            var sA17 = eA17.settings; sA17.warningSeconds = 30; sA17.lidCloseAngleDegrees = 45; eA17.settings = sA17
+            eA17.lockStateProvider = { true }
+            eA17.handleLidAngleSample(90)
+            eA17.handleLidAngleSample(45) // angle == threshold: fires
+            let firedEq = await poll(eA17, until: { $0 == .warning }, timeout: 3)
+            let eA17b = makeEngine([outcome(.notFound)])
+            var sA17b = eA17b.settings; sA17b.lidCloseAngleDegrees = 45; eA17b.settings = sA17b
+            eA17b.lockStateProvider = { true }
+            eA17b.handleLidAngleSample(45) // baseline AT threshold
+            eA17b.handleLidAngleSample(44) // prev == threshold: must NOT fire
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            let detA = eA17b.detector as? FakeDetector
+            let ePk = makeEngine([outcome(.notFound)])
+            var sPk = ePk.settings; sPk.checkOnLidOpen = true; sPk.warningSeconds = 30; ePk.settings = sPk
+            ePk.lockStateProvider = { true }
+            ePk.lidClosedProvider = { true }
+            ePk.handleLidAngleSample(10)
+            ePk.handleLidAngleSample(11) // peek boundary crossing
+            let peeked = await poll(ePk, until: { $0 == .warning }, timeout: 3)
+            expect("S17 boundaries: ==threshold fires, prev==threshold doesn't, peek 10->11 fires",
+                   firedEq && eA17b.state == .idle && (detA?.calls ?? -1) == 0 && peeked,
+                   "eq=\(firedEq) prev=\(eA17b.state.rawValue) peek=\(peeked)")
+            eA17.handleUnlock()
+            ePk.handleUnlock()
+        }
+        do { // S18: callback whitelist rejection (foreign + group)
+            let nowT: TimeInterval = 1_800_000_000
+            func cbUpdate(_ chatDict: [String: Any]) -> [String: Any] {
+                ["update_id": NSNumber(value: 42),
+                 "callback_query": ["id": "q9", "data": "act:arm",
+                                    "message": ["chat": chatDict, "message_id": NSNumber(value: 3)]]]
+            }
+            let foreign: [String: Any] = ["id": NSNumber(value: 999), "type": "private"]
+            let group: [String: Any] = ["id": NSNumber(value: 1742332316), "type": "supergroup"]
+            expect("S18 callback_query from foreign/group chat rejected",
+                   Notifier.parseTelegramUpdate(cbUpdate(foreign), configuredChatID: "1742332316", now: nowT) == nil
+                       && Notifier.parseTelegramUpdate(cbUpdate(group), configuredChatID: "1742332316", now: nowT) == nil)
+        }
+        do { // S19: freshness future + boundaries
+            let nowT: TimeInterval = 1_800_000_000
+            let chat: [String: Any] = ["id": NSNumber(value: 1742332316), "type": "private"]
+            func msg(_ date: TimeInterval) -> [String: Any] {
+                ["update_id": NSNumber(value: 7),
+                 "message": ["chat": chat, "text": "/status", "date": NSNumber(value: date), "message_id": NSNumber(value: 1)]]
+            }
+            func isCmd(_ d: [String: Any]) -> Bool {
+                if case .command? = Notifier.parseTelegramUpdate(d, configuredChatID: "1742332316", now: nowT) { return true }
+                return false
+            }
+            expect("S19 freshness: +121s future rejected, +120s and -600s accepted",
+                   !isCmd(msg(nowT + 121)) && isCmd(msg(nowT + 120)) && isCmd(msg(nowT - 600)))
+        }
+        do { // S20: direct setter clamp matrix
+            var sC = BATSettings()
+            sC.warningSeconds = -1; let wLo = sC.warningSeconds
+            sC.warningSeconds = 999; let wHi = sC.warningSeconds
+            sC.alarmSeconds = -1; let aLo = sC.alarmSeconds
+            sC.alarmSeconds = 99999; let aHi = sC.alarmSeconds
+            sC.batteryFloorPercent = -1; let bLo = sC.batteryFloorPercent
+            sC.batteryFloorPercent = 101; let bHi = sC.batteryFloorPercent
+            sC.pageTimeoutSeconds = 0; let tLo = sC.pageTimeoutSeconds
+            sC.pageTimeoutSeconds = 99; let tHi = sC.pageTimeoutSeconds
+            sC.retries = 0; let rLo = sC.retries
+            sC.idleGuardMinutes = -1; let iLo = sC.idleGuardMinutes
+            sC.idleGuardMinutes = 99; let iHi = sC.idleGuardMinutes
+            for key in ["warningSeconds", "alarmSeconds", "batteryFloor", "pageTimeout", "retries", "idleGuardMinutes"] {
+                BATSettings.store.removeObject(forKey: key)
+            }
+            expect("S20 setter clamps: warning/alarm/battery/timeout/retries/idle",
+                   wLo == 0 && wHi == 300 && aLo == 0 && aHi == 3600 && bLo == 0 && bHi == 100
+                       && tLo == 1 && tHi == 10 && rLo == 1 && iLo == 0 && iHi == 60,
+                   "w=\(wLo)/\(wHi) a=\(aLo)/\(aHi) b=\(bLo)/\(bHi) t=\(tLo)/\(tHi) r=\(rLo) i=\(iLo)/\(iHi)")
+        }
+        do { // S23: manual panic exempt from siren rule (owner-explicit)
+            let ePan = makeEngine([])
+            var sPn = ePan.settings; sPn.alarmModeRaw = AlarmMode.siren.rawValue; sPn.confirmBeforeSiren = false; ePan.settings = sPn
+            let suppB = logEventCount("siren_suppressed_no_lid_close")
+            ePan.handleRemoteCommand("/siren")
+            expect("S23 manual /siren alarms without lid-close attempt",
+                   ePan.state == .alarming && logEventCount("siren_suppressed_no_lid_close") == suppB,
+                   "state=\(ePan.state.rawValue)")
+            ePan.handleUnlock()
+        }
+        do { // S25: camera engine handler gating
+            let eCam = makeEngine([outcome(.notFound)])
+            var sCam = eCam.settings; sCam.enabledSignals = [.camera]; sCam.warningSeconds = 30; eCam.settings = sCam
+            eCam.lockStateProvider = { true }
+            eCam.handleCameraInUse(true)
+            let camWarned = await poll(eCam, until: { $0 == .warning }, timeout: 3)
+            let eCam2 = makeEngine([outcome(.notFound)])
+            eCam2.lockStateProvider = { true }
+            eCam2.handleCameraInUse(true) // disabled by default
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            let detCam = eCam2.detector as? FakeDetector
+            expect("S25 camera handler: enabled checks, disabled ignored",
+                   camWarned && eCam2.state == .idle && (detCam?.calls ?? -1) == 0,
+                   "on=\(camWarned) off=\(eCam2.state.rawValue)")
+            eCam.handleUnlock()
+        }
+        do { // S6: stale pending lid-close (>10s) must NOT be adopted; fresh control adopted
+            func pendingEngine(age: TimeInterval) -> Engine {
+                let e = makeEngine([outcome(.notFound)])
+                var s = e.settings
+                s.warningSeconds = 1; s.alarmModeRaw = AlarmMode.siren.rawValue; s.confirmBeforeSiren = false
+                s.snoozedUntil = Date().addingTimeInterval(3600)
+                e.settings = s
+                e.lockStateProvider = { true }
+                e.lidClosedProvider = { true }
+                e.handleLidClosed() // snoozed: pending recorded, no episode
+                e.pendingLidCloseAt = Date().addingTimeInterval(age)
+                e.settings.snoozedUntil = nil
+                return e
+            }
+            let eStale = pendingEngine(age: -11)
+            let suppB = logEventCount("siren_suppressed_no_lid_close")
+            let chimeB = logEventCount("alarm_suppressed_chime_only")
+            eStale.handleDiskAppeared(info: ["bsd": "disk9"])
+            let staleSuppressed = await poll(eStale, until: { _ in logEventCount("siren_suppressed_no_lid_close") > suppB }, timeout: 3)
+            let chimeAfterStale = logEventCount("alarm_suppressed_chime_only")
+            let eFresh = pendingEngine(age: -5)
+            let chimeB2 = logEventCount("alarm_suppressed_chime_only")
+            eFresh.handleDiskAppeared(info: ["bsd": "disk9"])
+            let freshPassed = await poll(eFresh, until: { _ in logEventCount("alarm_suppressed_chime_only") > chimeB2 }, timeout: 3)
+            expect("S6 pending adoption window: 11s stale rejected, 5s fresh adopted",
+                   staleSuppressed && chimeAfterStale == chimeB && freshPassed,
+                   "stale=\(staleSuppressed) fresh=\(freshPassed)")
+            eStale.handleUnlock()
+            eFresh.handleUnlock()
+        }
+        do { // S27: unlock pause EXPIRY — after window lapses, gate passes again
+            let ePx = makeEngine([outcome(.notFound)])
+            var sPx = ePx.settings
+            sPx.warningSeconds = 0; sPx.alarmModeRaw = AlarmMode.siren.rawValue; sPx.confirmBeforeSiren = false
+            ePx.settings = sPx
+            ePx.lockStateProvider = { true }
+            ePx.lidClosedProvider = { true }
+            ePx.handleUnlock()
+            ePx.unlockPauseUntil = Date().addingTimeInterval(-1) // window lapsed
+            let chimeB = logEventCount("alarm_suppressed_chime_only")
+            ePx.handleLidClosed()
+            let passed = await poll(ePx, until: { _ in logEventCount("alarm_suppressed_chime_only") > chimeB }, timeout: 3)
+            expect("S27 expired unlock pause no longer suppresses", passed, "state=\(ePx.state.rawValue)")
+            ePx.handleUnlock()
+        }
+        do { // S29b: safety-key toggle flips reach persisted settings
+            let eTg = makeEngine([])
+            let beforeU = eTg.settings.unknownSirens
+            eTg.handleRemoteCallback(Notifier.RemoteCallback(queryID: "qt1", data: "tog:unknownsirens", messageID: 5, updateID: 201))
+            let flippedU = eTg.settings.unknownSirens == !beforeU
+            let beforeC = eTg.settings.confirmBeforeSiren
+            eTg.handleRemoteCallback(Notifier.RemoteCallback(queryID: "qt2", data: "tog:confirmbefore", messageID: 5, updateID: 202))
+            let flippedC = eTg.settings.confirmBeforeSiren == !beforeC
+            expect("S29b unknownSirens/confirm toggles flip persisted settings",
+                   flippedU && flippedC, "unknown=\(beforeU)->\(eTg.settings.unknownSirens) confirm=\(beforeC)->\(eTg.settings.confirmBeforeSiren)")
+        }
+
+        // A34. Red-team regressions (RT1-RT6) + mutation survivors (#10/#12/#14/#17/dedupe).
+        do { // RT1: ALS gradual dimming 120 -> 15 -> 0.4 must check (retained peak)
+            let e = makeEngine([outcome(.notFound)])
+            var s = e.settings; s.warningSeconds = 30; s.enabledSignals = [.light]; e.settings = s
+            e.lockStateProvider = { true }
+            e.handleAmbientLux(120); e.handleAmbientLux(15); e.handleAmbientLux(0.4)
+            let warned = await poll(e, until: { $0 == .warning }, timeout: 3)
+            expect("RT1 ALS gradual dimming checks", warned, "state=\(e.state.rawValue)")
+            e.handleUnlock()
+        }
+        do { // RT3: light/mic while lid shut must NOT manufacture the marker (F5 regression guard)
+            for (label, signals) in [("light", SensorSignal.light), ("mic", SensorSignal.microphone)] {
+                let e = makeEngine([outcome(.found), outcome(.notFound)])
+                var s = e.settings
+                s.warningSeconds = 1; s.alarmModeRaw = AlarmMode.siren.rawValue
+                s.confirmBeforeSiren = false; s.enabledSignals = [signals]
+                e.settings = s
+                e.lockStateProvider = { true }; e.lidClosedProvider = { true }
+                e.handleLidClosed() // FOUND episode, lid stays shut
+                _ = await poll(e, until: { _ in e.lastResult == "FOUND" && e.state == .idle }, timeout: 5)
+                let gateBefore = logEventCount("alarm_suppressed_chime_only")
+                let suppBefore = logEventCount("siren_suppressed_no_lid_close")
+                if signals == .light { e.handleAmbientLux(120); e.handleAmbientLux(0.4) } else { e.handleMicInUse(true) }
+                let decided = await poll(e, until: { _ in logEventCount("alarm_suppressed_chime_only") > gateBefore || logEventCount("siren_suppressed_no_lid_close") > suppBefore }, timeout: 5)
+                expect("RT3 \(label) while shut does NOT pass siren gate",
+                       decided && logEventCount("alarm_suppressed_chime_only") == gateBefore
+                           && logEventCount("siren_suppressed_no_lid_close") > suppBefore,
+                       "state=\(e.state.rawValue)")
+                e.handleUnlock()
+            }
+        }
+        do { // RT4: ALARMING journal with explicit lidCloseAttempted=false must not resume
+            EpisodeJournalStore.fileURLOverride = waveFile; resetWaveJournal()
+            let e = makeEngine([]); e.lockStateProvider = { true }
+            _ = EpisodeJournalStore.write(EpisodeJournal(
+                version: 1, episodeID: "rt4-\(UUID().uuidString)", state: "ALARMING", trigger: "lid_close",
+                startedWall: Date().addingTimeInterval(-10), deadlineWall: Date().addingTimeInterval(50),
+                durationSeconds: 60, deadlineContinuousSeconds: 0, lockConfirmed: true,
+                lockFallbackArmed: false, savedAudio: nil, lidClosedAtStart: true, lidCloseAttempted: false))
+            let handled = e.reconcilePersistedEpisodeAtLaunch()
+            expect("RT4 ALARMING+lidClose=false does not resume siren",
+                   handled && e.state != .alarming, "state=\(e.state.rawValue)")
+            EpisodeJournalStore.fileURLOverride = journalOverrideURL
+        }
+        do { // RT4b: expired WARNING + lock nil + lid open at launch must cancel
+            EpisodeJournalStore.fileURLOverride = waveFile; resetWaveJournal()
+            let e = makeEngine([])
+            var s = e.settings; s.confirmBeforeSiren = false; s.alarmModeRaw = AlarmMode.siren.rawValue; e.settings = s
+            e.lockStateProvider = { nil }
+            _ = EpisodeJournalStore.write(EpisodeJournal(
+                version: 1, episodeID: "rt4b-\(UUID().uuidString)", state: "WARNING", trigger: "lid_close",
+                startedWall: Date().addingTimeInterval(-120), deadlineWall: Date().addingTimeInterval(-10),
+                durationSeconds: 60, deadlineContinuousSeconds: 0, lockConfirmed: true,
+                lockFallbackArmed: false, savedAudio: nil, lidClosedAtStart: true, lidCloseAttempted: true))
+            let chimeBefore = logEventCount("alarm_suppressed_chime_only")
+            let handled = e.reconcilePersistedEpisodeAtLaunch()
+            expect("RT4b expired WARNING lid-open+lock-nil cancels",
+                   handled && logEventCount("alarm_suppressed_chime_only") == chimeBefore,
+                   "state=\(e.state.rawValue)")
+            EpisodeJournalStore.fileURLOverride = journalOverrideURL
+        }
+        do { // RT5: unlock inside post-wake grace during CHECKING is ignored
+            let e = makeEngine([]); e.detector = SlowFake()
+            e.handleWake()
+            e.handleLidClosed()
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            let wasChecking = e.state == .checking
+            e.handleUnlock()
+            expect("RT5 wake-grace unlock ignored during CHECKING",
+                   wasChecking && e.state == .checking, "state=\(e.state.rawValue)")
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        do { // RT6 + dedupe: merged batch executes in update-id order, replay executes once
+            let e6 = makeEngine([outcome(.notFound)])
+            var s6 = e6.settings; s6.warningSeconds = 30; e6.settings = s6
+            e6.lockStateProvider = { true }
+            e6.lidClosedProvider = { true }
+            e6.handleLidClosed()
+            _ = await poll(e6, until: { $0 == .warning }, timeout: 3)
+            let wasWarning = e6.state == .warning
+            e6.processTelegramBatch(
+                commands: [Notifier.RemoteCommand(text: "/status", messageID: 2, updateID: 101)],
+                callbacks: [Notifier.RemoteCallback(queryID: "q", data: "act:silence", messageID: 1, updateID: 100)])
+            expect("RT6 silence callback 100 not lost behind command 101",
+                   wasWarning && e6.state == .idle, "state=\(e6.state.rawValue)")
+            let eD = makeEngine([])
+            let toggle = Notifier.RemoteCallback(queryID: "qd", data: "tog:motion", messageID: 5, updateID: 300)
+            eD.processTelegramBatch(commands: [], callbacks: [toggle, toggle])
+            expect("Replayed updateID executes once (toggle flipped once, not twice)",
+                   eD.settings.isSignalEnabled(.motion), "motion=\(eD.settings.isSignalEnabled(.motion))")
+        }
+        do { // #10: consumed code replay rejected without intervening mint
+            let eC10 = makeEngine([outcome(.notFound)])
+            var sC10 = eC10.settings; sC10.warningSeconds = 30; eC10.settings = sC10
+            eC10.lockStateProvider = { true }
+            eC10.lidClosedProvider = { true }
+            eC10.handleLidClosed()
+            _ = await poll(eC10, until: { $0 == .warning }, timeout: 3)
+            eC10.plantRecordCodeForTesting("123456")
+            eC10.handleRemoteCommand("/silence 123456") // consumes
+            eC10.handleRemoteCommand("/disarm 123456") // replay, no new mint between
+            expect("Consumed code replay rejected without intervening mint",
+                   eC10.state == .idle && eC10.settings.snoozedUntil == nil,
+                   "state=\(eC10.state.rawValue) snoozed=\(String(describing: eC10.settings.snoozedUntil))")
+        }
+        do { // #12: setter clamp is real at the store, not just on read
+            var sRaw = BATSettings()
+            sRaw.warningSeconds = 9999
+            let rawStored = (BATSettings.store.object(forKey: "warningSeconds") as? NSNumber)?.intValue ?? -1
+            BATSettings.store.removeObject(forKey: "warningSeconds")
+            expect("Setter clamp stores ≤300 raw", rawStored >= 0 && rawStored <= 300, "raw=\(rawStored)")
+        }
+        do { // #14: confirm FOUND cancels without proceeding to alarm stage
+            let eCF14 = makeEngine([outcome(.notFound), outcome(.found)])
+            var s14 = eCF14.settings; s14.confirmBeforeSiren = true; s14.alarmModeRaw = AlarmMode.siren.rawValue; s14.warningSeconds = 1; eCF14.settings = s14
+            eCF14.lidClosedProvider = { true }
+            let chimeB = logEventCount("alarm_suppressed_chime_only")
+            let foundB = logEventCount("confirm_found")
+            eCF14.handleLidClosed()
+            let settled = await poll(eCF14, until: { _ in logEventCount("confirm_found") > foundB }, timeout: 3)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            expect("Confirm FOUND cancels without proceeding to alarm stage",
+                   settled && eCF14.state == .idle && logEventCount("alarm_suppressed_chime_only") == chimeB,
+                   "state=\(eCF14.state.rawValue)")
+        }
+        do { // #17: threshold 0 — angle falling to 0 via sample does not angle-check
+            let eT0 = makeEngine([outcome(.notFound)])
+            eT0.lockStateProvider = { true }
+            eT0.handleLidAngleSample(90)
+            eT0.handleLidAngleSample(0)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            let detT0 = eT0.detector as? FakeDetector
+            expect("Threshold 0: angle to 0 does not angle-check (binary path only)",
+                   eT0.state == .idle && (detT0?.calls ?? -1) == 0,
+                   "state=\(eT0.state.rawValue) calls=\(detT0?.calls ?? -1)")
         }
 
         // A9. Launch reconcile branches (pr-test audit): CHECKING is
@@ -1439,7 +1888,7 @@ enum CLI {
             _ = await waitSem(slow14.done, seconds: 3)
             try? await Task.sleep(nanoseconds: 300_000_000)
             expect("Watchdog override times out hung check, late result ignored",
-                   idle14 && e14.state == .idle && e14.lastResult != "FOUND",
+                   idle14 && e14.state == .idle && e14.lastResult == "UNKNOWN",
                    "idle=\(idle14) state=\(e14.state.rawValue) result=\(e14.lastResult)")
         }
 

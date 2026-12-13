@@ -8,32 +8,6 @@ import SystemConfiguration
 import IOBluetooth
 import DiskArbitration
 
-/// @convention(c) DiskArbitration appeared handler (captures nothing).
-private func batDiskAppeared(_ disk: DADisk?, _ context: UnsafeMutableRawPointer?) {
-    guard let disk, let context else { return }
-    let engine = Unmanaged<Engine>.fromOpaque(context).takeUnretainedValue()
-    guard let rawDesc = DADiskCopyDescription(disk) else { return }
-    let desc = rawDesc as NSDictionary
-    var info: [String: String] = [:]
-    if let v = desc[kDADiskDescriptionMediaBSDNameKey] as? String { info["bsd"] = v }
-    if let v = desc[kDADiskDescriptionVolumeNameKey] as? String { info["volume"] = v }
-    if let v = desc["DADevicePath" as CFString] as? String { info["path"] = v }
-    DispatchQueue.main.async { [weak engine] in engine?.handleDiskAppeared(info: info) }
-}
-
-/// @convention(c) DiskArbitration disappeared handler (captures nothing).
-private func batDiskDisappeared(_ disk: DADisk?, _ context: UnsafeMutableRawPointer?) {
-    guard let context else { return }
-    let engine = Unmanaged<Engine>.fromOpaque(context).takeUnretainedValue()
-    var info: [String: String] = [:]
-    if let disk, let rawDesc = DADiskCopyDescription(disk) {
-        let desc = rawDesc as NSDictionary
-        if let v = desc[kDADiskDescriptionMediaBSDNameKey] as? String { info["bsd"] = v }
-        if let v = desc[kDADiskDescriptionVolumeNameKey] as? String { info["volume"] = v }
-    }
-    DispatchQueue.main.async { [weak engine] in engine?.handleDiskDisappeared(info: info) }
-}
-
 enum EngineState: String {
     case idle = "IDLE"
     case checking = "CHECKING"
@@ -47,13 +21,13 @@ enum EngineState: String {
 /// Plain class + onChange callback (no SwiftUI macros — CLT has no macro plugin).
 @MainActor
 final class Engine {
-    private(set) var state: EngineState = .idle { didSet { changed() } }
+    var state: EngineState = .idle { didSet { changed() } }
     private(set) var armed = false
     private(set) var lidClosedNow = false { didSet { changed() } }
-    private(set) var lastResult: String = "—" { didSet { changed() } }
-    private(set) var lastRSSI: String = "—" { didSet { changed() } }
-    private(set) var lastCheckAt: String = "never" { didSet { changed() } }
-    private(set) var lastAlarmAt: String = "never" { didSet { changed() } }
+    var lastResult: String = "—" { didSet { changed() } }
+    var lastRSSI: String = "—" { didSet { changed() } }
+    var lastCheckAt: String = "never" { didSet { changed() } }
+    var lastAlarmAt: String = "never" { didSet { changed() } }
     private(set) var notifyStatus: String = "not sent" { didSet { changed() } }
     private(set) var recentSummary: String = "No checks yet"
     private(set) var screenLockImmediate: Bool = true {
@@ -80,51 +54,51 @@ final class Engine {
         let usb = usbEnabled ? PresenceSignals.usbPhoneAttached() : false
         return (lan, usb)
     }
-    private let lid: LidController
-    private let alarm = AlarmPlayer()
-    private let recorder = AudioRecorder()
-    private var dryRun = false
+    let lid: LidController
+    let alarm = AlarmPlayer()
+    let recorder = AudioRecorder()
+    var dryRun = false
 
-    private var generation = 0
-    private var warningWork: DispatchWorkItem?
+    var generation = 0
+    var warningWork: DispatchWorkItem?
     private var alarmWork: DispatchWorkItem?
     private var watchdogWork: DispatchWorkItem?
     private var reapplyTimer: Timer?
     private var batteryTimer: Timer?
-    private var lidAngleTimer: Timer?
-    private var lastLidAngle: Int?
-    private var lockCheckWork: DispatchWorkItem?
+    var lidAngleTimer: Timer?
+    var lastLidAngle: Int?
+    var lockCheckWork: DispatchWorkItem?
     /// Delay after a lock push before the corroborated lock check fires
     /// (filters lock/unlock flicker). Internal var so selftest can shrink it.
     var screenLockCheckDelay: TimeInterval = 15
-    private var lastInputCounters: [String: UInt64]?
-    private var lastPokeAt = Date.distantPast
-    private var lastClockSample: Date?
-    private var audioListenerBlocks: [AudioObjectPropertyListenerBlock] = []
-    private var volumeListenerBlocks: [(device: AudioDeviceID, kind: String, block: AudioObjectPropertyListenerBlock)] = []
-    private var lastAudioCheckAt = Date.distantPast
-    private var pathMonitor: NWPathMonitor?
-    private(set) var homeNetworkTuple: NetworkTuple?
-    private var lastNetworkCheckAt = Date.distantPast
+    var lastInputCounters: [String: UInt64]?
+    var lastPokeAt = Date.distantPast
+    var lastClockSample: Date?
+    var audioListenerBlocks: [AudioObjectPropertyListenerBlock] = []
+    var volumeListenerBlocks: [(device: AudioDeviceID, kind: String, block: AudioObjectPropertyListenerBlock)] = []
+    var lastAudioCheckAt = Date.distantPast
+    var pathMonitor: NWPathMonitor?
+    var homeNetworkTuple: NetworkTuple?
+    var lastNetworkCheckAt = Date.distantPast
     /// Injectable network-tuple seam for selftests.
     var networkTupleProvider: (() -> NetworkTuple?)?
-    private var pairedBaseline: Set<String>?
-    private var connectedBaseline: Set<String>?
-    private var lastBTSampleAt = Date.distantPast
-    private var lastPortSampleAt = Date.distantPast
-    private(set) var portBaseline: [String: PortState]?
-    private(set) var adapterBaselineSerial: String?
-    private var lastPortCheckAt = Date.distantPast
-    private var lastPlugCheckAt = Date.distantPast
+    var pairedBaseline: Set<String>?
+    var connectedBaseline: Set<String>?
+    var lastBTSampleAt = Date.distantPast
+    var lastPortSampleAt = Date.distantPast
+    var portBaseline: [String: PortState]?
+    var adapterBaselineSerial: String?
+    var lastPortCheckAt = Date.distantPast
+    var lastPlugCheckAt = Date.distantPast
     /// Injectable port/adapter seams for selftests.
     var portSnapshotProvider: (() -> [String: PortState])?
     var adapterFingerprintProvider: (() -> String?)?
-    private var daSession: DASession?
-    private(set) var remoteSessionsBaseline: Set<String>?
-    private var lastWakeInfo: WakeInfo?
-    private var lastRemoteCheckAt = Date.distantPast
-    private var lastDiskCheckAt = Date.distantPast
-    private var lastUtmpxSweepAt = Date.distantPast
+    var daSession: DASession?
+    var remoteSessionsBaseline: Set<String>?
+    var lastWakeInfo: WakeInfo?
+    var lastRemoteCheckAt = Date.distantPast
+    var lastDiskCheckAt = Date.distantPast
+    var lastUtmpxSweepAt = Date.distantPast
     /// Injectable utmpx sweep seam for selftests.
     var utmpxProvider: (() -> [UtmpxEntry])?
     /// Injectable paired-BT seam for selftests.
@@ -132,61 +106,61 @@ final class Engine {
     private var idleTimer: Timer?
     private var confirmWork: DispatchWorkItem?
     private var sleepVerifyWork: DispatchWorkItem?
-    private var pollTask: Task<Void, Never>?
+    var pollTask: Task<Void, Never>?
     /// Telegram update high-water mark. Persisted so a relaunch does not
     /// re-deliver (and re-execute) commands the owner already sent.
-    private var telegramOffset: Int64 {
+    var telegramOffset: Int64 {
         get { (BATSettings.store.object(forKey: Self.telegramOffsetKey) as? NSNumber)?.int64Value ?? 0 }
         set { BATSettings.store.set(NSNumber(value: newValue), forKey: Self.telegramOffsetKey) }
     }
     private static let telegramOffsetKey = "telegramUpdateOffset"
-    private var lastExecutedUpdateID: Int64 {
+    var lastExecutedUpdateID: Int64 {
         get { (BATSettings.store.object(forKey: Self.lastExecutedKey) as? NSNumber)?.int64Value ?? 0 }
         set { BATSettings.store.set(NSNumber(value: newValue), forKey: Self.lastExecutedKey) }
     }
     private static let lastExecutedKey = "telegramLastExecutedUpdateID"
 
     // Episode identity + recovery state (RECOVERY-DESIGN §§2–5).
-    private var episodeID: String?
+    var episodeID: String?
     private var lastTerminatedEpisodeID: String?
-    private var awaitingLidOpenAfterEpisode = false
-    private var lockFallbackArmed = false
-    private var episodeLockConfirmed: Bool?
-    private var episodeSavedAudio: JournalSavedAudio?
-    private var episodeTrigger = ""
-    private var episodeStartedWall = Date()
-    private var lidClosedAtStart = false
+    var awaitingLidOpenAfterEpisode = false
+    var lockFallbackArmed = false
+    var episodeLockConfirmed: Bool?
+    var episodeSavedAudio: JournalSavedAudio?
+    var episodeTrigger = ""
+    var episodeStartedWall = Date()
+    var lidClosedAtStart = false
     // Siren rule (owner, 2026-12-13): the AUTOMATIC siren requires phone
     // absent AND a lid-close attempt in the same episode. Recorded here
     // (and in the journal) when the lid is pushed shut; manual panic is
     // exempt — it is the owner deliberately sounding the siren.
-    private var episodeLidCloseAttempted = false
-    private var pendingLidCloseAt: Date?
-    private var unlockPauseUntil: Date?
+    var episodeLidCloseAttempted = false
+    var pendingLidCloseAt: Date?
+    var unlockPauseUntil: Date? // internal: A33 expiry test sets it directly
 
     /// True while the post-unlock stand-down window is running (owner
     /// unlocked = presence proven; BAT stays quiet even if both siren
     /// conditions later match inside the window).
-    private var unlockPauseActive: Bool {
+    var unlockPauseActive: Bool {
         settings.unlockPauseMinutes > 0 && (unlockPauseUntil.map { $0 > Date() } ?? false)
     }
-    private var episodeDeadlineContinuous: ContinuousClock.Instant?
-    private var episodeDeadlineWall: Date?
-    private var episodeDurationSeconds: Double?
-    private var episodeDeadlineContinuousSeconds: UInt64?
+    var episodeDeadlineContinuous: ContinuousClock.Instant?
+    var episodeDeadlineWall: Date?
+    var episodeDurationSeconds: Double?
+    var episodeDeadlineContinuousSeconds: UInt64?
     private var recorderMinutes: Int?
     // Remote-control codes: current episode's code + the last episode's
     // code retained briefly after cleanup (see cleanup()).
     // The PLAINTEXT code lives in memory only (it is sent once, to the
     // configured Telegram chat); the journal keeps only its SHA-256 hash,
     // so the credential is never written to disk in the clear.
-    private var currentRecordCode: String?
-    private var currentRecordCodeHash: String?
-    private var currentRecordCodeExpiresAt: Date?
+    var currentRecordCode: String?
+    var currentRecordCodeHash: String?
+    var currentRecordCodeExpiresAt: Date?
     private var lastRecordCode: String?
     private var lastRecordCodeHash: String?
     private var lastRecordCodeExpiry: Date?
-    private var recordCodeFailedAttempts = 0
+    var recordCodeFailedAttempts = 0
 
     // Pending incident recording: captured at incident time into a local
     // file, uploaded only once the incident is confirmed. The upload is
@@ -214,7 +188,7 @@ final class Engine {
     /// Tests pin this false; the live probe is authoritative in production.
     var externalDisplayProvider: (() -> Bool)?
 
-    private func hasExternalDisplay() -> Bool { externalDisplayProvider?() ?? lid.hasExternalDisplay() }
+    func hasExternalDisplay() -> Bool { externalDisplayProvider?() ?? lid.hasExternalDisplay() }
 
     private func lidIsClosed() -> Bool { lidClosedProvider?() ?? lid.lidClosed() }
 
@@ -222,12 +196,12 @@ final class Engine {
     /// sensor in real runs, unavailable under dryRun (hermetic suite).
     var lidAngleProvider: (() -> Int?)?
 
-    private func currentLidAngle() -> Int? {
+    func currentLidAngle() -> Int? {
         if let lidAngleProvider { return lidAngleProvider() }
         return dryRun ? nil : lid.lidAngleDegrees()
     }
 
-    private func currentLockState() -> Bool? {
+    func currentLockState() -> Bool? {
         // A SET provider is authoritative (nil return = unknown); unset
         // provider falls through to the live probe. (Tests rely on this.)
         if let lockStateProvider { return lockStateProvider() }
@@ -250,7 +224,7 @@ final class Engine {
     /// Wake-transition guard: lock reads flap (absent key) for seconds
     /// after a wake — battery lid-close / AC-unplug forced sleeps hit this
     /// (production 2026-12-12: siren cancelled as "unlocked" 2 s in).
-    private var lastWakeAt: Date = Date.distantPast
+    var lastWakeAt: Date = Date.distantPast
     private var wakeRecheckWork: DispatchWorkItem?
     private var confirmWatchdogWork: DispatchWorkItem?
     private var alarmTimerEpisodeID: String?
@@ -284,9 +258,14 @@ final class Engine {
     }
 
     func plantRecordCodeForTesting(_ code: String) {
+        plantRecordCodeForTesting(code, expiresAt: Date().addingTimeInterval(600))
+    }
+
+    /// Test seam (A33): plant a code with a chosen expiry.
+    func plantRecordCodeForTesting(_ code: String, expiresAt: Date) {
         currentRecordCode = code
         currentRecordCodeHash = Self.hashRecordCode(code)
-        currentRecordCodeExpiresAt = Date().addingTimeInterval(600)
+        currentRecordCodeExpiresAt = expiresAt
         recordCodeFailedAttempts = 0
     }
     private var unlockPollStreak = 0
@@ -341,8 +320,25 @@ final class Engine {
         lidClosedNow = lid.lidClosed()
 
         // Unlock cancels CHECKING/WARNING/ALARMING (spec §5). Lid reopening does not.
+        // The distributed name is forgeable by any local process: corroborate
+        // via CGSession before ANY unlock effect (security audit F1) — a forged
+        // post while still locked must not cancel, pause, or re-baseline.
         observerTokens.append(DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.handleUnlock() }
+            Task { @MainActor in
+                guard let self else { return }
+                switch self.currentLockState() {
+                case false:
+                    self.handleUnlock()
+                case true:
+                    break // forged while locked: ignore entirely
+                case nil:
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                        Task { @MainActor in
+                            if self?.currentLockState() == false { self?.handleUnlock() }
+                        }
+                    }
+                }
+            }
         })
         // Lock push (see handleScreenLockPush): schedules only; CGSession decides.
         observerTokens.append(DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
@@ -800,798 +796,45 @@ final class Engine {
     /// Lid-angle peek poll (additive signal; binary clamshell stays
     /// authoritative). Samples only while armed with the lid shut or an
     /// episode live; the read runs off-main under LidController's lock.
-    private var angleTimerWanted = false
+    var angleTimerWanted = false
 
-    /// The 0.25s watcher tick only earns its wakeups while armed and not
-    /// snoozed (pollLidAngle early-returns otherwise), so invalidate the
-    /// timer itself: zero wakeups and ~zero RAM while off/disarmed, and
-    /// the picked-angle watch costs nothing extra until the angle moves.
-    private func reconcileAngleTimer() {
-        let wanted = !dryRun && armed && !snoozed
-        guard wanted != angleTimerWanted else { return }
-        angleTimerWanted = wanted
-        if wanted {
-            guard lidAngleTimer == nil else { return }
-            let tick = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
-                Task { @MainActor in self?.pollLidAngle() }
-            }
-            tick.tolerance = 0.05
-            RunLoop.main.add(tick, forMode: .common)
-            lidAngleTimer = tick
-        } else {
-            lidAngleTimer?.invalidate(); lidAngleTimer = nil
-        }
-    }
-
-    private func pollLidAngle() {
-        guard armed, !snoozed else { return }
-        // Paired-BT baseline tracks continuously while armed (pairing
-        // happens unlocked); the action is lock-gated in the handler.
-        if Date().timeIntervalSince(lastBTSampleAt) > 5 {
-            lastBTSampleAt = Date()
-            let sample = pairedBTProvider?() ?? currentPairedBT()
-            handlePairedBTSample(paired: sample.paired, connected: sample.connected)
-        }
-        if Date().timeIntervalSince(lastPortSampleAt) > 5 {
-            lastPortSampleAt = Date()
-            handlePortSnapshot(portSnapshotProvider?() ?? currentPortSnapshot())
-            handleAdapterFingerprint(adapterFingerprintProvider?() ?? currentAdapterSerial())
-        }
-        if Date().timeIntervalSince(lastUtmpxSweepAt) > 5 {
-            lastUtmpxSweepAt = Date()
-            sweepUtmpx()
-        }
-        // Angle only matters with the lid shut / episode live, or while a
-        // picked close-angle is being watched (lid open + idle); input-poke
-        // counters also matter at idle+lid-open+locked (login screen).
-        let pokeRelevant = lidClosedNow || state != .idle || currentLockState() == true
-        let angleRelevant = lidClosedNow || state != .idle || settings.lidCloseAngleDegrees > 0
-        guard pokeRelevant || angleRelevant else { return }
-        if pokeRelevant { sampleInputCounters() }
-        guard angleRelevant else { return }
-        // lidAngleDegrees is lock-serialized inside LidController (its own doc).
-        nonisolated(unsafe) let lid = self.lid
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let angle = lid.lidAngleDegrees()
-            Task { @MainActor in self?.handleLidAngleSample(angle) }
-        }
-    }
-
-    /// Per-type HID input counters (work below session routing, so they
-    /// still increment for loginwindow-bound events while locked — unlike
-    /// NSEvent global monitors, whose keyDown silently needs Accessibility).
-    private func inputCounters() -> [String: UInt64] {
-        var out: [String: UInt64] = [:]
-        for (name, type) in [("key", CGEventType.keyDown), ("click", CGEventType.leftMouseDown), ("scroll", CGEventType.scrollWheel)] {
-            out[name] = UInt64(CGEventSource.counterForEventType(.combinedSessionState, eventType: type))
-        }
-        return out
-    }
-
-    private func sampleInputCounters() { handleInputCounters(inputCounters()) }
-
-    /// Any counter increase while the screen is confirmed locked = someone
-    /// poking the login screen. Idle starts a check (same gate as lid
-    /// peek); mid-episode is log evidence only. 10 s cooldown.
-    func handleInputCounters(_ counters: [String: UInt64]) { // internal: selftest drives it
-        let prev = lastInputCounters
-        lastInputCounters = counters
-        guard let prev else { return }
-        let poked = counters.contains { (k, v) in v > (prev[k] ?? 0) }
-        guard poked, currentLockState() == true else { return }
-        guard Date().timeIntervalSince(lastPokeAt) > 10 else { return }
-        lastPokeAt = Date()
-        switch state {
-        case .idle:
-            guard settings.checkOnLidOpen, !snoozed else {
-                EventLog.log(event: "input_poke_ignored", fields: ["state": state.rawValue])
-                return
-            }
-            EventLog.log(event: "input_poke_check", fields: ["detail": "locked input activity"])
-            runCheck(trigger: "input_poke")
-        default:
-            EventLog.log(checkID: episodeID, event: "input_poke_ignored", fields: ["state": state.rawValue])
-        }
-    }
-
-    /// Screen-lock push (distributed name, privately defined and forgeable
-    /// by any local process): never trusted alone. Schedules a corroborated
-    /// re-check — still locked after the delay + CGSession confirms — then
-    /// runs the phone check. Lock-with-lid-open is otherwise invisible to
-    /// BAT until the next trigger.
-    func handleScreenLockPush() { // internal: selftest drives it
-        guard currentLockState() == true, state == .idle, !snoozed else { return }
-        lockCheckWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            Task { @MainActor in
-                guard let self, self.currentLockState() == true, self.state == .idle, !self.snoozed else { return }
-                EventLog.log(event: "screen_lock_check", fields: ["detail": "still locked after delay"])
-                self.runCheck(trigger: "screen_lock")
-            }
-        }
-        lockCheckWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + screenLockCheckDelay, execute: work)
-    }
-
-    /// System-clock jumps defeat BAT's Date-based maths (snooze, code
-    /// expiry, deadlines). Small NTP slews are ignored; a >120 s jump
-    /// while locked+idle runs a check, elsewhere it is logged evidence.
-    func handleClockChange(now: Date) { // internal: selftest drives it
-        defer { lastClockSample = now }
-        guard let prev = lastClockSample else { return }
-        let delta = abs(now.timeIntervalSince(prev))
-        guard delta > 120 else { return }
-        EventLog.log(checkID: episodeID, event: "clock_changed", fields: ["deltaSeconds": delta])
-        if !snoozed, state == .idle, currentLockState() == true {
-            runCheck(trigger: "clock_change")
-        }
-    }
-
-    // MARK: - Wave A batch 2 signals (audio route, network tuple, paired BT, display)
-
-    struct NetworkTuple: Equatable {
-        var iface: String
-        var gateway: String
-        var subnet: String
-        var dhcpServer: String
-    }
-
-    private func readNetworkTuple() -> NetworkTuple? {
-        networkTupleProvider?() ?? currentNetworkTuple()
-    }
-
-    /// Home tuple via SystemConfiguration (permission-free reads): primary
-    /// interface + DHCP router/subnet/server. No SSID (Location-gated).
-    private func currentNetworkTuple() -> NetworkTuple? {
-        guard let store = SCDynamicStoreCreate(nil, "BAT" as CFString, nil, nil),
-              let global = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any],
-              let iface = global["PrimaryInterface"] as? String else { return nil }
-        let gateway = global["Router"] as? String ?? ""
-        var subnet = ""
-        if let ifaceInfo = SCDynamicStoreCopyValue(store, "State:/Network/Interface/\(iface)/IPv4" as CFString) as? [String: Any],
-           let masks = ifaceInfo["SubnetMasks"] as? [String], let first = masks.first {
-            subnet = first
-        }
-        // DHCP server is usually the router on home networks; gateway is
-        // the stable half of the tuple either way.
-        return NetworkTuple(iface: iface, gateway: gateway, subnet: subnet, dhcpServer: gateway)
-    }
-
-    /// Owner-present evidence (unlock / phone FOUND): current network is home.
-    private func learnHomeNetworkTuple() {
-        if let tuple = readNetworkTuple() { homeNetworkTuple = tuple }
-    }
-
-    /// First tuple sets the baseline. A different tuple while locked at
-    /// idle = the Mac's network path changed under lock (dock, VPN, new
-    /// Wi-Fi = possible relocation) — check; mid-episode is evidence only.
-    /// A change alone never re-baselines (owner-present paths do that).
-    func handleNetworkTuple(_ tuple: NetworkTuple?) { // internal: selftest drives it
-        guard let tuple else { return }
-        if homeNetworkTuple == nil { homeNetworkTuple = tuple; return }
-        guard let home = homeNetworkTuple, tuple != home else { return }
-        EventLog.log(checkID: episodeID, event: "network_changed", fields: [
-            "from": "\(home.iface)/\(home.gateway)", "to": "\(tuple.iface)/\(tuple.gateway)",
-        ])
-        guard !snoozed, state == .idle, currentLockState() == true else { return }
-        guard Date().timeIntervalSince(lastNetworkCheckAt) > 60 else { return }
-        lastNetworkCheckAt = Date()
-        runCheck(trigger: "network_change")
-    }
-
-    private func startNetworkMonitor() {
-        let monitor = NWPathMonitor()
-        monitor.pathUpdateHandler = { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                self.handleNetworkTuple(self.readNetworkTuple())
-            }
-        }
-        monitor.start(queue: DispatchQueue.global(qos: .utility))
-        pathMonitor = monitor
-        learnHomeNetworkTuple()
-    }
-
-    /// CoreAudio route/volume listeners (HAL, permission-free). Output
-    /// device switches also re-register the volume/mute listeners.
-    private func installAudioListeners() {
-        let system = AudioObjectID(kAudioObjectSystemObject)
-        let selectors: [(String, AudioObjectPropertySelector)] = [
-            ("output", kAudioHardwarePropertyDefaultOutputDevice),
-            ("input", kAudioHardwarePropertyDefaultInputDevice),
-            ("devices", kAudioHardwarePropertyDevices),
-        ]
-        for (kind, selector) in selectors {
-            var addr = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-                Task { @MainActor in self?.handleAudioRouteChange(kind: kind) }
-            }
-            if AudioObjectAddPropertyListenerBlock(system, &addr, DispatchQueue.main, block) == noErr {
-                audioListenerBlocks.append(block)
-            }
-        }
-        installVolumeListenersOnDefaultOutput()
-    }
-
-    private func installVolumeListenersOnDefaultOutput() {
-        for entry in volumeListenerBlocks {
-            var addr = AudioObjectPropertyAddress(
-                mSelector: entry.kind == "volume" ? kAudioDevicePropertyVolumeScalar : kAudioDevicePropertyMute,
-                mScope: kAudioObjectPropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
-            AudioObjectRemovePropertyListenerBlock(entry.device, &addr, DispatchQueue.main, entry.block)
-        }
-        volumeListenerBlocks.removeAll()
-        var deviceID = AudioDeviceID(0)
-        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
-        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &deviceID) == noErr, deviceID != 0 else { return }
-        for (kind, selector) in [("volume", kAudioDevicePropertyVolumeScalar), ("mute", kAudioDevicePropertyMute)] {
-            var vAddr = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
-            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-                Task { @MainActor in self?.handleAudioRouteChange(kind: kind) }
-            }
-            if AudioObjectAddPropertyListenerBlock(deviceID, &vAddr, DispatchQueue.main, block) == noErr {
-                volumeListenerBlocks.append((deviceID, kind, block))
-            }
-        }
-    }
-
-    /// Route/volume/mute change. Locked + idle = hands on the machine
-    /// (headphones plugged, volume silenced at the login screen) — check.
-    /// Mid-episode is evidence only (siren output re-forcing already runs).
-    func handleAudioRouteChange(kind: String) { // internal: selftest drives it
-        EventLog.log(checkID: episodeID, event: "audio_route_changed", fields: ["kind": kind])
-        if kind == "output", !dryRun { installVolumeListenersOnDefaultOutput() }
-        guard !snoozed, state == .idle, currentLockState() == true else { return }
-        guard Date().timeIntervalSince(lastAudioCheckAt) > 10,
-              Date().timeIntervalSince(lastWakeAt) > 6 else { return }
-        lastAudioCheckAt = Date()
-        runCheck(trigger: "audio_change")
-    }
-
-    private func currentPairedBT() -> (paired: Set<String>, connected: Set<String>) {
-        var paired: Set<String> = []
-        var connected: Set<String> = []
-        for device in (IOBluetoothDevice.pairedDevices() ?? []).compactMap({ $0 as? IOBluetoothDevice }) {
-            paired.insert(device.addressString)
-            if device.isConnected() { connected.insert(device.addressString) }
-        }
-        return (paired, connected)
-    }
-
-    /// New pairing while locked is a strong anomaly (pairing needs the
-    /// unlocked Settings UI) — check. Connect/disconnect churn is logged.
-    func handlePairedBTSample(paired: Set<String>, connected: Set<String>) { // internal: selftest drives it
-        let prevPaired = pairedBaseline
-        let prevConnected = connectedBaseline
-        pairedBaseline = paired
-        connectedBaseline = connected
-        guard let prevPaired, let prevConnected else { return }
-        let newPaired = paired.subtracting(prevPaired)
-        if !newPaired.isEmpty {
-            EventLog.log(event: "bt_new_paired", fields: ["count": newPaired.count])
-            if !snoozed, state == .idle, currentLockState() == true {
-                runCheck(trigger: "bt_pair")
-            }
-        }
-        let dropped = prevConnected.subtracting(connected)
-        let joined = connected.subtracting(prevConnected)
-        if !dropped.isEmpty || !joined.isEmpty {
-            EventLog.log(event: "bt_connected_changed", fields: ["dropped": dropped.count, "joined": joined.count])
-        }
-    }
-
-    /// Display plugged in while confirmed locked (wake-storm suppressed):
-    /// someone physically connected to view/use this Mac — check now.
-    func handleDisplayAdded() { // internal: selftest drives it
-        guard Date().timeIntervalSince(lastWakeAt) > 6 else { return }
-        guard !snoozed, state == .idle, currentLockState() == true else { return }
-        runCheck(trigger: "display_added")
-    }
-
-    // MARK: - Wave B batch 1 (per-port charger fingerprint, plug push)
-
-    struct PortState: Equatable {
-        var active: Bool
-        var plugEvents: Int
-    }
-
-    /// Per-port USB-C/MagSafe state from IOPort registry entries (public
-    /// reads): catches PD-only cables the USB-device probe cannot see.
-    private func currentPortSnapshot() -> [String: PortState] {
-        var out: [String: PortState] = [:]
-        var iter: io_iterator_t = 0
-        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOPort"), &iter) == KERN_SUCCESS else { return out }
-        defer { IOObjectRelease(iter) }
-        while case let entry = IOIteratorNext(iter), entry != 0 {
-            var nameBuf = [CChar](repeating: 0, count: 128)
-            IORegistryEntryGetName(entry, &nameBuf)
-            let name = String(cString: nameBuf)
-            let active = (IORegistryEntryCreateCFProperty(entry, "ConnectionActive" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Bool) ?? false
-            let plugs = (IORegistryEntryCreateCFProperty(entry, "Plug Event Count" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber)?.intValue ?? 0
-            out[name] = PortState(active: active, plugEvents: plugs)
-            IOObjectRelease(entry)
-        }
-        return out
-    }
-
-    private func currentAdapterSerial() -> String? {
-        let battery = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
-        guard battery != 0 else { return nil }
-        defer { IOObjectRelease(battery) }
-        guard let prop = IORegistryEntryCreateCFProperty(battery, "AdapterDetails" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSDictionary,
-              let serial = prop["SerialString"] as? String, !serial.isEmpty else { return nil }
-        return serial
-    }
-
-    /// Owner-present evidence (unlock / phone FOUND): ports + adapter are baseline.
-    private func learnPortBaseline() {
-        portBaseline = portSnapshotProvider?() ?? currentPortSnapshot()
-        if let serial = adapterFingerprintProvider?() ?? currentAdapterSerial() {
-            adapterBaselineSerial = serial
-        }
-    }
-
-    /// Per-port diff: cable yank or plug-counter jump while locked =
-    /// physical handling — check. Plug-in alone is logged only.
-    func handlePortSnapshot(_ snapshot: [String: PortState]) { // internal: selftest drives it
-        guard let baseline = portBaseline else { portBaseline = snapshot; return }
-        var yanked: String?
-        var counterJumped: String?
-        for (name, now) in snapshot {
-            guard let was = baseline[name] else { continue }
-            if was.active && !now.active { yanked = name }
-            if now.plugEvents - was.plugEvents >= 2 { counterJumped = name }
-            if !was.active && now.active {
-                EventLog.log(event: "port_plugged", fields: ["port": name])
-            }
-        }
-        portBaseline = snapshot
-        if let yanked {
-            EventLog.log(event: "port_unplugged", fields: ["port": yanked])
-        } else if let counterJumped {
-            EventLog.log(event: "port_plug_event", fields: ["port": counterJumped])
-        }
-        let tampered = yanked != nil || counterJumped != nil
-        guard tampered, !snoozed, state == .idle, currentLockState() == true else { return }
-        guard Date().timeIntervalSince(lastPortCheckAt) > 10 else { return }
-        lastPortCheckAt = Date()
-        runCheck(trigger: yanked != nil ? "port_unplug" : "port_counter")
-    }
-
-    /// Adapter identity (serial) diff: a swap while locked means someone
-    /// changed chargers on the unattended Mac — check. One event per swap.
-    func handleAdapterFingerprint(_ serial: String?) { // internal: selftest drives it
-        guard let serial, !serial.isEmpty else { return }
-        guard let baseline = adapterBaselineSerial else { adapterBaselineSerial = serial; return }
-        guard serial != baseline else { return }
-        EventLog.log(event: "adapter_changed", fields: ["from": baseline, "to": serial])
-        adapterBaselineSerial = serial
-        guard !snoozed, state == .idle, currentLockState() == true else { return }
-        guard Date().timeIntervalSince(lastPortCheckAt) > 10 else { return }
-        lastPortCheckAt = Date()
-        runCheck(trigger: "adapter_change")
-    }
-
-    /// Push from IOService matching (USB/HID/block-storage arrival).
-    /// Locked + idle = physical interaction — check now (the check's USB
-    /// probe classifies next). Wake-storm suppressed by the grace gate.
-    func handleDevicePlugged(className: String) { // internal: selftest drives it
-        EventLog.log(checkID: episodeID, event: "device_plugged", fields: ["class": className])
-        guard !snoozed, state == .idle, currentLockState() == true else { return }
-        guard Date().timeIntervalSince(lastPlugCheckAt) > 10,
-              Date().timeIntervalSince(lastWakeAt) > 6 else { return }
-        lastPlugCheckAt = Date()
-        runCheck(trigger: "device_plug")
-    }
-
-    // MARK: - Wave B batch 2 (utmpx remote sessions, DiskArbitration, wake forensics)
-
-    struct UtmpxEntry: Equatable {
-        var user: String
-        var line: String
-        var host: String
-        var type: Int32
-    }
-
-    struct WakeInfo: Equatable {
-        var reason: String
-        var type: String
-        var lastSleep: String
-    }
-
-    /// utmpx sweep via dlsym (libSystem): USER_PROCESS entries only.
-    /// Offsets verified against utmpx.h on this machine (struct size 640:
-    /// user@0 line@260 type@296 host@320). Read-only, world-readable DB.
-    private func currentUtmpxEntries() -> [UtmpxEntry] {
-        guard let handle = dlopen("/usr/lib/libSystem.B.dylib", RTLD_NOW),
-              let setP = dlsym(handle, "setutxent"),
-              let getP = dlsym(handle, "getutxent"),
-              let endP = dlsym(handle, "endutxent") else { return [] }
-        defer { dlclose(handle) }
-        typealias VoidFn = @convention(c) () -> Void
-        typealias GetFn = @convention(c) () -> UnsafeMutablePointer<UInt8>?
-        let setutxent = unsafeBitCast(setP, to: VoidFn.self)
-        let getutxent = unsafeBitCast(getP, to: GetFn.self)
-        let endutxent = unsafeBitCast(endP, to: VoidFn.self)
-        func cString(at ptr: UnsafeMutablePointer<UInt8>, _ offset: Int, _ max: Int) -> String {
-            var bytes: [UInt8] = []
-            var i = offset
-            while i < offset + max, ptr[i] != 0 { bytes.append(ptr[i]); i += 1 }
-            return String(decoding: bytes, as: UTF8.self)
-        }
-        setutxent()
-        var out: [UtmpxEntry] = []
-        while let entry = getutxent() {
-            let type = Int16(bitPattern: UInt16(entry[296]) | UInt16(entry[297]) << 8)
-            guard type == 7 else { continue } // USER_PROCESS
-            out.append(UtmpxEntry(
-                user: cString(at: entry, 0, 256),
-                line: cString(at: entry, 260, 32),
-                host: cString(at: entry, 320, 256),
-                type: Int32(type)))
-        }
-        endutxent()
-        return out
-    }
-
-    func sweepUtmpx() { // internal: darwin-notify callback + start() baseline
-        handleUtmpxEntries(utmpxProvider?() ?? currentUtmpxEntries())
-    }
-
-    /// New remote (ttys + non-empty host) USER_PROCESS entry = an SSH/VNC
-    /// style login appeared. Locked + idle = remote access — check.
-    /// Local ttys (host empty) never trigger.
-    func handleUtmpxEntries(_ entries: [UtmpxEntry]) { // internal: selftest drives it
-        let remote = Set(entries
-            .filter { $0.type == 7 && $0.line.hasPrefix("ttys") && !$0.host.isEmpty }
-            .map { "\($0.user)@\($0.line)|\($0.host)" })
-        guard let baseline = remoteSessionsBaseline else { remoteSessionsBaseline = remote; return }
-        let newOnes = remote.subtracting(baseline)
-        remoteSessionsBaseline = remote
-        guard !newOnes.isEmpty else { return }
-        EventLog.log(event: "remote_session", fields: ["hosts": newOnes.sorted().joined(separator: ",")])
-        guard !snoozed, state == .idle, currentLockState() == true else { return }
-        guard Date().timeIntervalSince(lastRemoteCheckAt) > 60 else { return }
-        lastRemoteCheckAt = Date()
-        runCheck(trigger: "remote_session")
-    }
-
-    /// Wake-cause classification from IOPMrootDomain strings (free-form,
-    /// version-fragile — classify by substring, raw string logged alongside).
-    func classifyWakeReason(_ reason: String) -> String {
-        let r = reason.lowercased()
-        if r.contains("lid") { return "lid" }
-        if r.contains("rtc") { return "rtc" }
-        if r.contains("power button") || r.contains("powerbutton") { return "power_button" }
-        if r.contains("network") || r.contains("wakeonlan") || r.contains("wol") { return "network" }
-        if r.contains("usb") || r.contains("keyboard") || r.contains("trackpad") { return "input_device" }
-        if r.contains("useractivity") || r.contains("assertion") { return "user_activity" }
-        return "unknown"
-    }
-
-    /// Returns the classification when wake info changed since the last
-    /// observation (first observation only baselines). Log evidence.
-    @discardableResult
-    func handleWakeReason(_ info: WakeInfo) -> String? { // internal: selftest drives it
-        let prev = lastWakeInfo
-        lastWakeInfo = info
-        guard let prev, prev != info else { return nil }
-        let classification = classifyWakeReason(info.reason)
-        EventLog.log(event: "wake_reason", fields: [
-            "classification": classification, "reason": info.reason,
-            "type": info.type, "lastSleep": info.lastSleep,
-        ])
-        return classification
-    }
-
-    private func currentWakeInfo() -> WakeInfo? {
-        lid.wakeReasonSnapshot().map { WakeInfo(reason: $0.reason, type: $0.type, lastSleep: $0.lastSleep) }
-    }
-
-    /// DiskArbitration appeared callback (main-thread hop from C callback).
-    func handleDiskAppeared(info: [String: String]) { // internal: selftest drives it
-        EventLog.log(event: "disk_appeared", fields: info)
-        guard !snoozed, state == .idle, currentLockState() == true else { return }
-        guard Date().timeIntervalSince(lastDiskCheckAt) > 10,
-              Date().timeIntervalSince(lastWakeAt) > 6 else { return }
-        lastDiskCheckAt = Date()
-        runCheck(trigger: "disk_attach")
-    }
-
-    func handleDiskDisappeared(info: [String: String]) { // internal: selftest drives it
-        EventLog.log(event: "disk_disappeared", fields: info)
-    }
-
-    private func startDiskArbitration() {
-        guard let session = DASessionCreate(kCFAllocatorDefault) else { return }
-        daSession = session
-        let ref = Unmanaged.passUnretained(self).toOpaque()
-        DARegisterDiskAppearedCallback(session, nil, batDiskAppeared, ref)
-        DARegisterDiskDisappearedCallback(session, nil, batDiskDisappeared, ref)
-        DASessionScheduleWithRunLoop(session, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
-    }
-
-    private func stopDiskArbitration() {
-        guard let session = daSession else { return }
-        // Unscheduling ends callback delivery; the +1 session ref from
-        // DASessionCreate is process-lifetime by design (single session).
-        DASessionUnscheduleFromRunLoop(session, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
-        daSession = nil
-    }
-
-    func handleLidAngleSample(_ angle: Int?) { // internal: selftest drives crossings directly
-        guard let angle else { return }
-        let prev = lastLidAngle
-        lastLidAngle = angle
-        guard let prev else { return }
-        // Picked close-angle: falling through it is a close attempt (the
-        // siren rule's second condition). Sampled only while watching
-        // (gated poller) — zero cost while off/disarmed/snoozed.
-        let threshold = settings.lidCloseAngleDegrees
-        if threshold > 0, prev > threshold, angle <= threshold {
-            handleLidAngleClose(degrees: angle)
-        }
-        guard prev <= 10, angle > 10 else { return }
-        handleLidAnglePeek(degrees: angle)
-    }
-
-    /// Lid angle fell through the picked close-angle. Mid-episode it only
-    /// marks the siren rule; idle it starts the same check a binary close
-    /// would (runCheck locks the screen for this trigger too).
-    func handleLidAngleClose(degrees: Int) { // internal: selftest drives crossings directly
-        if episodeID != nil {
-            episodeLidCloseAttempted = true
-            EventLog.log(checkID: episodeID, event: "lid_angle_close_marked", fields: ["angle": degrees, "threshold": settings.lidCloseAngleDegrees])
-            return
-        }
-        guard !snoozed, !awaitingLidOpenAfterEpisode, state == .idle, !hasExternalDisplay() else {
-            EventLog.log(event: "lid_angle_close_ignored", fields: ["state": state.rawValue, "angle": degrees])
-            return
-        }
-        EventLog.log(event: "lid_angle_close_check", fields: ["angle": degrees, "threshold": settings.lidCloseAngleDegrees])
-        pendingLidCloseAt = Date() // adopted by beginEpisode for the siren rule
-        runCheck(trigger: "lid_angle_close")
-    }
-
-    /// <=10° -> >10° crossing: someone is physically cracking the lid.
-    /// Idle + locked/unknown starts an early check; a lock-confirmed
-    /// WARNING escalates through the normal confirm/alarm path now
-    /// instead of at warning expiry. Unlocked warning peeks never
-    /// escalate (owner likely opening to unlock).
-    func handleLidAnglePeek(degrees: Int) { // internal: selftest drives it directly
-        switch state {
-        case .idle:
-            guard settings.checkOnLidOpen, !snoozed, currentLockState() != false else {
-                EventLog.log(event: "lid_peek_ignored", fields: ["state": state.rawValue, "angle": degrees])
-                return
-            }
-            if hasExternalDisplay() {
-                EventLog.log(event: "lid_peek_ignored", fields: ["state": state.rawValue, "angle": degrees, "detail": "docked"])
-                return
-            }
-            EventLog.log(event: "lid_peek_check", fields: ["angle": degrees])
-            runCheck(trigger: "lid_peek")
-        case .warning:
-            guard let id = episodeID, currentLockState() == true else {
-                EventLog.log(event: "lid_peek_ignored", fields: ["state": state.rawValue, "angle": degrees])
-                return
-            }
-            EventLog.log(checkID: id, event: "lid_peek_escalate", fields: ["angle": degrees])
-            warningWork?.cancel()
-            enterAlarmingOrChimeEnd(episodeID: id)
-        case .checking, .alarming, .recovering:
-            // Locked peek mid-check must not cancel (same rule as binary
-            // lid-open); alarming is already sounding. Evidence only.
-            EventLog.log(checkID: episodeID, event: "lid_peek_ignored", fields: ["state": state.rawValue, "angle": degrees])
-        }
-    }
-
-    // MARK: - Wave C sensors (CMA motion / IMU / ALS)
-
-    private var cmaSensor: CmaSensor?
-    private var imuSensor: ImuSensor?
-    private var alsSensor: AlsSensor?
-    private var cmioObserver: CmioObserver?
-    private var lastMotionState: Int?
-    private var imuJoltStreak = 0
-    private var lastAmbientLux: Double?
-    private var lastSensorCheckAt = Date.distantPast
-
-    /// CMA activity state (1 still, 2 recently moved, 4 moving now).
-    /// The first sample only establishes a baseline; a fresh "moving" while
-    /// the Mac is locked and idle (no owner present) runs a phone check.
-    func handleMotionState(_ motionState: Int) { // internal: selftest drives it
-        guard settings.isSignalEnabled(.motion) else { return }
-        let previous = lastMotionState
-        lastMotionState = motionState
-        guard previous != nil else { return } // first sample = baseline
-        guard motionState == 4, previous != 4 else {
-            if motionState == 2 { EventLog.log(event: "motion_recent", fields: [:]) }
-            return
-        }
-        EventLog.log(event: "motion_moving", fields: ["previous": previous ?? -1])
-        if lidClosedNow, episodeID != nil { episodeLidCloseAttempted = true } // shut-lid movement counts (siren rule)
-        runSensorCheck(trigger: "motion")
-    }
-
-    /// IMU sample: a jolt (|a| far from 1 g) or a spin is movement evidence.
-    /// A big deviation counts at once; a mild one needs two consecutive hits.
-    func handleIMUSample(accel: SIMD3<Double>, gyro: SIMD3<Double>) { // internal: selftest drives it
-        guard settings.isSignalEnabled(.imu) else { return }
-        let deviation = abs(SPUSensors.magnitude(accel) - 1.0)
-        let spin = SPUSensors.magnitude(gyro)
-        if deviation > 0.30 || spin > 40 {
-            imuJoltStreak = 0
-            EventLog.log(event: "imu_jolt", fields: ["deviation": deviation, "spin": spin])
-            if lidClosedNow, episodeID != nil { episodeLidCloseAttempted = true } // shut-lid movement counts (siren rule)
-            runSensorCheck(trigger: "imu_jolt")
-            return
-        }
-        if deviation > 0.15 {
-            imuJoltStreak += 1
-            if imuJoltStreak >= 2 {
-                imuJoltStreak = 0
-                EventLog.log(event: "imu_jolt", fields: ["deviation": deviation, "streak": 2])
-                if lidClosedNow, episodeID != nil { episodeLidCloseAttempted = true } // shut-lid movement counts (siren rule)
-                runSensorCheck(trigger: "imu_jolt")
-            }
-        } else {
-            imuJoltStreak = 0
-        }
-    }
-
-    /// Ambient light: a collapse from lit to dark while locked means the Mac
-    /// was covered or bagged. The first sample is a baseline.
-    func handleAmbientLux(_ lux: Double) { // internal: selftest drives it
-        guard settings.isSignalEnabled(.light) else { return }
-        let previous = lastAmbientLux
-        lastAmbientLux = lux
-        guard let previous else { return }
-        guard previous >= 20, lux <= 2 else { return }
-        EventLog.log(event: "ambient_dark", fields: ["from": previous, "to": lux])
-        runSensorCheck(trigger: "light_covered")
-    }
-
-    /// Shared escalation for the optional sensor signals: locked + idle
-    /// (no owner present) + not snoozed -> run a phone check. Mid-episode
-    /// events are evidence only (logged, never escalated). Wake grace keeps
-    /// sleep/wake motion from looking like a theft.
-    private func runSensorCheck(trigger: String) {
-        guard !snoozed, state == .idle, currentLockState() == true else { return }
-        guard Date().timeIntervalSince(lastWakeAt) > 6 else { return }
-        guard Date().timeIntervalSince(lastSensorCheckAt) > 30 else { return }
-        lastSensorCheckAt = Date()
-        // Movement while the lid is shut is the close-attempt equivalent
-        // for the siren rule (owner, 2026-12-13): adopt via pending.
-        if lidClosedNow { pendingLidCloseAt = Date() }
-        runCheck(trigger: trigger)
-    }
-
-    /// Microphone opened by another process while the Mac is locked.
-    func handleMicInUse(_ active: Bool) { // internal: selftest drives it
-        guard settings.isSignalEnabled(.microphone) else { return }
-        guard active else { EventLog.log(event: "mic_idle", fields: [:]); return }
-        EventLog.log(event: "mic_in_use", fields: [:])
-        runSensorCheck(trigger: "mic_in_use")
-    }
-
-    /// Camera opened by another process while the Mac is locked.
-    func handleCameraInUse(_ active: Bool) { // internal: selftest drives it
-        guard settings.isSignalEnabled(.camera) else { return }
-        guard active else { EventLog.log(event: "camera_idle", fields: [:]); return }
-        EventLog.log(event: "camera_in_use", fields: [:])
-        runSensorCheck(trigger: "camera_in_use")
-    }
-
-    /// Starts/stops the optional sensor readers to match the current
-    /// settings. Sensors that fail to open are simply unavailable — every
-    /// other signal keeps working exactly as before.
-    func reconcileSensors() {
-        reconcileAngleTimer() // watcher tick follows arm/snooze/settings
-        let wantsMotion = settings.isSignalEnabled(.motion)
-        if wantsMotion, cmaSensor == nil {
-            let sensor = CmaSensor()
-            sensor.onState = { [weak self] motionState in
-                Task { @MainActor in self?.handleMotionState(motionState) }
-            }
-            sensor.start()
-            cmaSensor = sensor
-        } else if !wantsMotion {
-            cmaSensor?.stop()
-            cmaSensor = nil
-            lastMotionState = nil
-        }
-        let wantsImu = settings.isSignalEnabled(.imu)
-        if wantsImu, imuSensor == nil {
-            let sensor = ImuSensor()
-            sensor.onSample = { [weak self] accel, gyro in
-                Task { @MainActor in self?.handleIMUSample(accel: accel, gyro: gyro) }
-            }
-            sensor.start()
-            imuSensor = sensor
-        } else if !wantsImu {
-            imuSensor?.stop()
-            imuSensor = nil
-            imuJoltStreak = 0
-        }
-        let wantsLight = settings.isSignalEnabled(.light)
-        if wantsLight, alsSensor == nil {
-            let sensor = AlsSensor()
-            sensor.onLux = { [weak self] lux in
-                Task { @MainActor in self?.handleAmbientLux(lux) }
-            }
-            sensor.start()
-            alsSensor = sensor
-        } else if !wantsLight {
-            alsSensor?.stop()
-            alsSensor = nil
-            lastAmbientLux = nil
-        }
-        let wantsCMIO = settings.isSignalEnabled(.microphone) || settings.isSignalEnabled(.camera)
-        if wantsCMIO, cmioObserver == nil {
-            let observer = CmioObserver()
-            observer.onMicRunning = { [weak self] active in
-                Task { @MainActor in self?.handleMicInUse(active) }
-            }
-            observer.onCameraRunning = { [weak self] active in
-                Task { @MainActor in self?.handleCameraInUse(active) }
-            }
-            observer.start()
-            cmioObserver = observer
-        } else if !wantsCMIO {
-            cmioObserver?.stop()
-            cmioObserver = nil
-        }
-    }
-
-    /// Live sensor snapshot for the dashboard panel. A nil value means "no
-    /// data from that sensor" — the UI shows "unavailable" instead of
-    /// guessing. Nothing here is fabricated or cached from an old episode.
-    struct SensorState {
-        var lidAngle: Int?
-        var motionState: Int?
-        var motionAvailable = false
-        var imuAvailable = false
-        var accel: SIMD3<Double>?
-        var gyro: SIMD3<Double>?
-        var lightAvailable = false
-        var lux: Double?
-        var kelvin: Double?
-        var micInUse: Bool?
-        var cameraAvailable = false
-        var cameraInUse: Bool?
-    }
-
-    func sensorState() -> SensorState {
-        var state = SensorState()
-        state.lidAngle = currentLidAngle()
-        state.motionState = cmaSensor?.currentState
-        state.motionAvailable = cmaSensor?.isAvailable ?? false
-        state.imuAvailable = imuSensor?.isAvailable ?? false
-        state.accel = imuSensor?.lastAccel
-        state.gyro = imuSensor?.lastGyro
-        state.lightAvailable = alsSensor?.isAvailable ?? false
-        state.lux = alsSensor?.currentLux
-        state.kelvin = alsSensor?.currentKelvin
-        state.micInUse = cmioObserver?.micRunningSomewhere
-        state.cameraAvailable = cmioObserver?.cameraAvailable ?? false
-        state.cameraInUse = cmioObserver?.cameraRunningSomewhere
-        return state
-    }
+    var cmaSensor: CmaSensor?
+    var imuSensor: ImuSensor?
+    var alsSensor: AlsSensor?
+    var cmioObserver: CmioObserver?
+    var lastMotionState: Int?
+    var imuJoltStreak = 0
+    var lastAmbientLux: Double?
+    var ambientPeakLux: Double? // retained lit peak for gradual-collapse detection (RT1)
+    var lastSensorCheckAt = Date.distantPast
 
     func handleUnlock() {
         guard !isShutdown else { return }
         lockCheckWork?.cancel(); lockCheckWork = nil // unlock beats the delayed lock-check
         lastInputCounters = nil; lastPokeAt = Date.distantPast // next sample re-baselines
-        learnHomeNetworkTuple() // owner present: current network is home
-        learnPortBaseline() // owner present: ports/adapter are baseline
-        // Unlock pause (owner, 2026-12-13): proving presence starts a
-        // stand-down window so the owner can fetch the phone, move the
-        // Mac, etc. without a siren. 0 minutes disables.
-        if settings.unlockPauseMinutes > 0 {
-            unlockPauseUntil = Date().addingTimeInterval(TimeInterval(settings.unlockPauseMinutes * 60))
-            EventLog.log(event: "unlock_pause_started", fields: ["minutes": settings.unlockPauseMinutes])
+        // Defense in depth (audit F1): presence effects (baselines, unlock
+        // pause) only on a corroborated unlock — never while still locked.
+        // Episode cancellation below stays available to trusted internal
+        // callers (the distributed entry above already corroborates).
+        if currentLockState() != true {
+            learnHomeNetworkTuple() // owner present: current network is home
+            learnPortBaseline() // owner present: ports/adapter are baseline
+            // Unlock pause (owner, 2026-12-13): proving presence starts a
+            // stand-down window so the owner can fetch the phone, move the
+            // Mac, etc. without a siren. 0 minutes disables.
+            if settings.unlockPauseMinutes > 0 {
+                unlockPauseUntil = Date().addingTimeInterval(TimeInterval(settings.unlockPauseMinutes * 60))
+                EventLog.log(event: "unlock_pause_started", fields: ["minutes": settings.unlockPauseMinutes])
+            }
+        }
+        // Wake grace covers CHECKING too (red-team RT5): lock reads flap
+        // right after wake, so an unlock-shaped read inside 6s is ignored
+        // for every episode state (genuine unlocks still land via the
+        // deferred recheck / 5s poll mechanisms).
+        if state == .checking || state == .warning || state == .alarming,
+           Date().timeIntervalSince(lastWakeAt) < 6 {
+            EventLog.log(checkID: episodeID, event: "unlock_ignored_wake_grace")
+            return
         }
         if state == .checking {
             EventLog.log(checkID: episodeID, event: "check_cancelled_unlock")
@@ -1599,12 +842,6 @@ final class Engine {
             return
         }
         guard state == .warning || state == .alarming, let id = episodeID else { return }
-        // Wake grace: lock state flaps right after wake (absent key reads
-        // unlocked); a genuine unlock is still caught by the 5 s poll.
-        if Date().timeIntervalSince(lastWakeAt) < 6 {
-            EventLog.log(checkID: id, event: "unlock_ignored_wake_grace")
-            return
-        }
         EventLog.log(checkID: id, event: "alarm_cancelled_unlock")
         lastAlarmAt = Self.stamp()
         cleanup(episodeID: id, reason: "unlocked", destination: .idle)
@@ -1635,67 +872,7 @@ final class Engine {
 
     // MARK: - Check flow
 
-    /// Acquires the idle assertion BEFORE the BT page (§1),
-    /// snapshots the pre-episode audio baseline (AlarmPlayer exposes no
-    /// snapshot API today, so `episodeSavedAudio` stays nil — see
-    /// EpisodeJournal.swift), and writes the CHECKING journal (§2).
-    private func beginEpisode(trigger: String, watchdogSeconds: Double) -> String {
-        let id = UUID().uuidString
-        episodeID = id
-        episodeTrigger = trigger
-        episodeStartedWall = Date()
-        episodeSavedAudio = nil
-        episodeLockConfirmed = nil
-        lockFallbackArmed = false
-        episodeDeadlineContinuous = nil
-        episodeDeadlineContinuousSeconds = nil
-        lidClosedAtStart = lidClosedNow
-        // Siren rule: adopt a just-recorded lid-close attempt (the
-        // lid-close-triggered path sets it moments before this mint);
-        // anything older than 10 s is a stale close from an idle moment
-        // (snoozed/docked) and must not leak into this episode.
-        if let pending = pendingLidCloseAt, Date().timeIntervalSince(pending) <= 10 {
-            episodeLidCloseAttempted = true
-        } else {
-            episodeLidCloseAttempted = false
-        }
-        pendingLidCloseAt = nil
-        acquireEpisodeAssertion(episodeID: id, state: "CHECKING")
-        if !dryRun, !hasExternalDisplay() { _ = lid.applyHold() } // episode-start hold (audit S9#2)
-        episodeDeadlineWall = episodeStartedWall.addingTimeInterval(watchdogSeconds)
-        episodeDurationSeconds = watchdogSeconds
-        writeJournal(state: "CHECKING")
-        return id
-    }
-
-    private func acquireEpisodeAssertion(episodeID: String, state: String) {
-        let before = lid.idleAssertionRefCount
-        let ok = lid.acquireIdleAssertion(reason: "BAT episode \(episodeID) \(state)")
-        EventLog.log(checkID: episodeID, event: "idle_assertion_acquired", fields: [
-            "refCountBefore": before, "refCountAfter": lid.idleAssertionRefCount, "ok": ok,
-        ])
-    }
-
-    private func writeJournal(state: String) {
-        guard let id = episodeID else { return }
-        let journal = EpisodeJournal(
-            episodeID: id, state: state, trigger: episodeTrigger,
-            startedWall: episodeStartedWall, deadlineWall: episodeDeadlineWall,
-            durationSeconds: episodeDurationSeconds,
-            deadlineContinuousSeconds: episodeDeadlineContinuousSeconds,
-            lockConfirmed: episodeLockConfirmed, lockFallbackArmed: lockFallbackArmed,
-            savedAudio: episodeSavedAudio, lidClosedAtStart: lidClosedAtStart,
-            recordCodeHash: currentRecordCodeHash,
-            recordCodeExpiresAt: currentRecordCodeExpiresAt?.timeIntervalSince1970,
-            lidCloseAttempted: episodeLidCloseAttempted)
-        if EpisodeJournalStore.write(journal) {
-            EventLog.log(checkID: id, event: "episode_journal_written", fields: ["state": state])
-        } else {
-            EventLog.log(checkID: id, event: "episode_journal_write_failed", fields: ["state": state])
-        }
-    }
-
-    private func runCheck(trigger: String) {
+    func runCheck(trigger: String) {
         generation += 1
         let gen = generation
         // Watchdog: per-address (retries × page + gaps + name-request page)
@@ -1776,7 +953,7 @@ final class Engine {
     /// Only the full two-condition match may warn/siren. True = caller
     /// stops (episode already cleaned up).
     @discardableResult
-    private func endSilentlySingleCondition(episodeID: String) -> Bool {
+    func endSilentlySingleCondition(episodeID: String) -> Bool {
         let pauseActive = unlockPauseActive
         guard settings.warningSeconds == 0, !episodeLidCloseAttempted || pauseActive else { return false }
         EventLog.log(checkID: episodeID, event: "siren_suppressed_no_lid_close", fields: ["stage": "check_complete", "pause": pauseActive])
@@ -1859,7 +1036,7 @@ final class Engine {
     /// Fire-and-forget: never blocks a state transition. The completion only
     /// records status (if this generation is still current) and queues on
     /// failure.
-    private func sendNotification(episodeID: String, kind: String, enableSiren: Bool, generation gen: Int) {
+    func sendNotification(episodeID: String, kind: String, enableSiren: Bool, generation gen: Int) {
         if kind == "not_found" || kind == "unknown" || kind == "panic" {
             mintRecordCodeIfNeeded(episodeID: episodeID, kind: kind)
         }
@@ -1907,7 +1084,7 @@ final class Engine {
 
     /// Replies to a remote command go ONLY to the configured Telegram chat:
     /// they are the owner's live state, not a broadcast alert.
-    private func replyToOwner(_ body: String, buttons: [[Notifier.TelegramButton]]? = nil) {
+    func replyToOwner(_ body: String, buttons: [[Notifier.TelegramButton]]? = nil) {
         guard settings.notifyMethods.contains(.telegram) else { return }
         var payload = Notifier.Payload(title: "BAT", body: body)
         payload.telegramButtons = buttons
@@ -1930,7 +1107,7 @@ final class Engine {
     /// Starts the ring recorder when enabled. Also the settings re-apply
     /// seam (armNow is re-called after a settings save): disabling recording
     /// stops the recorder here so the mic never keeps buffering after opt-out.
-    private func startRecorderIfEnabled() {
+    func startRecorderIfEnabled() {
         guard !dryRun else { return }
         guard settings.recordingEnabled, !snoozed else { stopRecorder(); return }
         if recorderMinutes != settings.recordingMinutes {
@@ -1942,7 +1119,7 @@ final class Engine {
         onRecordingChange?(recorder.isRecording)
     }
 
-    private func stopRecorder() {
+    func stopRecorder() {
         guard recorder.isRecording else { return }
         recorder.stop()
         onRecordingChange?(false)
@@ -1987,7 +1164,7 @@ final class Engine {
     /// Validates a candidate against the current (or last) episode code by
     /// comparing hashes, so it also works after a relaunch restored only the
     /// hash from the journal.
-    private func validRecordCode(_ candidate: String) -> Bool {
+    func validRecordCode(_ candidate: String) -> Bool {
         let now = Date()
         let hash = Self.hashRecordCode(candidate)
         if let currentRecordCodeHash, let currentRecordCodeExpiresAt, now < currentRecordCodeExpiresAt, hash == currentRecordCodeHash { return true }
@@ -1998,7 +1175,7 @@ final class Engine {
     /// A successful use consumes the code: a leaked code cannot be replayed
     /// for a second command. The owner can still use /status (no code) and
     /// a fresh incident mints a fresh code.
-    private func consumeRecordCode() {
+    func consumeRecordCode() {
         currentRecordCode = nil
         currentRecordCodeHash = nil
         currentRecordCodeExpiresAt = nil
@@ -2010,7 +1187,7 @@ final class Engine {
 
     /// Five wrong guesses invalidate the code (stops online guessing and
     /// stops the "invalid code" reply from being usable as an amplifier).
-    private func noteFailedRecordCode() {
+    func noteFailedRecordCode() {
         recordCodeFailedAttempts += 1
         guard recordCodeFailedAttempts >= 5 else { return }
         currentRecordCode = nil
@@ -2041,7 +1218,7 @@ final class Engine {
     /// deliberately deferred so an episode that turns out to be a false
     /// alarm (phone found during the confirm re-check, owner unlocked)
     /// never exfiltrates audio. Never called on the FOUND path.
-    private func captureIncidentRecordingIfAvailable(episodeID: String) {
+    func captureIncidentRecordingIfAvailable(episodeID: String) {
         guard settings.recordingEnabled && recorder.isRecording else { return }
         let dir = recordingsDirectoryURL()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -2077,7 +1254,7 @@ final class Engine {
     /// the capture has already finished. Called only from paths where the
     /// episode is a real incident (alarm proceeds, panic, or an UNKNOWN
     /// episode that ends without a confirm re-check).
-    private func approveIncidentRecording(episodeID: String) {
+    func approveIncidentRecording(episodeID: String) {
         guard pendingRecordingEpisodeID == episodeID else { return }
         pendingRecordingUploadApproved = true // latch before URL guard: snapshot may still be encoding (audit E#1)
         guard let url = pendingRecordingURL else { return }
@@ -2129,458 +1306,6 @@ final class Engine {
         }
     }
 
-    /// Armed-only Telegram polling: started from start()/armNow(), cancelled
-    /// in disarmNow()/snooze()/shutdown(). Also reconciles on settings
-    /// re-apply (armNow after a save): a non-Telegram method stops the loop.
-    ///
-    /// Polling continues while DISARMED as well: `/arm CODE` must be
-    /// reachable, otherwise a remote disarm would be irreversible. The
-    /// commands themselves stay code-gated (except `/status`), so the
-    /// exposure is the same read-only status view the owner already gets.
-    private func startTelegramPollingIfNeeded() {
-        guard !dryRun, settings.notifyMethods.contains(.telegram) else { stopTelegramPolling(); return }
-        guard pollTask == nil else { return }
-        // Warm the Keychain cache off-main so no first-read/dialog can
-        // stall the main actor during poll/alert paths (audit M7).
-        DispatchQueue.global(qos: .utility).async { _ = Keychain.telegramToken() }
-        Notifier.registerBotCommands(settings: settings)
-        pollTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                guard let self else { return }
-                let pollStarted = Date()
-                let (newOffset, commands, callbacks, retryAfter) = await Notifier.pollOnce(settings: settings, offset: telegramOffset)
-                if Task.isCancelled { return }
-                // Commands run in order; offset + executed-id persist AFTER
-                // EACH command so a crash replays at most one command, and
-                // the executed-id check makes that replay a no-op (audit #7-1).
-                for c in commands {
-                    if Task.isCancelled { return }
-                    if c.updateID > 0, c.updateID <= lastExecutedUpdateID { continue }
-                    handleRemoteCommand(c.text)
-                    if c.updateID > 0 {
-                        lastExecutedUpdateID = c.updateID
-                        telegramOffset = c.updateID == Int64.max ? c.updateID : c.updateID &+ 1
-                    }
-                    if Task.isCancelled { return }
-                }
-                // Button taps share the same dedupe/offset discipline.
-                for cb in callbacks {
-                    if Task.isCancelled { return }
-                    if cb.updateID > 0, cb.updateID <= lastExecutedUpdateID { continue }
-                    handleRemoteCallback(cb)
-                    if cb.updateID > 0 {
-                        lastExecutedUpdateID = cb.updateID
-                        telegramOffset = cb.updateID == Int64.max ? cb.updateID : cb.updateID &+ 1
-                    }
-                    if Task.isCancelled { return }
-                }
-                telegramOffset = max(telegramOffset, newOffset)
-                // Throttle: 429 retry_after wins; fast paths floor at 2 s.
-                let throttle = max(2.0, retryAfter)
-                let elapsed = Date().timeIntervalSince(pollStarted)
-                if elapsed < throttle, !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: UInt64((throttle - elapsed) * 1_000_000_000))
-                }
-            }
-        }
-    }
-
-    private func stopTelegramPolling() {
-        pollTask?.cancel()
-        pollTask = nil
-    }
-
-/// Telegram help texts, kept beside the dispatch (move to UICopy once the
-/// UI/UX pass settles). Plain sentences only, per house copy rules.
-enum RemoteHelp {
-    static let full = """
-        BAT remote control — tap buttons or type commands.
-
-        Protection:
-        /arm — protection on
-        /disarm — protection off for 1 hour
-        /snooze [minutes] — pause protection (default 60 min)
-        /silence — stop warning/siren
-        /siren — sound the siren now
-
-        Checks:
-        /check — check the phone right now
-        /status — state, battery, lid, sensors
-        /history — recent phone checks
-
-        Sensing & settings:
-        /sensors — sensor switches (tap to toggle)
-        /settings — switches + values (/set warning 30)
-        /log — recent events in plain words
-        /test — send a test alert
-
-        When does the siren sound? Only when BOTH: phone doesn't answer AND a lid-close attempt (closing the lid, your picked angle, or the laptop moved while shut). Details: /help siren
-        """
-
-    static func topic(_ raw: String) -> String? {
-        switch raw.lowercased() {
-        case "siren", "alarm": return siren
-        case "sensors", "sensor": return sensors
-        case "settings", "set": return settings
-        case "snooze", "pause": return snooze
-        case "check": return check
-        case "status": return status
-        case "log", "history": return log
-        default: return nil
-        }
-    }
-
-    static let siren = "The siren sounds only when BOTH happen: (1) your phone doesn't answer BAT's Bluetooth check, and (2) someone tries to close the lid — closing it, closing to your picked angle, or moving the laptop while it's shut. Either one alone never sirens. Unlocking the Mac or /silence stops it anytime. Right before the siren, BAT silently pages the phone once more (confirm) so a transient Bluetooth miss can't false-alarm."
-    static let sensors = "Extra sensors are opt-in watches: movement, jolt, light, microphone/camera in use, remote logins, disk attach. They only add phone checks — the siren still needs both conditions (/help siren). Tap a sensor in /sensors to turn it on/off. Nothing is recorded or uploaded by sensors; their data never leaves the Mac."
-    static let settings = "Tap the switches in /settings, or type /set <key> <value>. Keys: warning (seconds; 0 = no warning), retries, timeout, batteryfloor (%), alarmseconds, idleguard (minutes), recordingminutes, lidangle (degrees; 0 = fully shut), unlockpause (minutes). Values clamp to safe ranges; BAT replies with the stored value."
-    static let snooze = "Pause turns protection off for a while without changing your setup. /snooze = 60 minutes; /snooze 30 = 30 minutes (10–720). /arm resumes instantly. Unlocking the Mac also starts a short stand-down (unlock pause, default 5 minutes — /set unlockpause <minutes> changes it, 0 disables)."
-    static let check = "/check pages your phone right now and replies with the result (found + signal, didn't answer, or couldn't check). While a check is already running, BAT just says so."
-    static let status = "/status shows protection state, battery, lid angle and your picked close angle, last check result/signal/age, recording, and which extra sensors are on. Tap the buttons under it to act without typing."
-    static let log = "/log [count] shows the newest BAT events in plain words (default 10, max 25). /history [count] shows recent phone-check results. UNKNOWN always means couldn't check — never 'gone'."
-}
-
-    func handleRemoteCommand(_ text: String) { // internal: selftest drives it directly
-        let parts = text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-        // Tolerate "/siren@bat_alerts_374228_bot" (clients append the bot
-        // name) and case: normalize to the bare command token.
-        let command = parts.first.map { $0.lowercased().split(separator: "@").first.map(String.init) ?? $0.lowercased() }
-        guard let command else {
-            replyToOwner(RemoteHelp.full, buttons: currentStatusKeyboard())
-            return
-        }
-        switch command {
-        case "/start", "/help":
-            EventLog.log(checkID: episodeID, event: "remote_command", fields: ["command": command, "ok": true])
-            let topicText = parts.dropFirst().first.flatMap { RemoteHelp.topic($0) }
-            replyToOwner(topicText ?? RemoteHelp.full, buttons: currentStatusKeyboard())
-        case "/status":
-            EventLog.log(checkID: episodeID, event: "remote_command", fields: ["command": "/status", "ok": true])
-            replyToOwner(buildStatusReply(), buttons: currentStatusKeyboard())
-        case "/check":
-            EventLog.log(checkID: episodeID, event: "remote_command", fields: ["command": "/check", "ok": true])
-            replyToOwner(executeRemoteAction(.check), buttons: currentStatusKeyboard())
-        case "/snooze":
-            let minutes = Notifier.parseSnoozeMinutes(Array(parts.dropFirst()))
-            EventLog.log(checkID: episodeID, event: "remote_command", fields: ["command": "/snooze", "ok": true, "minutes": minutes])
-            replyToOwner(executeRemoteAction(.snooze(minutes: minutes)), buttons: currentStatusKeyboard())
-        case "/sensors":
-            EventLog.log(checkID: episodeID, event: "remote_command", fields: ["command": "/sensors", "ok": true])
-            replyToOwner(executeRemoteAction(.sensors), buttons: Notifier.sensorsKeyboard(enabled: settings.enabledSignals))
-        case "/settings":
-            EventLog.log(checkID: episodeID, event: "remote_command", fields: ["command": "/settings", "ok": true])
-            replyToOwner(executeRemoteAction(.settings), buttons: settingsKeyboard())
-        case "/set":
-            if let cmd = Notifier.parseSetCommand(parts), let reply = applySetCommand(cmd) {
-                EventLog.log(checkID: episodeID, event: "remote_command", fields: ["command": "/set", "ok": true])
-                replyToOwner(reply)
-            } else {
-                EventLog.log(checkID: episodeID, event: "remote_command", fields: ["command": "/set", "ok": false])
-                replyToOwner(UICopy.Notifications.remoteSettingHint)
-            }
-        case "/log":
-            let logCount = Notifier.parseCountArg(Array(parts.dropFirst()), defaultCount: 10, maxCount: 25)
-            EventLog.log(checkID: episodeID, event: "remote_command", fields: ["command": "/log", "ok": true])
-            let lines = Notifier.remoteLogLines(fromJSONLines: EventLog.recentLines(limit: 300), limit: logCount)
-            replyToOwner(lines.isEmpty ? "No events yet." : "Recent BAT events:\n" + lines.joined(separator: "\n"))
-        case "/history":
-            let histCount = Notifier.parseCountArg(Array(parts.dropFirst()), defaultCount: 10, maxCount: 25)
-            EventLog.log(checkID: episodeID, event: "remote_command", fields: ["command": "/history", "ok": true])
-            replyToOwner(Notifier.remoteHistoryText(EventLog.checkResults(limit: histCount)))
-        case "/test":
-            EventLog.log(checkID: episodeID, event: "remote_command", fields: ["command": "/test", "ok": true])
-            sendTestNotification { [weak self] ok, _ in
-                Task { @MainActor in
-                    self?.replyToOwner(ok ? UICopy.Notifications.remoteTestSent : UICopy.Notifications.remoteTestFailed)
-                }
-            }
-        case "/silence", "/stop", "/siren", "/panic", "/disarm", "/arm":
-            // pollOnce only delivers messages from the configured private
-            // chat, so that chat IS the credential: codeless commands are
-            // accepted (owner requirement, 2026-12-13). A supplied code is
-            // still validated (wrong code rejected + counted toward
-            // lockout), and a valid one is consumed below as before.
-            var suppliedValidCode = false
-            if parts.count >= 2 {
-                guard validRecordCode(parts[1]) else {
-                    EventLog.log(checkID: episodeID, event: "remote_command", fields: ["command": command, "ok": false])
-                    noteFailedRecordCode()
-                    replyToOwner(UICopy.Notifications.remoteInvalidCode)
-                    return
-                }
-                suppliedValidCode = true
-            }
-            recordCodeFailedAttempts = 0
-            // Consume BEFORE dispatch: panicNow mints/reuses codes, and a
-            // code consumed only afterwards would be advertised dead.
-            if suppliedValidCode { consumeRecordCode() }
-            EventLog.log(checkID: episodeID, event: "remote_command", fields: ["command": command, "ok": true])
-            let action: Notifier.RemoteAction
-            switch command {
-            case "/silence", "/stop": action = .silence
-            case "/siren", "/panic": action = .siren
-            case "/disarm": action = .disarm
-            default: action = .arm // "/arm"
-            }
-            let reply = executeRemoteAction(action)
-            let buttons = action == .siren ? Notifier.alarmKeyboard() : currentStatusKeyboard()
-            replyToOwner(reply, buttons: buttons)
-            // (Supplied code consumed before dispatch, above.)
-        default:
-            EventLog.log(checkID: episodeID, event: "remote_command", fields: ["command": "unknown", "ok": false])
-            replyToOwner(RemoteHelp.full, buttons: currentStatusKeyboard())
-        }
-    }
-
-    /// Button tap from the whitelisted chat (pollOnce filtered). Always
-    /// answers the callback (stops the client spinner); toggles edit their
-    /// panel message in place; other actions get a fresh reply (except
-    /// silence — cleanup annotates the alert message itself — and check,
-    /// whose completion sends the result). Internal: selftest drives it.
-    func handleRemoteCallback(_ callback: Notifier.RemoteCallback) {
-        guard let action = Notifier.remoteAction(fromCallbackData: callback.data) else {
-            Notifier.answerTelegramCallback(settings: settings, queryID: callback.queryID, text: UICopy.Notifications.remoteCallbackInvalid)
-            return
-        }
-        let reply = executeRemoteAction(action)
-        let toast = action == .status ? "Status sent." : reply
-        Notifier.answerTelegramCallback(settings: settings, queryID: callback.queryID, text: toast)
-        switch action {
-        case .toggleSignal, .toggleRecording, .toggleUnknownSirens, .toggleConfirmBeforeSiren,
-             .toggleCheckOnPowerDisconnect, .toggleLanProbe, .toggleUsbProbe:
-            let (text, buttons) = panelReply(for: action)
-            Notifier.editTelegramMessage(settings: settings, messageID: callback.messageID, text: text, buttons: buttons)
-        case .silence, .check:
-            break // silence: cleanup annotates the alert; check: completion replies
-        case .sensors:
-            replyToOwner(reply, buttons: Notifier.sensorsKeyboard(enabled: settings.enabledSignals))
-        case .settings:
-            replyToOwner(reply, buttons: settingsKeyboard())
-        default:
-            replyToOwner(reply, buttons: currentStatusKeyboard())
-        }
-    }
-
-    /// Runs one remote action (typed command or button tap) and returns
-    /// the short confirmation/reply text. Delivery (toast vs chat reply,
-    /// keyboards) is the caller's job. Internal: selftests drive both doors.
-    @discardableResult
-    func executeRemoteAction(_ action: Notifier.RemoteAction) -> String {
-        switch action {
-        case .arm:
-            armNow()
-            return UICopy.Notifications.remoteArmed
-        case .disarm:
-            disarmNow()
-            return UICopy.Notifications.remoteDisarmed
-        case .snooze(let minutes):
-            snoozeNow(minutes: minutes)
-            return UICopy.Notifications.remoteSnoozed(minutes: minutes)
-        case .silence:
-            if state == .warning || state == .alarming, let id = episodeID {
-                let wasWarning = state == .warning
-                cleanup(episodeID: id, reason: "remote_silence", destination: .idle)
-                return wasWarning ? UICopy.Notifications.remoteWarningSilenced : UICopy.Notifications.remoteSilenced
-            }
-            return UICopy.Notifications.remoteNoSiren
-        case .siren:
-            panicNow()
-            return UICopy.Notifications.remoteSirenStarted
-        case .status:
-            return buildStatusReply()
-        case .check:
-            return runRemoteCheck()
-        case .sensors:
-            return sensorsPanelText()
-        case .settings:
-            return settingsPanelText()
-        case .toggleSignal(let signal):
-            var signals = settings.enabledSignals
-            let on: Bool
-            if signals.contains(signal) { signals.remove(signal); on = false } else { signals.insert(signal); on = true }
-            settings.enabledSignals = signals
-            if !dryRun { reconcileSensors() }
-            EventLog.log(event: "remote_toggle", fields: ["signal": signal.rawValue, "on": on])
-            return UICopy.Notifications.remoteToggled(title: Notifier.sensorSignalTitle(signal), on: on)
-        case .toggleRecording:
-            settings.recordingEnabled.toggle()
-            if !dryRun {
-                if settings.recordingEnabled { startRecorderIfEnabled() } else { stopRecorder() }
-            }
-            EventLog.log(event: "remote_toggle", fields: ["key": "recording", "on": settings.recordingEnabled])
-            return UICopy.Notifications.remoteToggled(title: UICopy.Notifications.settingTitleRecording, on: settings.recordingEnabled)
-        case .toggleUnknownSirens:
-            settings.unknownSirens.toggle()
-            EventLog.log(event: "remote_toggle", fields: ["key": "unknownSirens", "on": settings.unknownSirens])
-            return UICopy.Notifications.remoteToggled(title: UICopy.Notifications.settingTitleUnknownSirens, on: settings.unknownSirens)
-        case .toggleConfirmBeforeSiren:
-            settings.confirmBeforeSiren.toggle()
-            EventLog.log(event: "remote_toggle", fields: ["key": "confirmBeforeSiren", "on": settings.confirmBeforeSiren])
-            return UICopy.Notifications.remoteToggled(title: UICopy.Notifications.settingTitleConfirm, on: settings.confirmBeforeSiren)
-        case .toggleCheckOnPowerDisconnect:
-            settings.checkOnPowerDisconnect.toggle()
-            EventLog.log(event: "remote_toggle", fields: ["key": "checkOnPowerDisconnect", "on": settings.checkOnPowerDisconnect])
-            return UICopy.Notifications.remoteToggled(title: UICopy.Notifications.settingTitlePowerDisconnect, on: settings.checkOnPowerDisconnect)
-        case .toggleLanProbe:
-            settings.lanProbeEnabled.toggle()
-            EventLog.log(event: "remote_toggle", fields: ["key": "lanProbe", "on": settings.lanProbeEnabled])
-            return UICopy.Notifications.remoteToggled(title: UICopy.Notifications.settingTitleLanProbe, on: settings.lanProbeEnabled)
-        case .toggleUsbProbe:
-            settings.usbProbeEnabled.toggle()
-            EventLog.log(event: "remote_toggle", fields: ["key": "usbProbe", "on": settings.usbProbeEnabled])
-            return UICopy.Notifications.remoteToggled(title: UICopy.Notifications.settingTitleUsbProbe, on: settings.usbProbeEnabled)
-        }
-    }
-
-    /// /check + button: manual phone check with a result reply. Returns
-    /// the immediate text; the result goes out from the completion.
-    private func runRemoteCheck() -> String {
-        guard !settings.phoneAddress.trimmingCharacters(in: .whitespaces).isEmpty else {
-            return UICopy.Notifications.remoteCheckNoPhone
-        }
-        guard state != .checking, state != .warning, state != .alarming else {
-            return UICopy.Notifications.remoteCheckBusy
-        }
-        testPageNow { [weak self] outcome in
-            Task { @MainActor in
-                guard let self else { return }
-                let text: String
-                switch outcome.result {
-                case .found: text = UICopy.Notifications.remoteCheckFound(rssi: outcome.rssi)
-                case .notFound: text = UICopy.Notifications.remoteCheckNotFound
-                case .unknown: text = UICopy.Notifications.remoteCheckUnknown
-                }
-                self.replyToOwner(text, buttons: self.currentStatusKeyboard())
-            }
-        }
-        return UICopy.Notifications.remoteChecking
-    }
-
-    /// /status body: the one-line core plus honest extras (snooze
-    /// countdown, lid angle + picked angle, signal, check age, sensors).
-    private func buildStatusReply() -> String {
-        let battery = Self.batteryPercent().map { "\($0)%" } ?? "unknown"
-        let recording = settings.recordingEnabled
-            ? (recorder.isRecording ? UICopy.Notifications.recordingOnBufferedSeconds(Int(recorder.bufferedSeconds)) : UICopy.Notifications.recordingOnNotRecording)
-            : UICopy.Notifications.recordingOff
-        let stateWord: String
-        switch state {
-        case .idle: stateWord = snoozed ? "snoozed (protection off)" : (armed ? "armed" : "not armed")
-        case .checking: stateWord = "checking phone"
-        case .warning: stateWord = "warning"
-        case .alarming: stateWord = "alarming"
-        case .recovering: stateWord = "wrapping up"
-        }
-        let lastWord: String
-        switch lastResult {
-        case "FOUND": lastWord = "phone found"
-        case "NOT_FOUND": lastWord = "phone didn't answer"
-        case "UNKNOWN": lastWord = "couldn't check"
-        default: lastWord = "no check yet"
-        }
-        var lines = [UICopy.Notifications.remoteStatus(state: stateWord, armed: armed, battery: battery, lidClosed: lidClosedNow, lastCheck: lastWord, recording: recording)]
-        if snoozed, let until = settings.snoozedUntil {
-            lines.append("Snoozed: \(Notifier.snoozeRemainingText(until.timeIntervalSinceNow))")
-        }
-        if unlockPauseActive, let until = unlockPauseUntil {
-            lines.append("Unlock pause: \(Notifier.snoozeRemainingText(until.timeIntervalSinceNow))")
-        }
-        let snapshot = sensorState()
-        if let angle = snapshot.lidAngle {
-            lines.append("Lid angle: \(angle)°")
-        }
-        if settings.lidCloseAngleDegrees > 0 {
-            lines.append("Lid-close angle: \(settings.lidCloseAngleDegrees)°")
-        }
-        if lastResult == "FOUND", lastRSSI != "—" {
-            lines.append("Phone signal: \(lastRSSI) dBm")
-        }
-        if let last = EventLog.checkResults(limit: 1).first,
-           let date = ISO8601DateFormatter().date(from: last.ts) {
-            lines.append("Last checked: \(Notifier.checkAgeText(Date().timeIntervalSince(date)))")
-        }
-        if let line = Notifier.sensorsStatusLine(settings.enabledSignals) {
-            lines.append(line)
-        }
-        lines.append("Siren needs: phone not answering + lid-close attempt.")
-        return lines.joined(separator: "\n")
-    }
-
-    private func currentStatusKeyboard() -> [[Notifier.TelegramButton]] {
-        Notifier.statusKeyboard(armed: armed, snoozed: snoozed)
-    }
-
-    private func settingsKeyboard() -> [[Notifier.TelegramButton]] {
-        Notifier.settingsKeyboard(recording: settings.recordingEnabled,
-                                  unknownSirens: settings.unknownSirens,
-                                  confirmBeforeSiren: settings.confirmBeforeSiren,
-                                  checkOnPowerDisconnect: settings.checkOnPowerDisconnect,
-                                  lanProbe: settings.lanProbeEnabled,
-                                  usbProbe: settings.usbProbeEnabled)
-    }
-
-    private func sensorsPanelText() -> String {
-        var lines = ["Extra sensors — tap to turn on/off. They only add phone checks; the siren still needs both conditions (/help siren):"]
-        for signal in SensorSignal.allCases {
-            lines.append("\(Notifier.sensorSignalTitle(signal)): \(settings.isSignalEnabled(signal) ? "on" : "off")")
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    private func settingsPanelText() -> String {
-        let s = settings
-        return [
-            "BAT settings (tap a switch to change it):",
-            "Warning time: \(s.warningSeconds)s · retries ×\(s.retries) · wait \(s.pageTimeoutSeconds)s",
-            "Battery floor: \(s.batteryFloorPercent)% · alarm: \(s.alarmModeRaw)",
-            "Idle guard: \(s.idleGuardMinutes) min · recording: \(s.recordingEnabled ? "on" : "off") (\(s.recordingMinutes) min)",
-            "Change numbers with /set warning 30 (see /help).",
-        ].joined(separator: "\n")
-    }
-
-    /// Fresh panel content for an in-place toggle edit.
-    private func panelReply(for action: Notifier.RemoteAction) -> (text: String, buttons: [[Notifier.TelegramButton]]) {
-        switch action {
-        case .toggleSignal:
-            return (sensorsPanelText(), Notifier.sensorsKeyboard(enabled: settings.enabledSignals))
-        default:
-            return (settingsPanelText(), settingsKeyboard())
-        }
-    }
-
-    /// Applies a validated /set command. Values clamp in BATSettings'
-    /// setters; the confirmation reports what is actually stored.
-    private func applySetCommand(_ cmd: Notifier.RemoteSetCommand) -> String? {
-        guard let value = Int(cmd.rawValue) else { return nil }
-        let label: String
-        switch cmd.key {
-        case "warning": settings.warningSeconds = value; label = "Warning time"
-        case "retries": settings.retries = value; label = "Retries"
-        case "timeout": settings.pageTimeoutSeconds = value; label = "Wait per try"
-        case "batteryfloor": settings.batteryFloorPercent = value; label = "Battery floor"
-        case "alarmseconds": settings.alarmSeconds = value; label = "Alarm length"
-        case "idleguard": settings.idleGuardMinutes = value; label = "Idle guard"
-        case "recordingminutes": settings.recordingMinutes = value; label = "Recording length"
-        case "lidangle": settings.lidCloseAngleDegrees = value; label = "Lid-close angle"
-        case "unlockpause": settings.unlockPauseMinutes = value; label = "Unlock pause"
-        default: return nil
-        }
-        EventLog.log(event: "remote_set", fields: ["key": cmd.key, "value": cmd.rawValue])
-        let stored: String
-        switch cmd.key {
-        case "warning": stored = "\(settings.warningSeconds)s"
-        case "retries": stored = "\(settings.retries)"
-        case "timeout": stored = "\(settings.pageTimeoutSeconds)s"
-        case "batteryfloor": stored = "\(settings.batteryFloorPercent)%"
-        case "alarmseconds": stored = "\(settings.alarmSeconds)s"
-        case "idleguard": stored = "\(settings.idleGuardMinutes) min"
-        case "recordingminutes": stored = "\(settings.recordingMinutes) min"
-        case "lidangle": stored = "\(settings.lidCloseAngleDegrees)°"
-        case "unlockpause": stored = "\(settings.unlockPauseMinutes) min"
-        default: stored = cmd.rawValue
-        }
-        return UICopy.Notifications.remoteSettingSet(label: label, value: stored)
-    }
-
     // MARK: - Episode deadlines (§4)
 
     static func durationSecondsValue(_ d: Duration) -> Double {
@@ -2605,14 +1330,14 @@ enum RemoteHelp {
 
     /// In-process authority: ContinuousClock counts across system sleep,
     /// unlike DispatchTime. May be ≤ 0 (deadline genuinely reached).
-    private func remainingContinuous() -> Duration? {
+    func remainingContinuous() -> Duration? {
         episodeDeadlineContinuous.map { ContinuousClock.now.duration(to: $0) }
     }
 
     /// Cross-relaunch authority: clamp(wallDeadline − now, 0, duration) so
     /// a backwards wall-clock jump can never extend a cap past its nominal
     /// length; a forwards jump expires it immediately. Both logged.
-    private func effectiveRemaining() -> Duration? {
+    func effectiveRemaining() -> Duration? {
         guard let wall = episodeDeadlineWall else { return remainingContinuous() }
         let raw = wall.timeIntervalSinceNow
         let cap = episodeDurationSeconds ?? raw
@@ -2655,7 +1380,7 @@ enum RemoteHelp {
         scheduleWarningWork(episodeID: episodeID, after: .seconds(settings.warningSeconds))
     }
 
-    private func scheduleWarningWork(episodeID: String, after: Duration) {
+    func scheduleWarningWork(episodeID: String, after: Duration) {
         warningWork?.cancel()
         let gen = generation
         let work = DispatchWorkItem { [weak self] in
@@ -2679,7 +1404,7 @@ enum RemoteHelp {
     }
 
     @discardableResult
-    private func startSirenChecked(episodeID: String?) -> Bool {
+    func startSirenChecked(episodeID: String?) -> Bool {
         guard !dryRun else { return false } // selftest must never touch audio hardware
         let ok = alarm.startSiren()
         sirenDegraded = !ok && alarm.isSirenOn // audible but unverified route (dashboard surface)
@@ -2695,7 +1420,7 @@ enum RemoteHelp {
     /// deadline remains journal metadata only. This 5 s tick is the safety
     /// net: battery floor + a lock poll (the distributed unlock
     /// notification is the primary path; this covers it missing).
-    private func scheduleAlarmLimits(episodeID: String) {
+    func scheduleAlarmLimits(episodeID: String) {
         alarmWork?.cancel()
         alarmWork = nil
         if !dryRun, batteryTimer != nil, alarmTimerEpisodeID == episodeID { return } // already ticking for this episode (audit #2.7)
@@ -2735,7 +1460,7 @@ enum RemoteHelp {
         }
     }
 
-    private func enterAlarmingOrChimeEnd(episodeID: String) {
+    func enterAlarmingOrChimeEnd(episodeID: String) {
         guard state == .warning else { return }
         if settings.confirmBeforeSiren {
             // Confirm page in dryRun/chimeOnly too (fake detector in tests);
@@ -2869,14 +1594,14 @@ enum RemoteHelp {
 
     // MARK: - Finishing (§5 single idempotent cleanup)
 
-    private enum CleanupDestination { case sleep, idle }
+    enum CleanupDestination { case sleep, idle }
 
     /// The ONLY exit from an episode. Idempotent and stale-ID safe: a late
     /// completion from a dead episode can never tear down a live one.
     /// Order: guards → cancel timers → audio stop/restore → assertion
     /// release → selector-12/pmset release + read-back → journal clear →
     /// latch + destination. No early returns inside the sequence.
-    private func cleanup(episodeID: String, reason: String, destination: CleanupDestination) {
+    func cleanup(episodeID: String, reason: String, destination: CleanupDestination) {
         guard episodeID == self.episodeID else {
             EventLog.log(checkID: episodeID, event: "cleanup_stale_episode", fields: [
                 "current": self.episodeID ?? NSNull(),
@@ -3084,7 +1809,7 @@ enum RemoteHelp {
 
     // MARK: - Episode holds (§4, shared by wake / power / launch-resume)
 
-    private func reapplyEpisodeHolds(episodeID: String, event: String) {
+    func reapplyEpisodeHolds(episodeID: String, event: String) {
         guard self.episodeID == episodeID else { return }
         let ok = lid.reacquireIdleAssertionAfterWake(reason: "BAT episode \(episodeID) \(state.rawValue)")
         EventLog.log(checkID: episodeID, event: "idle_assertion_refreshed", fields: [
@@ -3105,160 +1830,6 @@ enum RemoteHelp {
                 "clamshellCausesSleep": lid.clamshellCausesSleep(), "reapplied": reapplied,
             ])
         }
-    }
-
-    // MARK: - Launch reconcile (§2)
-
-    private func adoptJournal(_ journal: EpisodeJournal) {
-        episodeID = journal.episodeID
-        episodeTrigger = journal.trigger
-        episodeStartedWall = journal.startedWall
-        lidClosedAtStart = journal.lidClosedAtStart
-        // Siren rule: restore the lid-close fact; a journal already in
-        // ALARMING legitimately passed the gate before the crash.
-        episodeLidCloseAttempted = journal.lidCloseAttempted ?? (journal.state == "ALARMING")
-        episodeLockConfirmed = journal.lockConfirmed
-        lockFallbackArmed = journal.lockFallbackArmed
-        episodeSavedAudio = journal.savedAudio
-        // The journal stores only the code's HASH: a relaunch can still
-        // validate a candidate (hash comparison) but cannot recover the
-        // plaintext code, so it is never written to disk.
-        currentRecordCode = nil
-        currentRecordCodeHash = journal.recordCodeHash
-        currentRecordCodeExpiresAt = journal.recordCodeExpiresAt.map { Date(timeIntervalSince1970: $0) }
-        episodeDeadlineWall = journal.deadlineWall
-        episodeDurationSeconds = journal.durationSeconds
-        episodeDeadlineContinuousSeconds = journal.deadlineContinuousSeconds
-        if let remaining = effectiveRemaining() {
-            episodeDeadlineContinuous = ContinuousClock.now + remaining
-        } else {
-            episodeDeadlineContinuous = nil
-        }
-    }
-
-    /// Journal savedAudio cannot be applied: AlarmPlayer has no
-    /// snapshot/restore-by-value API today. Logged, never silently dropped.
-    private func noteSavedAudioUnavailable(_ journal: EpisodeJournal) {
-        guard journal.savedAudio != nil else { return }
-        EventLog.log(checkID: journal.episodeID, event: "episode_recovered_audio_restore_unavailable", fields: [
-            "detail": "journal savedAudio present but AlarmPlayer exposes no restore-by-value API",
-        ])
-    }
-
-    /// Returns true when a persisted episode was handled (resumed or
-    /// terminated); false ⇒ missing/corrupt journal, caller runs the
-    /// existing launch behaviour. CHECKING recovery is terminal UNKNOWN —
-    /// never a siren, never a fresh BT page (§2 owner decision).
-    func reconcilePersistedEpisodeAtLaunch() -> Bool {
-        // §2 step 0: does the selector-12 bit survive process death?
-        EventLog.log(event: "clamshellCausesSleepAtLaunch", fields: ["causesSleep": lid.clamshellCausesSleep()])
-        let locked = currentLockState()
-        EventLog.log(event: "screen_lock_api_available", fields: ["available": locked != nil])
-        guard let journal = EpisodeJournalStore.read() else { return false }
-        let id = journal.episodeID
-
-        let age = Date().timeIntervalSince(journal.startedWall)
-        let watchdogApprox = max(30.0, Double(settings.retries * settings.pageTimeoutSeconds) + Double(max(0, settings.retries - 1) * 3) + 10.0)
-        if age > (journal.durationSeconds ?? 0) + watchdogApprox + 600 {
-            EventLog.log(checkID: id, event: "episode_journal_stale", fields: ["ageSeconds": age])
-        }
-
-        // Docked wins over every resume branch (§2 step 3).
-        if hasExternalDisplay() {
-            alarm.stopSiren()
-            noteSavedAudioUnavailable(journal)
-            _ = EpisodeJournalStore.clear(episodeID: id)
-            EventLog.log(checkID: id, event: "skipped_docked_recovered")
-            return true
-        }
-
-        adoptJournal(journal)
-        let expired = (effectiveRemaining() ?? .zero) <= .zero
-
-        switch journal.state {
-        case "CHECKING":
-            lastResult = CheckResult.unknown.rawValue
-            lastRSSI = "—"
-            lastCheckAt = Self.stamp()
-            EventLog.log(checkID: id, event: "episode_recovered_checking_unknown")
-            if !endSilentlySingleCondition(episodeID: id) {
-                if !dryRun { alarm.playChime() }
-                sendNotification(episodeID: id, kind: "unknown", enableSiren: false, generation: generation)
-                captureIncidentRecordingIfAvailable(episodeID: id)
-                approveIncidentRecording(episodeID: id)
-                cleanup(episodeID: id, reason: "recovered_checking_unknown",
-                        destination: lidClosedNow ? .sleep : .idle)
-            }
-        case "WARNING":
-            if locked == false {
-                EventLog.log(checkID: id, event: "episode_recovered_unlocked")
-                alarm.stopSiren()
-                noteSavedAudioUnavailable(journal)
-                cleanup(episodeID: id, reason: "recovered_unlocked", destination: .idle)
-                return true
-            }
-            acquireEpisodeAssertion(episodeID: id, state: "WARNING")
-            if lidClosedNow { reapplyEpisodeHolds(episodeID: id, event: "launch_reconcile") }
-            if locked == nil {
-                episodeLockConfirmed = nil
-                lockFallbackArmed = true
-            } else {
-                episodeLockConfirmed = true
-                lockFallbackArmed = false
-            }
-            state = .warning
-            if expired {
-                // Deadline passed while dead: expiry logic, fresh ALARMING
-                // deadline if siren mode — never restart WARNING (§2).
-                enterAlarmingOrChimeEnd(episodeID: id)
-            } else {
-                writeJournal(state: "WARNING")
-                let rem = remainingContinuous() ?? .zero
-                scheduleWarningWork(episodeID: id, after: rem)
-                EventLog.log(checkID: id, event: "episode_recovered_warning", fields: [
-                    "remainingSeconds": Self.durationSecondsValue(rem),
-                ])
-            }
-        case "ALARMING":
-            if locked == false {
-                EventLog.log(checkID: id, event: "episode_recovered_unlocked")
-                alarm.stopSiren()
-                noteSavedAudioUnavailable(journal)
-                cleanup(episodeID: id, reason: "recovered_unlocked", destination: .idle)
-                return true
-            }
-            // No siren time cap (owner requirement): an expired journal
-            // deadline must NOT stop a recovered alarm — resume below.
-            if locked == true, journal.lockFallbackArmed {
-                // Fresh locked read beats the journaled fallback (audit S9#4).
-                lockFallbackArmed = false
-                episodeLockConfirmed = true
-            }
-            if !lidClosedNow, locked == nil, journal.lockFallbackArmed {
-                alarm.stopSiren()
-                noteSavedAudioUnavailable(journal)
-                EventLog.log(checkID: id, event: "episode_recovered_lid_open_lock_unconfirmed")
-                cleanup(episodeID: id, reason: "recovered_lid_open_lock_unconfirmed", destination: .idle)
-                return true
-            }
-            // Resume siren (no time cap): journal rewritten before forcing audio.
-            acquireEpisodeAssertion(episodeID: id, state: "ALARMING")
-            if lidClosedNow { reapplyEpisodeHolds(episodeID: id, event: "launch_reconcile") }
-            state = .alarming
-            lastAlarmAt = Self.stamp()
-            writeJournal(state: "ALARMING")
-            noteSavedAudioUnavailable(journal)
-            if !dryRun { _ = startSirenChecked(episodeID: id) }
-            scheduleAlarmLimits(episodeID: id)
-            if let rem = remainingContinuous() {
-                EventLog.log(checkID: id, event: "episode_recovered_alarming", fields: [
-                    "remainingSeconds": Self.durationSecondsValue(rem),
-                ])
-            }
-        default:
-            return false // unreachable: EpisodeJournalStore.read validates state
-        }
-        return true
     }
 
     // MARK: - UI actions

@@ -304,7 +304,11 @@ final class DashboardPanelViewController: NSViewController {
         let midEpisode = engine.state == .warning || engine.state == .alarming
         checkPhoneButton.isEnabled = engine.state != .checking && !isCheckingPhoneManually && !midEpisode
         testAlertButton.isEnabled = !testAlertInFlight && !midEpisode
-        armButton.isEnabled = engine.state != .checking && engine.state != .recovering
+        // Arming before enrolment can never read as ARMED (the priority
+        // chain keeps NOT SET UP on top), so the primary must not invite
+        // it — the setup hint already points at Settings.
+        let enrolledForArm = !engine.settings.phoneAddress.trimmingCharacters(in: .whitespaces).isEmpty
+        armButton.isEnabled = engine.state != .checking && engine.state != .recovering && enrolledForArm
         snoozeButton.isEnabled = !(engine.state == .checking || engine.state == .recovering || midEpisode) && (engine.armed || engine.snoozed)
         snoozeButton.setAccessibilityHelp(engine.snoozed ? "Resume protection now." : "Pause protection for 1 hour.")
         armButton.keyEquivalent = midEpisode ? "\r" : "" // Return = Stop/Cancel only mid-episode
@@ -666,6 +670,7 @@ final class DashboardPanelViewController: NSViewController {
             }
         }
         pillSymbolView.contentTintColor = highContrast ? UITheme.labelColor : tint
+        Motion.iconSwapIn(pillSymbolView) // scale-in on glyph swap (transitions.dev #09, adapted)
     }
 
     // Measurements come from the resolved strings, not the labels:

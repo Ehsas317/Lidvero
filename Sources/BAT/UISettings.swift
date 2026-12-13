@@ -1178,7 +1178,7 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
             if smtp { activeNames.append(Notifier.shortName(.smtp)) }
             if telegram { activeNames.append(Notifier.shortName(.telegram)) }
             parts.append(UICopy.Guidance.activeMethods(activeNames.joined(separator: ", ")))
-            guidanceLabel.stringValue = parts.joined(separator: "\n")
+            guidanceLabel.stringValue = parts.joined(separator: "\n\n") // blank line between method paragraphs
         }
         if window?.isVisible == true, guidanceLabel.stringValue != lastGuidanceAnnounced {
             lastGuidanceAnnounced = guidanceLabel.stringValue

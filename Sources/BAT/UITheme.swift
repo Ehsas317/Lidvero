@@ -91,6 +91,16 @@ enum UITheme {
             ?? StatusStyle(text: "Idle", tint: .systemGreen, symbolName: "checkmark.shield.fill")
     }
 
+    /// Armed-aware variant: idle-but-not-armed reads grey with the outline
+    /// shield (mirrors the dashboard pill), never the armed green. This is
+    /// still the one state→style mapping; callers pass `engine.armed`.
+    static func statusStyle(for state: EngineState, armed: Bool) -> StatusStyle {
+        if state == .idle && !armed {
+            return StatusStyle(text: "Not armed", tint: .systemGray, symbolName: "shield")
+        }
+        return statusStyle(for: state)
+    }
+
     // MARK: Grouped-content styling
 
     /// Subtle rounded border + control background for grouped content.
@@ -218,8 +228,8 @@ enum UITheme {
     /// state). Default height 20 with full-round corners, like the current
     /// dashboard pill; sizing to content happens here, the caller may still
     /// set the frame afterwards (subviews autoresize).
-    static func statusPill(text: String, state: EngineState) -> NSView {
-        let style = statusStyle(for: state)
+    static func statusPill(text: String, state: EngineState, armed: Bool = true) -> NSView {
+        let style = statusStyle(for: state, armed: armed)
         let labelText = text.isEmpty ? style.text : text
 
         let label = NSTextField(labelWithString: labelText)

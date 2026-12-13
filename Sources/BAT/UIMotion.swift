@@ -215,6 +215,13 @@ enum Motion {
     /// pill block — `Motion.transitionState(to: pillText, tint: pillFill, in: pill)`
     /// (replaces `setText(pill, ...)` plus the inline `pillFill`
     /// CABasicAnimation) and likewise for `statusLabel`.
+    ///
+    /// Text-swap drift (transitions.dev #04 "Text states swap", adapted):
+    /// the old text also drifts up 4 pt as it dips and the new text settles
+    /// from 4 pt below — same ±4 pt / ease-in-out values; their 2 px blur
+    /// is dropped (a CIFilter on a text layer costs more than it reads at
+    /// pill size, and BAT's no-custom-chrome rule). Presentation-only:
+    /// layer transforms never touch the model frame `layout()` owns.
     static func transitionState(to text: String? = nil, tint: NSColor? = nil,
                                 in view: NSTextField, duration: Token = .standard) {
         if reducedMotionEnabled {
@@ -235,19 +242,70 @@ enum Motion {
             view.backgroundColor = tint
         }
         guard let text, view.stringValue != text else { return }
+        view.wantsLayer = true
+        let drift: CGFloat = 4 // transitions.dev --text-swap-translate-y
+        let exitDuration = duration.duration * 0.4
+        let enterDuration = duration.duration * 0.6
+        if let layer = view.layer {
+            let exit = CABasicAnimation(keyPath: "transform")
+            exit.fromValue = NSValue(caTransform3D: CATransform3DIdentity)
+            exit.toValue = NSValue(caTransform3D: CATransform3DMakeTranslation(0, drift, 0))
+            exit.duration = exitDuration
+            exit.timingFunction = easeInOut
+            exit.fillMode = .forwards
+            exit.isRemovedOnCompletion = false
+            layer.add(exit, forKey: "motion.textSwapExit")
+        }
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = duration.duration * 0.4
+            ctx.duration = exitDuration
             ctx.timingFunction = easeInOut
             view.animator().alphaValue = 0.3
         }, completionHandler: { [weak view] in
             guard let view else { return }
             view.stringValue = text
+            if let layer = view.layer {
+                layer.removeAnimation(forKey: "motion.textSwapExit")
+                let enter = CABasicAnimation(keyPath: "transform")
+                enter.fromValue = NSValue(caTransform3D: CATransform3DMakeTranslation(0, -drift, 0))
+                enter.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+                enter.duration = enterDuration
+                enter.timingFunction = easeInOut
+                layer.add(enter, forKey: "motion.textSwapEnter")
+            }
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = duration.duration * 0.6
+                ctx.duration = enterDuration
                 ctx.timingFunction = easeInOut
                 view.animator().alphaValue = 1
             }
         })
+    }
+
+    private static let iconSwapKey = "motion.iconSwap"
+
+    /// Scale-in for a swapped SF Symbol (transitions.dev #09 "Icon swap",
+    /// adapted): the new glyph grows 0.6 → 1.0 while fading in, ease-in-out
+    /// over `standard`. Their 0.25 start scale + 2 px blur are dropped — at
+    /// BAT's 12 pt pill glyph 0.25 reads as a smudge (their own CSS warns
+    /// scaling a rasterised icon up blurs); 0.6 keeps the glyph legible
+    /// throughout. Presentation-only; no-op under Reduce Motion.
+    /// Call site: `DashboardPanelViewController.setPillSymbol`.
+    static func iconSwapIn(_ imageView: NSImageView, duration: Token = .standard) {
+        guard !reducedMotionEnabled else { return }
+        imageView.wantsLayer = true
+        guard let layer = imageView.layer else { return }
+        let scale = CABasicAnimation(keyPath: "transform")
+        scale.fromValue = NSValue(caTransform3D: CATransform3DMakeScale(0.6, 0.6, 1))
+        scale.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+        scale.timingFunction = easeInOut
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0.3
+        fade.toValue = 1.0
+        fade.timingFunction = easeInOut
+        let group = CAAnimationGroup()
+        group.animations = [scale, fade]
+        group.duration = duration.duration
+        layer.removeAnimation(forKey: iconSwapKey)
+        layer.add(group, forKey: iconSwapKey)
     }
 
     // MARK: - Button press feedback

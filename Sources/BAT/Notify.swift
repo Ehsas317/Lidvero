@@ -647,6 +647,13 @@ enum Notifier {
     /// Shared Telegram token + chat guards for sendMessage / sendAudio /
     /// getUpdates. `error` is a sanitized, token-free message for callers
     /// that surface failures; polling callers ignore it and stay silent.
+    /// True only when a poll loop can succeed (token + chat configured).
+    /// Gates the poll task so an enabled-but-unconfigured method can't
+    /// spin the 2s-floor loop forever (energy audit #6).
+    static func telegramIsConfigured(settings: BATSettings) -> Bool {
+        telegramCredentials(settings: settings).token != nil
+    }
+
     private static func telegramCredentials(settings: BATSettings) -> (token: String?, chatID: String?, error: String?) {
         guard settings.notifyMethods.contains(.telegram) else { return (nil, nil, "Telegram not enabled") }
         // Token format: <numeric bot id>:<secret >=30 chars in [A-Za-z0-9_-]>.

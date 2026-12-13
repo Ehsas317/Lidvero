@@ -243,39 +243,46 @@ final class ImuSensor {
     private(set) var lastAccel: SIMD3<Double>?
     private(set) var lastGyro: SIMD3<Double>?
     private(set) var isAvailable = false
-    private var stream: SPUHIDStream?
+    private var accelStream: SPUHIDStream?
+    private var gyroStream: SPUHIDStream?
     private var wake: [SPUWake.Snapshot] = []
 
     func start() {
-        guard stream == nil else { return }
+        guard accelStream == nil, gyroStream == nil else { return }
         wake = SPUWake.enable()
-        let sensor = SPUHIDStream(name: "imu", match: [
+        // Two usage-scoped streams: a page-wide match also matched the
+        // als-temp sibling (usage 5), burning ~48 callbacks/s on a
+        // default-break (energy audit #2).
+        let accel = SPUHIDStream(name: "accel", match: [
             kIOHIDVendorIDKey as String: 0x05AC,
             kIOHIDProductIDKey as String: 0x8104,
             kIOHIDPrimaryUsagePageKey as String: 0xFF00,
+            kIOHIDPrimaryUsageKey as String: 3,
         ]) { [weak self] page, usage, bytes in
-            guard page == 0xFF00 else { return }
-            switch usage {
-            case 3:
-                guard let accel = SPUSensors.decodeAccel(bytes) else { return }
-                self?.lastAccel = accel
-                self?.onSample?(accel, self?.lastGyro ?? SIMD3(0, 0, 0))
-            case 9:
-                guard let gyro = SPUSensors.decodeGyro(bytes) else { return }
-                self?.lastGyro = gyro
-                self?.onSample?(self?.lastAccel ?? SIMD3(0, 0, 0), gyro)
-            default:
-                break
-            }
+            guard page == 0xFF00, usage == 3 else { return }
+            guard let value = SPUSensors.decodeAccel(bytes) else { return }
+            self?.lastAccel = value
+            self?.onSample?(value, self?.lastGyro ?? SIMD3(0, 0, 0))
         }
-        sensor.start()
-        stream = sensor
-        isAvailable = sensor.isAvailable
+        let gyro = SPUHIDStream(name: "gyro", match: [
+            kIOHIDVendorIDKey as String: 0x05AC,
+            kIOHIDProductIDKey as String: 0x8104,
+            kIOHIDPrimaryUsagePageKey as String: 0xFF00,
+            kIOHIDPrimaryUsageKey as String: 9,
+        ]) { [weak self] page, usage, bytes in
+            guard page == 0xFF00, usage == 9 else { return }
+            guard let value = SPUSensors.decodeGyro(bytes) else { return }
+            self?.lastGyro = value
+            self?.onSample?(self?.lastAccel ?? SIMD3(0, 0, 0), value)
+        }
+        accel.start(); gyro.start()
+        accelStream = accel; gyroStream = gyro
+        isAvailable = accel.isAvailable || gyro.isAvailable
     }
 
     func stop() {
-        stream?.stop()
-        stream = nil
+        accelStream?.stop(); accelStream = nil
+        gyroStream?.stop(); gyroStream = nil
         isAvailable = false
         lastAccel = nil
         lastGyro = nil

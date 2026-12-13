@@ -563,13 +563,13 @@ final class StateCardView: NSView {
 
         valueLabel.font = UITheme.cardValueFont
         valueLabel.textColor = UITheme.labelColor
-        valueLabel.lineBreakMode = .byTruncatingTail // ellipsis, never a silent clip
+        valueLabel.lineBreakMode = .byWordWrapping // full timestamp wraps to 2 lines
         valueLabel.maximumNumberOfLines = 2
 
         captionLabel.font = UITheme.captionFont
         captionLabel.textColor = UITheme.secondaryLabel
-        captionLabel.lineBreakMode = .byTruncatingTail // ellipsis, never a silent clip
-        captionLabel.maximumNumberOfLines = 2
+        captionLabel.lineBreakMode = .byWordWrapping
+        captionLabel.maximumNumberOfLines = 3 // recentSummary fits; no silent clip at supported widths
 
         let textStack = NSStackView(views: [titleLabel, valueLabel, captionLabel])
         textStack.orientation = .vertical
@@ -1005,7 +1005,7 @@ final class LogPanelWindowController: NSWindowController {
         let pillInfo = A11y.statusPillAccessibility(state: engine.state, armed: engine.armed)
         let pillText = (engine.snoozed && engine.state == .idle) ? UICopy.Dashboard.pillSnoozed : pillInfo.text
         pillSlot.subviews.forEach { $0.removeFromSuperview() }
-        let pill = UITheme.statusPill(text: pillText, state: engine.state)
+        let pill = UITheme.statusPill(text: pillText, state: engine.state, armed: engine.armed)
         pill.setContentHuggingPriority(.required, for: .horizontal)
         pill.setContentCompressionResistancePriority(.required, for: .horizontal)
         pillSlot.addSubview(pill)
@@ -1167,7 +1167,7 @@ extension LogPanelWindowController: NSTableViewDataSource, NSTableViewDelegate {
             let plainHeight = textHeight(item.plainText, font: UITheme.valueFont, width: availableWidth)
             let lineHeight = ("Ag" as NSString).size(withAttributes: [.font: UITheme.captionFont]).height
             let detailHeight = min(textHeight(item.detailText, font: UITheme.captionFont, width: availableWidth), lineHeight * 2 + UITheme.spacingXS)
-            return max(36, ceil(plainHeight + detailHeight + UITheme.spacingS * 2 + 2))
+            return max(36, ceil(plainHeight + detailHeight + UITheme.spacingS * 2 + UITheme.spacingXS))
         }
     }
 
@@ -1204,34 +1204,34 @@ extension LogPanelWindowController: NSTableViewDataSource, NSTableViewDelegate {
         detailLabel.maximumNumberOfLines = 2
         detailLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let textStack = NSStackView(views: [plainLabel, detailLabel])
-        textStack.identifier = NSUserInterfaceItemIdentifier("textStack")
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = UITheme.spacingXS
-        textStack.translatesAutoresizingMaskIntoConstraints = false
-        textStack.setContentHuggingPriority(.required, for: .vertical)
-
+        // Direct constraints instead of a nested NSStackView: inside a
+        // reused table cell the stack's labels drew with descender glyphs
+        // overlapping the following letter (a/g/p cases, both bitmap and
+        // composited captures) — direct pins render cleanly.
         cell.addSubview(timeLabel)
-        cell.addSubview(textStack)
+        cell.addSubview(plainLabel)
+        cell.addSubview(detailLabel)
         NSLayoutConstraint.activate([
             timeLabel.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: UITheme.spacingS),
             timeLabel.topAnchor.constraint(equalTo: cell.topAnchor, constant: UITheme.spacingS),
             timeLabel.widthAnchor.constraint(equalToConstant: 84),
 
-            textStack.leadingAnchor.constraint(equalTo: timeLabel.trailingAnchor, constant: UITheme.spacingS),
-            textStack.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -UITheme.spacingS),
-            textStack.topAnchor.constraint(equalTo: cell.topAnchor, constant: UITheme.spacingS),
-            textStack.bottomAnchor.constraint(lessThanOrEqualTo: cell.bottomAnchor, constant: -UITheme.spacingS),
+            plainLabel.leadingAnchor.constraint(equalTo: timeLabel.trailingAnchor, constant: UITheme.spacingS),
+            plainLabel.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -UITheme.spacingS),
+            plainLabel.topAnchor.constraint(equalTo: cell.topAnchor, constant: UITheme.spacingS),
+
+            detailLabel.leadingAnchor.constraint(equalTo: plainLabel.leadingAnchor),
+            detailLabel.trailingAnchor.constraint(equalTo: plainLabel.trailingAnchor),
+            detailLabel.topAnchor.constraint(equalTo: plainLabel.bottomAnchor, constant: UITheme.spacingXS),
+            detailLabel.bottomAnchor.constraint(lessThanOrEqualTo: cell.bottomAnchor, constant: -UITheme.spacingS),
         ])
         return cell
     }
 
     private func configure(cell: NSView, with item: LogEventRow, timeColumn: Bool) {
         guard let timeLabel = cell.subviews.first(where: { $0.identifier?.rawValue == "timeLabel" }) as? NSTextField,
-              let stack = cell.subviews.first(where: { $0.identifier?.rawValue == "textStack" }) as? NSStackView,
-              let plainLabel = stack.arrangedSubviews[safe: 0] as? NSTextField,
-              let detailLabel = stack.arrangedSubviews[safe: 1] as? NSTextField else { return }
+              let plainLabel = cell.subviews.first(where: { $0.identifier?.rawValue == "plainLabel" }) as? NSTextField,
+              let detailLabel = cell.subviews.first(where: { $0.identifier?.rawValue == "detailLabel" }) as? NSTextField else { return }
 
         if timeColumn {
             timeLabel.stringValue = item.timeText
