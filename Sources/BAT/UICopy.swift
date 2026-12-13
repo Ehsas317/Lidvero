@@ -196,7 +196,7 @@ enum UICopy {
         // Numeric fields
         static let triesPerCheckLabel = "Tries per check (1–5)"
         static let waitPerTryLabel = "Wait per try, seconds"
-        static let warningChimeLabel = "Warning chime length before the siren, seconds"
+        static let warningChimeLabel = "Warning time before the siren, seconds (0 = none)"
         static let stopSirenBelowBatteryLabel = "Battery % where BAT stops the siren and sleeps the Mac"
         static let idleCheckLabel = "Check the phone after this many idle minutes (0 = off)"
 

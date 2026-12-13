@@ -1175,6 +1175,23 @@ enum CLI {
                    "wrote=\(wrote) back=\(back?.episodeID ?? "nil")")
         }
 
+        // A29. Grace period off (owner, 2026-12-13): warningSeconds=0 makes
+        // the gate decision immediate — no warning window at all.
+        do {
+            let eZero = makeEngine([outcome(.notFound)])
+            var sZ = eZero.settings
+            sZ.warningSeconds = 0; sZ.alarmModeRaw = AlarmMode.siren.rawValue; sZ.confirmBeforeSiren = false
+            eZero.settings = sZ
+            eZero.lockStateProvider = { true }
+            eZero.lidClosedProvider = { true }
+            let chimeBefore = logEventCount("alarm_suppressed_chime_only")
+            eZero.handleLidClosed()
+            let fired = await poll(eZero, until: { _ in logEventCount("alarm_suppressed_chime_only") > chimeBefore }, timeout: 3)
+            expect("Zero grace: gate decision is immediate (no warning window)",
+                   fired, "state=\(eZero.state.rawValue)")
+            eZero.handleUnlock()
+        }
+
         // A9. Launch reconcile branches (pr-test audit): CHECKING is
         // terminal UNKNOWN (never a siren, never a fresh page); an expired
         // WARNING goes straight to the alarm/chime end (never restarts the

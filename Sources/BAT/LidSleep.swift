@@ -700,8 +700,6 @@ final class LidController {
     }
 
     @discardableResult
-    func lockScreenNow() -> Bool { Shell.runAsync("/usr/bin/pmset", ["displaysleepnow"]) }
-    @discardableResult
     func sleepNow() -> Bool { Shell.runAsync("/usr/bin/pmset", ["sleepnow"]) }
 }
 

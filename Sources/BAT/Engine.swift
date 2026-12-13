@@ -567,13 +567,15 @@ final class Engine {
     private func checkIdleGuard() {
         guard !dryRun, state == .idle, !lidClosedNow, !snoozed,
               settings.idleGuardMinutes > 0, !hasExternalDisplay() else { return }
+        // BAT never locks the screen itself (owner, 2026-12-13): it only
+        // re-checks once the owner/macOS already locked it.
+        guard currentLockState() == true else { return }
         // Global NSEvent monitors are permission-gated; if undelivered, lastInputAt
         // goes stale and would false-trigger. CGEventSource HID idle needs no monitor trust.
         let cgIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .null)
         let idleSeconds = min(Date().timeIntervalSince(lastInputAt), cgIdle > 0 ? cgIdle : .infinity)
         if idleSeconds > Double(settings.idleGuardMinutes * 60) {
             EventLog.log(event: "idle_guard_triggered", fields: ["idleSeconds": idleSeconds, "minutes": settings.idleGuardMinutes])
-            lid.lockScreenNow()
             runCheck(trigger: "idle_guard")
         }
     }
@@ -1616,7 +1618,7 @@ final class Engine {
 
     // MARK: - Check flow
 
-    /// Acquires the idle assertion BEFORE lockScreenNow()/the BT page (§1),
+    /// Acquires the idle assertion BEFORE the BT page (§1),
     /// snapshots the pre-episode audio baseline (AlarmPlayer exposes no
     /// snapshot API today, so `episodeSavedAudio` stays nil — see
     /// EpisodeJournal.swift), and writes the CHECKING journal (§2).
@@ -1687,7 +1689,8 @@ final class Engine {
         let episodeID = beginEpisode(trigger: trigger, watchdogSeconds: watchdogSeconds)
         state = .checking
         EventLog.log(checkID: episodeID, event: "check_started", fields: ["trigger": trigger])
-        if !dryRun, trigger == "lid_close" || trigger == "lid_angle_close" || trigger == "power_disconnect" || trigger == "idle_guard" { lid.lockScreenNow() }
+        // BAT never locks/displaysleeps the screen itself (owner, 2026-12-13):
+        // it only reacts to locks the owner/macOS already made.
 
         watchdogWork?.cancel()
         let wd = DispatchWorkItem { [weak self] in
@@ -2533,10 +2536,10 @@ final class Engine {
 
     private func enterWarning(episodeID: String) {
         state = .warning
-        if !dryRun { alarm.playChime() }
-        // §3 authoritative lock recheck (synchronous on MainActor; the
-        // displaysleepnow from CHECKING entry has had the page duration to
-        // settle). Unconfirmed ⇒ lid-open cancels this episode (fallback).
+        if !dryRun, settings.warningSeconds > 0 { alarm.playChime() } // grace off (0s) = no warning at all
+        // §3 authoritative lock recheck (synchronous on MainActor; the lid
+        // close / auto-lock has had the page duration to settle). Unconfirmed
+        // ⇒ lid-open cancels this episode (fallback).
         let locked = currentLockState()
         switch locked {
         case true:
@@ -2744,9 +2747,9 @@ final class Engine {
             cleanup(episodeID: episodeID, reason: "chime_only_end", destination: .sleep)
             return
         }
-        // Lock recheck at the alarming edge: BAT's own lockScreenNow
-        // (lid-close path) has had the whole warning window to take effect,
-        // so a lock confirmed by now disarms the lid-open fallback.
+        // Lock recheck at the alarming edge: the owner's lock (lid close /
+        // auto-lock) has had the whole warning window to take effect, so a
+        // lock confirmed by now disarms the lid-open fallback.
         let lockedNow = currentLockState()
         if lockedNow == true {
             episodeLockConfirmed = true

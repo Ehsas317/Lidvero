@@ -105,7 +105,7 @@ struct BATSettings {
 
     var retries: Int { get { typedInt("retries", default: 3, range: 1...5) } set { d.set(min(5, max(1, newValue)), forKey: "retries") } }
     var pageTimeoutSeconds: Int { get { typedInt("pageTimeout", default: 5, range: 1...10) } set { d.set(min(10, max(1, newValue)), forKey: "pageTimeout") } }
-    var warningSeconds: Int { get { typedInt("warningSeconds", default: 10, range: 0...300) } set { d.set(min(300, max(0, newValue)), forKey: "warningSeconds") } }
+    var warningSeconds: Int { get { typedInt("warningSeconds", default: 0, range: 0...300) } set { d.set(min(300, max(0, newValue)), forKey: "warningSeconds") } }
     var alarmSeconds: Int { get { typedInt("alarmSeconds", default: 180, range: 0...3600) } set { d.set(min(3600, max(0, newValue)), forKey: "alarmSeconds") } }
     var batteryFloorPercent: Int { get { typedInt("batteryFloor", default: 10, range: 0...100) } set { d.set(min(100, max(0, newValue)), forKey: "batteryFloor") } }
 
