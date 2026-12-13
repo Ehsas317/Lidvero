@@ -443,7 +443,7 @@ enum RemoteHelp {
 
     /// Applies a validated /set command. Values clamp in LidveroSettings'
     /// setters; the confirmation reports what is actually stored.
-    private func applySetCommand(_ cmd: Notifier.RemoteSetCommand) -> String? {
+    func applySetCommand(_ cmd: Notifier.RemoteSetCommand) -> String? { // internal: Engine+Control DEBUG plane drives it too
         guard let value = Int(cmd.rawValue) else { return nil }
         let label: String
         switch cmd.key {

@@ -271,6 +271,10 @@ final class Engine {
     private var unlockPollStreak = 0
     private var observerTokens: [NSObjectProtocol] = []
     private var inputMonitors: [Any] = []
+    /// DEBUG control plane (Engine+Control): observer token + last verb
+    /// reported as "lastVerb" in the status file.
+    var controlObserverToken: NSObjectProtocol?
+    var lastControlVerb = ""
 
     init(detector: PhoneDetector = BluetoothPageDetector(), dryRun: Bool = false) {
         self.detector = detector
@@ -319,6 +323,7 @@ final class Engine {
         lid.startObserving()
         lidClosedNow = lid.lidClosed()
 
+        installControlObserverIfEnabled() // DEBUG-only control plane; no-op in release (Engine+Control)
         // Unlock cancels CHECKING/WARNING/ALARMING (spec §5). Lid reopening does not.
         // The distributed name is forgeable by any local process: corroborate
         // via CGSession before ANY unlock effect (security audit F1) — a forged
@@ -470,6 +475,7 @@ final class Engine {
     func shutdown() {
         isShutdown = true
         started = false
+        removeControlObserver()
         // NOT cleanup (§5): journal is deliberately retained so the next
         // launch reconciles the interrupted episode (§2).
         alarm.stopSiren()
@@ -872,6 +878,25 @@ final class Engine {
 
     // MARK: - Check flow
 
+    /// Effective per-page seconds. The detector budgets a 20 s floor per
+    /// page: measured wall-clock on this stack is 15–20 s regardless of the
+    /// configured slots (audit #13, detector side). Watchdogs MUST use the
+    /// same reality floor — nominal seconds made the watchdog fire
+    /// mid-retry (38 s vs the detector's 85 s budget), ending absent-phone
+    /// episodes as UNKNOWN instead of NOT_FOUND (live-found 2026-12-13).
+    static func effectivePageSeconds(_ pageTimeoutSeconds: Int) -> Double {
+        max(Double(pageTimeoutSeconds), 20.0)
+    }
+
+    /// Watchdog deadline: per-address (retries × page + gaps + name-request
+    /// page) × address count + margin (min 30 s). Always exceeds the
+    /// detector's own budget for the same parameters (A36 pins this).
+    static func watchdogSeconds(retries: Int, pageTimeoutSeconds: Int, addressCount: Int) -> Double {
+        let eff = effectivePageSeconds(pageTimeoutSeconds)
+        let r = max(1, retries)
+        return max(30.0, Double(max(1, addressCount)) * (Double(r) * eff + Double(max(0, r - 1)) * 3 + eff) + 12.0)
+    }
+
     func runCheck(trigger: String) {
         generation += 1
         let gen = generation
@@ -879,7 +904,7 @@ final class Engine {
         // × address count + probes/margin (min 30 s). Must cover the
         // detector's worst case or a genuine absence reads UNKNOWN.
         let addressCount = max(1, settings.phoneAddress.components(separatedBy: CharacterSet(charactersIn: ",;")).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.count)
-        let watchdogSeconds = watchdogSecondsOverride ?? max(30.0, Double(addressCount) * (Double(settings.retries * settings.pageTimeoutSeconds) + Double(max(0, settings.retries - 1) * 3) + Double(settings.pageTimeoutSeconds)) + 12.0)
+        let watchdogSeconds = watchdogSecondsOverride ?? Self.watchdogSeconds(retries: settings.retries, pageTimeoutSeconds: settings.pageTimeoutSeconds, addressCount: addressCount)
         let episodeID = beginEpisode(trigger: trigger, watchdogSeconds: watchdogSeconds)
         state = .checking
         EventLog.log(checkID: episodeID, event: "check_started", fields: ["trigger": trigger])
@@ -1527,7 +1552,10 @@ final class Engine {
             // WARNING forever. On timeout proceed (fail-noisy) or terminate
             // per the unknownSirens policy.
             confirmWatchdogWork?.cancel()
-            let confirmBudget = max(15.0, Double(settings.pageTimeoutSeconds) * 2 + 12.0)
+            // Same reality floor as the main watchdog (detector confirm
+            // budget is eff-page + name allowance; nominal math fired at
+            // 22 s vs a 40 s detector budget — live-found 2026-12-13).
+            let confirmBudget = Self.watchdogSeconds(retries: 1, pageTimeoutSeconds: settings.pageTimeoutSeconds, addressCount: 1)
             let confirmWD = DispatchWorkItem { [weak self] in
                 Task { @MainActor in
                     guard let self, self.generation == gen, self.episodeID == episodeID, self.state == .warning else { return }

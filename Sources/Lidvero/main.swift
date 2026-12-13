@@ -18,6 +18,7 @@ enum CLI {
         case "uishot":
             MainActor.assumeIsolated { uishot(args) }
         case "install-hold": installHold()
+        case "control": control(args)
         case "-h", "--help", "help":
             print("""
             Lidvero — Mac-only lid-triggered anti-theft alarm (see README.md)
@@ -29,6 +30,7 @@ enum CLI {
               lidvero ssid                                   current Wi-Fi SSID/BSSID probe (spike)
               lidvero install-hold                             one-time admin prompt: sudoers rule for pmset disablesleep (lid-closed hold)
               lidvero lidangle                               print lid angle in degrees (sensor probe)
+              lidvero control <verb> [--wait <seconds>]      DEBUG control plane: post verb to a running DEBUG Lidvero (LIDVERO_CONTROL=1); verbs: status/check/arm/disarm/silence/snooze:<mins>/toggle:<signal>/set:<key>=<value>/lidclose/lidopen/unlock/siren
               lidvero uishot <file.png>                      render the dashboard popover offscreen (UI check)
             """)
             exit(0)
@@ -188,6 +190,53 @@ enum CLI {
             exit(0)
         }
         print("Lid angle sensor unavailable on this Mac (clamshell: \(closed ? "closed" : "open"))")
+        exit(1)
+    }
+
+    /// DEBUG control-plane poster. Works in ANY build — it only POSTs the
+    /// notification; a release app has no listener, so nothing happens there.
+    /// With --wait, polls the status file until its timestamp changes (or
+    /// timeout), prints the file, exits 0 on update / 1 on timeout. Deliberately
+    /// NOT gated on requireNoLiveInstance — a live DEBUG instance is the point.
+    private static func control(_ args: [String]) -> Never {
+        guard args.count > 1, !args[1].hasPrefix("--") else {
+            fputs("usage: lidvero control <verb> [--wait <seconds>]\n", stderr); exit(2)
+        }
+        let verb = args[1]
+        var waitSeconds: Double?
+        if let i = args.firstIndex(of: "--wait") {
+            guard i + 1 < args.count, let secs = Double(args[i + 1]) else {
+                fputs("usage: lidvero control <verb> [--wait <seconds>]\n", stderr); exit(2)
+            }
+            waitSeconds = max(0, secs)
+        }
+        let statusURL = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Application Support", isDirectory: true)
+            .appendingPathComponent("Lidvero", isDirectory: true)
+            .appendingPathComponent("control-status.json")
+        func statusTimestamp() -> String? {
+            guard let data = try? Data(contentsOf: statusURL),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+            return obj["timestamp"] as? String
+        }
+        let baseline = statusTimestamp()
+        DistributedNotificationCenter.default().postNotificationName(
+            NSNotification.Name("com.lidvero.control"), object: nil,
+            userInfo: ["command": verb], deliverImmediately: true)
+        guard let waitSeconds else { exit(0) }
+        let deadline = Date().addingTimeInterval(waitSeconds)
+        while Date() < deadline {
+            if let ts = statusTimestamp(), ts != baseline { break }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        let changed = statusTimestamp().map { $0 != baseline } ?? false
+        let text = (try? Data(contentsOf: statusURL)).flatMap { String(data: $0, encoding: .utf8) }
+        if changed {
+            if let text { print(text) }
+            exit(0)
+        }
+        fputs("control: no status update within \(waitSeconds)s — is a DEBUG Lidvero with LIDVERO_CONTROL=1 running?\n", stderr)
+        if let text { print(text) } // stale snapshot, for diagnosis
         exit(1)
     }
 
@@ -1724,6 +1773,35 @@ enum CLI {
                    "state=\(eT0.state.rawValue) calls=\(detT0?.calls ?? -1)")
         }
 
+        // A36. Watchdog reality floor (live-found 2026-12-13): detector budgets
+        // a 20s/page floor (measured wall-clock, audit #13) but the Engine
+        // watchdog used nominal seconds (38s < 85s budget) and fired mid-retry,
+        // ending absent-phone episodes as UNKNOWN. Watchdog must always exceed
+        // the detector's own budget for the same parameters.
+        do {
+            func detectorBudget(retries: Int, pageTimeoutSeconds: Int) -> Double {
+                let eff = max(Double(pageTimeoutSeconds), 20.0)
+                let total = max(1, retries)
+                return Double(total) * eff + 2.5 * Double(max(0, total - 1)) + eff
+            }
+            var ok = true
+            var detail = ""
+            for retries in 1...5 {
+                for timeout in [1, 5, 10, 30] {
+                    for addr in 1...3 {
+                        let wd = Engine.watchdogSeconds(retries: retries, pageTimeoutSeconds: timeout, addressCount: addr)
+                        let budget = detectorBudget(retries: retries, pageTimeoutSeconds: timeout)
+                        if wd < budget { ok = false; detail += "r\(retries)t\(timeout)a\(addr):wd=\(wd)<budget=\(budget) " }
+                    }
+                }
+            }
+            let pinned = Engine.watchdogSeconds(retries: 3, pageTimeoutSeconds: 5, addressCount: 1) == 98
+                && Engine.watchdogSeconds(retries: 1, pageTimeoutSeconds: 1, addressCount: 1) == 52
+                && Engine.watchdogSeconds(retries: 1, pageTimeoutSeconds: 30, addressCount: 1) == 72
+            expect("A36 watchdog exceeds detector budget at reality floor (20s/page)",
+                   ok && pinned, "detail=\(detail) pinned=\(pinned)")
+        }
+
         // A9. Launch reconcile branches (pr-test audit): CHECKING is
         // terminal UNKNOWN (never a siren, never a fresh page); an expired
         // WARNING goes straight to the alarm/chime end (never restarts the
@@ -2390,6 +2468,42 @@ enum CLI {
                        && mic?.value == UICopy.Dashboard.sensorOff
                        && camera?.value == UICopy.Dashboard.sensorOff,
                    "motion=\(motion?.value ?? "nil") light=\(light?.value ?? "nil") mic=\(mic?.value ?? "nil") camera=\(camera?.value ?? "nil")")
+        }
+
+        // A35. DEBUG control plane (Engine+Control): status dictionary shape
+        // and verb routing with the gate OFF (selftest never sets env — the
+        // handler's actions must still run; only the file write is gated).
+        do {
+            let eCtl = makeEngine([outcome(.found)])
+            let dict = eCtl.controlStatusDictionary()
+            let expectedKeys = ["state", "armed", "snoozed", "lastResult", "lastRSSI", "lastCheckAt",
+                                "lidClosed", "lidAngle", "trigger", "telegramOffset", "enabledSignals",
+                                "warningSeconds", "lidCloseAngleDegrees", "unlockPauseMinutes",
+                                "alarmModeRaw", "timestamp", "lastVerb"]
+            let missing = expectedKeys.filter { dict[$0] == nil }
+            expect("A35 control status: all keys present, fresh engine IDLE",
+                   missing.isEmpty && (dict["state"] as? String) == "IDLE"
+                       && (dict["armed"] as? Bool) == false
+                       && dict["lidAngle"] is NSNull
+                       && (dict["timestamp"] as? String)?.isEmpty == false,
+                   "missing=\(missing) state=\(dict["state"] ?? "nil")")
+            expect("A35 control status: serializes to JSON",
+                   (try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys])) != nil)
+            eCtl.handleControlCommand("set:warning=9999")
+            expect("A35 control set:warning=9999 clamps to 300",
+                   eCtl.settings.warningSeconds == 300, "warning=\(eCtl.settings.warningSeconds)")
+            eCtl.handleControlCommand("toggle:motion")
+            let motionOn = eCtl.settings.enabledSignals.contains(.motion)
+            eCtl.handleControlCommand("toggle:motion")
+            expect("A35 control toggle:motion flips signal",
+                   motionOn && !eCtl.settings.enabledSignals.contains(.motion),
+                   "signals=\(eCtl.settings.enabledSignals.map(\.rawValue))")
+            let unknownBefore = logEventCount("control_unknown_verb")
+            let stateBefore = eCtl.state
+            eCtl.handleControlCommand("bogusverb")
+            expect("A35 control bogus verb: no state change, logged",
+                   eCtl.state == stateBefore && logEventCount("control_unknown_verb") == unknownBefore + 1,
+                   "state=\(eCtl.state.rawValue) unknowns=\(logEventCount("control_unknown_verb") - unknownBefore)")
         }
 
         // A5. Cleanup idempotence / stale-ID: literal cleanup(episodeID:...) is private in
