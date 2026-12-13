@@ -40,7 +40,13 @@ final class SensorPanelView: NSView {
 
     /// Panel width: the dashboard content is 320 pt wide with 16 pt margins.
     static let panelWidth: CGFloat = 288
-    private static let rowHeight: CGFloat = 28
+    /// Two text lines (title row + detail) need more than the 28 pt a single
+    /// line would: measure the fonts instead of clipping descenders.
+    private static let rowHeight: CGFloat = {
+        func lineHeight(_ font: NSFont) -> CGFloat { font.ascender - font.descender + font.leading }
+        let titleLine = max(lineHeight(UITheme.rowLabelFont), lineHeight(UITheme.valueFont))
+        return max(28, ceil(titleLine + 1 + lineHeight(UITheme.captionFont)))
+    }()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -251,6 +257,7 @@ final class SensorPanelView: NSView {
         detail.font = UITheme.captionFont
         detail.textColor = UITheme.secondaryLabel
         detail.lineBreakMode = .byTruncatingTail
+        detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         detail.setAccessibilityElement(false)
 
         let titleRow = NSStackView(views: [title, value])

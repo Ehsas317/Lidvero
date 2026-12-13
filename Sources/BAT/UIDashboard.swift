@@ -640,13 +640,20 @@ final class DashboardPanelViewController: NSViewController {
 
     // MARK: - Layout (manual frames, top-down; height follows content)
 
-    private func measuredHeight(_ text: String, font: NSFont, width: CGFloat) -> CGFloat {
+    // Height AppKit will actually draw the text at. NSString boundingRect
+    // under-measures wrapping NSTextField labels by ~1pt per line (the
+    // cell's line height runs taller than font leading), so a 7-line caption
+    // overflowed 7pt into the phone line below it — found via `bat uishot`
+    // (2026-12-13). cellSize(forBounds:) is the cell's own measure, the same
+    // code path the draw uses. A scratch label keeps live texts (mid
+    // cross-fade) untouched.
+    private let measureLabel = NSTextField(wrappingLabelWithString: "")
+    private func fittedHeight(_ text: String, font: NSFont, width: CGFloat) -> CGFloat {
         guard !text.isEmpty else { return 0 }
-        let rect = (text as NSString).boundingRect(
-            with: NSSize(width: width, height: 2000),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: font])
-        return ceil(rect.height)
+        measureLabel.stringValue = text
+        measureLabel.font = font
+        let size = measureLabel.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 2000))
+        return ceil(size.height)
     }
 
     private func setPillSymbol(_ name: String, tint: NSColor, highContrast: Bool) {
@@ -674,15 +681,15 @@ final class DashboardPanelViewController: NSViewController {
             .size(withAttributes: [.font: UITheme.pillFont]).width)
         let pillWidth = max(72, UITheme.spacingS * 2 + 12 + UITheme.spacingXS + pillTextWidth)
 
-        let protectionHeight = measuredHeight(r.protectionText,
-                                              font: UITheme.valueFont, width: contentWidth)
-        let captionHeight = measuredHeight(r.captionTexts.joined(separator: "\n"),
-                                           font: UITheme.captionFont, width: contentWidth)
-        let phoneHeight = measuredHeight(r.phoneText,
-                                         font: UITheme.valueFont, width: contentWidth)
-        let alertsHeight = measuredHeight(testAlertInFlight
+        let protectionHeight = fittedHeight(r.protectionText,
+                                            font: UITheme.valueFont, width: contentWidth)
+        let captionHeight = fittedHeight(r.captionTexts.joined(separator: "\n"),
+                                         font: UITheme.captionFont, width: contentWidth)
+        let phoneHeight = fittedHeight(r.phoneText,
+                                       font: UITheme.valueFont, width: contentWidth)
+        let alertsHeight = fittedHeight(testAlertInFlight
                                             ? UICopy.Dashboard.sendingTestAlert : r.alertsText,
-                                          font: UITheme.captionFont, width: contentWidth)
+                                        font: UITheme.captionFont, width: contentWidth)
 
         for button in allButtons {
             button.sizeToFit()

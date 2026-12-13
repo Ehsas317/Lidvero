@@ -15,6 +15,8 @@ enum CLI {
         case "status": status()
         case "ssid": ssid()
         case "lidangle": lidAngleCLI()
+        case "uishot":
+            MainActor.assumeIsolated { uishot(args) }
         case "install-hold": installHold()
         case "-h", "--help", "help":
             print("""
@@ -27,6 +29,7 @@ enum CLI {
               bat ssid                                   current Wi-Fi SSID/BSSID probe (spike)
               bat install-hold                             one-time admin prompt: sudoers rule for pmset disablesleep (lid-closed hold)
               bat lidangle                               print lid angle in degrees (sensor probe)
+              bat uishot <file.png>                      render the dashboard popover offscreen (UI check)
             """)
             exit(0)
         default:
@@ -177,6 +180,93 @@ enum CLI {
         }
         print("Lid angle sensor unavailable on this Mac (clamshell: \(closed ? "closed" : "open"))")
         exit(1)
+    }
+
+    /// Renders the dashboard popover offscreen to a PNG so the UI can be
+    /// checked without clicking the menu bar item. Read-only: the optional
+    /// sensors are started (they only read hardware) and the settings go to
+    /// an isolated defaults suite, so the owner's configuration is untouched.
+    @MainActor
+    private static func uishot(_ args: [String]) -> Never {
+        guard args.count > 1 else {
+            fputs("usage: bat uishot <file.png>\n", stderr)
+            exit(2)
+        }
+        let path = args[1]
+        BATSettings.forcedSuiteName = "com.bat.uitest"
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+
+        let engine = Engine(detector: FakeDetector([]), dryRun: false)
+        var settings = BATSettings()
+        settings.enabledSignals = [.motion, .imu, .light, .microphone, .camera]
+        engine.settings = settings
+        engine.reconcileSensors()
+
+        let controller = DashboardPanelViewController.make(engine: engine,
+                                                          onOpenSettings: {},
+                                                          onOpenLog: {})
+        controller.loadView()
+        controller.viewDidLoad()
+        // Let the sensors deliver a first reading (CMA ~1/s, ALS ~10/s).
+        let deadline = Date().addingTimeInterval(2.5)
+        while Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        controller.refresh()
+        let view = controller.view
+        let size = NSSize(width: 320, height: controller.preferredContentSize.height)
+
+        // Capture through a REAL window: bitmap-caching a windowless view
+        // drops button titles and pill text (cells only fully draw in a
+        // display pass), which made the first harness shots lie.
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        // A hand-rolled NSApp that never ran defaults windows to Aqua even
+        // on a Dark system (labels would draw black-on-black). Match the
+        // system's real appearance from the global defaults instead.
+        let systemDark = UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
+        window.appearance = NSAppearance(named: systemDark ? .darkAqua : .aqua)
+        window.backgroundColor = .windowBackgroundColor
+        window.contentView = view
+        // The popover draws its own material in production; the harness
+        // captures only the content view, so give it a background or
+        // light-mode labels vanish against transparency.
+        view.wantsLayer = true
+        view.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        view.frame = NSRect(origin: .zero, size: size)
+        window.orderFront(nil)
+        // Spin the run loop so the window gets a genuine display pass and
+        // any cross-fade from refresh() completes before the capture.
+        let displayDeadline = Date().addingTimeInterval(0.6)
+        while Date() < displayDeadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        view.displayIfNeeded()
+        for label in [controller.protectionLabel, controller.captionLabel, controller.phoneLabel, controller.alertsLabel] {
+            print("frame=\(label.frame) lines=\(label.stringValue.components(separatedBy: "\n").count) text=\(label.stringValue.prefix(40))")
+        }
+        print("sensorPanel frame=\(controller.sensorPanel.frame) intrinsic=\(controller.sensorPanel.intrinsicContentSize)")
+        print("armButton title=\(controller.armButton.title) frame=\(controller.armButton.frame)")
+
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+            fputs("could not create a bitmap for the dashboard view\n", stderr)
+            exit(1)
+        }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        window.close()
+        guard let data = rep.representation(using: .png, properties: [:]) else {
+            fputs("could not encode the dashboard view as PNG\n", stderr)
+            exit(1)
+        }
+        do {
+            try data.write(to: URL(fileURLWithPath: path))
+            print("Dashboard PNG: \(path) (\(Int(size.width))x\(Int(size.height)))")
+            exit(0)
+        } catch {
+            fputs("could not write \(path): \(error)\n", stderr)
+            exit(1)
+        }
     }
 
     // MARK: Simulated state-machine tests (spec §10) — fake detector, no hardware touched
