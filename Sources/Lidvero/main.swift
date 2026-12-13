@@ -847,7 +847,8 @@ enum CLI {
             let chat: [String: Any] = ["id": NSNumber(value: 1742332316), "type": "private"]
             func messageUpdate(_ id: Int, _ text: String, _ date: TimeInterval, _ chatDict: [String: Any]) -> [String: Any] {
                 ["update_id": NSNumber(value: id),
-                 "message": ["chat": chatDict, "text": text, "date": NSNumber(value: date), "message_id": NSNumber(value: 9)]]
+                 "message": ["chat": chatDict, "text": text, "date": NSNumber(value: date), "message_id": NSNumber(value: 9),
+                             "from": ["id": NSNumber(value: 1742332316)]]]
             }
             let m1 = Notifier.parseTelegramUpdate(messageUpdate(5, "/status", now - 10, chat), configuredChatID: "1742332316", now: now)
             var cmdText = ""
@@ -855,6 +856,7 @@ enum CLI {
             expect("Parser: whitelisted message becomes a command", cmdText == "/status", "got \(cmdText)")
             let cbUpdate: [String: Any] = ["update_id": NSNumber(value: 6),
                 "callback_query": ["id": "q1", "data": "act:silence",
+                                   "from": ["id": NSNumber(value: 1742332316)],
                                    "message": ["chat": chat, "message_id": NSNumber(value: 12)]]]
             let m2 = Notifier.parseTelegramUpdate(cbUpdate, configuredChatID: "1742332316", now: now)
             var cbData = ""
@@ -869,6 +871,23 @@ enum CLI {
                    Notifier.parseTelegramUpdate(messageUpdate(8, "/arm", now - 5, groupChat), configuredChatID: "1742332316", now: now) == nil)
             expect("Parser: stale message rejected",
                    Notifier.parseTelegramUpdate(messageUpdate(9, "/arm", now - 601, chat), configuredChatID: "1742332316", now: now) == nil)
+        }
+        do { // F6: sender binding — from.id must equal the configured chat ID (both shapes)
+            let now: TimeInterval = 1_800_000_000
+            let chat: [String: Any] = ["id": NSNumber(value: 1742332316), "type": "private"]
+            let wrongFrom: [String: Any] = ["id": NSNumber(value: 999)]
+            let msgWrongSender: [String: Any] = ["update_id": NSNumber(value: 71),
+                "message": ["chat": chat, "text": "/arm", "date": NSNumber(value: now - 5), "message_id": NSNumber(value: 9), "from": wrongFrom]]
+            let msgNoSender: [String: Any] = ["update_id": NSNumber(value: 72),
+                "message": ["chat": chat, "text": "/arm", "date": NSNumber(value: now - 5), "message_id": NSNumber(value: 9)]]
+            let cbWrongSender: [String: Any] = ["update_id": NSNumber(value: 73),
+                "callback_query": ["id": "q6", "data": "act:arm", "from": wrongFrom,
+                                   "message": ["chat": chat, "message_id": NSNumber(value: 12)]]]
+            let cfg = "1742332316"
+            expect("F6 wrong from.id rejected (message + callback), missing from.id rejected",
+                   Notifier.parseTelegramUpdate(msgWrongSender, configuredChatID: cfg, now: now) == nil
+                       && Notifier.parseTelegramUpdate(cbWrongSender, configuredChatID: cfg, now: now) == nil
+                       && Notifier.parseTelegramUpdate(msgNoSender, configuredChatID: cfg, now: now) == nil)
         }
         do {
             typealias A = Notifier.RemoteAction
@@ -885,10 +904,18 @@ enum CLI {
                 ("tog:confirmbefore", .toggleConfirmBeforeSiren),
                 ("tog:powerdisconnect", .toggleCheckOnPowerDisconnect),
                 ("tog:lanprobe", .toggleLanProbe), ("tog:usbprobe", .toggleUsbProbe),
+                // F4 togset set-to-value (desired captured at render time)
+                ("togset:motion:1", .setSignal(.motion, on: true)), ("togset:imu:0", .setSignal(.imu, on: false)),
+                ("togset:diskAttach:1", .setSignal(.diskAttach, on: true)),
+                ("togset:recording:0", .setRecording(false)), ("togset:confirmbefore:1", .setConfirmBeforeSiren(true)),
+                ("togset:powerdisconnect:1", .setCheckOnPowerDisconnect(true)),
+                ("togset:lanprobe:0", .setLanProbe(false)), ("togset:usbprobe:1", .setUsbProbe(true)),
+                ("togset:motion:2", nil), ("togset:bogus:1", nil), ("togset:motion", nil),
+                ("togset:unknownsirens:1", nil), ("togset:motion:", nil), ("togset:motion:1:1", nil),
                 ("bogus", nil), ("act:", nil), ("tog:bogus", nil), ("", nil),
             ]
             let bad = cases.filter { Notifier.remoteAction(fromCallbackData: $0.0) != $0.1 }
-            expect("Callback-data mapping (21 valid cases, deleted toggle nil)", bad.isEmpty, "bad=\(bad.map(\.0))")
+            expect("Callback-data mapping (21 legacy + 8 togset valid, deleted/malformed nil)", bad.isEmpty, "bad=\(bad.map(\.0))")
         }
         do {
             func datas(_ kb: [[Notifier.TelegramButton]]) -> [String] { kb.flatMap { $0.map(\.data) } }
@@ -908,19 +935,21 @@ enum CLI {
                    "datas=\(snoozedKb)")
             let sensorsKb = Notifier.sensorsKeyboard(enabled: [.motion])
             let sDatas = datas(sensorsKb)
-            let motionBtn = sensorsKb.flatMap { $0 }.first { $0.data == "tog:motion" }
-            let imuBtn = sensorsKb.flatMap { $0 }.first { $0.data == "tog:imu" }
-            expect("Sensors keyboard: every signal toggleable, labels show state",
-                   sDatas.contains("tog:imu") && sDatas.contains("tog:camera") && sDatas.contains("tog:microphone")
+            let motionBtn = sensorsKb.flatMap { $0 }.first { $0.data == "togset:motion:0" }
+            let imuBtn = sensorsKb.flatMap { $0 }.first { $0.data == "togset:imu:1" }
+            expect("Sensors keyboard: togset set-to-value data (!current), labels show state",
+                   sDatas.contains("togset:imu:1") && sDatas.contains("togset:camera:1") && sDatas.contains("togset:microphone:1")
+                       && !sDatas.contains(where: { $0.hasPrefix("tog:") })
                        && (motionBtn?.text.hasSuffix("on") ?? false) && (imuBtn?.text.hasSuffix("off") ?? false),
-                   "motion=\(motionBtn?.text ?? "nil") imu=\(imuBtn?.text ?? "nil")")
+                   "motion=\(motionBtn?.text ?? "nil") imu=\(imuBtn?.text ?? "nil") datas=\(sDatas)")
             let setDatas = datas(Notifier.settingsKeyboard(recording: true,
                                                            confirmBeforeSiren: true, checkOnPowerDisconnect: true,
                                                            lanProbe: false, usbProbe: false))
-            expect("Settings keyboard: all five boolean toggles present, deleted toggle absent",
-                   setDatas.contains("tog:recording") && !setDatas.contains("tog:unknownsirens")
-                       && setDatas.contains("tog:confirmbefore") && setDatas.contains("tog:powerdisconnect")
-                       && setDatas.contains("tog:lanprobe") && setDatas.contains("tog:usbprobe"),
+            expect("Settings keyboard: togset data with desired=!current, deleted toggle absent",
+                   setDatas.contains("togset:recording:0") && !setDatas.contains("togset:unknownsirens:1")
+                       && setDatas.contains("togset:confirmbefore:0") && setDatas.contains("togset:powerdisconnect:0")
+                       && setDatas.contains("togset:lanprobe:1") && setDatas.contains("togset:usbprobe:1")
+                       && !setDatas.contains(where: { $0.hasPrefix("tog:") }),
                    "datas=\(setDatas)")
         }
         do {
@@ -1449,6 +1478,41 @@ enum CLI {
                    timedOut && idleH && logEventCount("alarm_suppressed_chime_only") == chimeB3,
                    "state=\(eHang.state.rawValue)")
         }
+        do { // F9: peek-flap during an in-flight confirm must not cancel+restart the page
+            final class SlowConfirmFake: PhoneDetector, @unchecked Sendable {
+                private let lock = NSLock()
+                private var n = 0
+                var calls: Int { lock.withLock { n } }
+                func checkOnce(address: String, timeoutSlots: UInt16, allowAlreadyConnected: Bool) -> CheckOutcome {
+                    let call = lock.withLock { n += 1; return n }
+                    if call > 1 { Thread.sleep(forTimeInterval: 0.8) } // confirm page in flight
+                    return .init(result: .notFound, rssi: nil, attempts: 1, elapsed: 0.05, detail: "fake")
+                }
+                func checkWithRetries(address: String, retries: Int, timeoutSlots: UInt16, allowAlreadyConnected: Bool) -> CheckOutcome {
+                    checkOnce(address: address, timeoutSlots: timeoutSlots, allowAlreadyConnected: allowAlreadyConnected)
+                }
+            }
+            let fake9 = SlowConfirmFake()
+            let e9 = makeEngine([])
+            e9.detector = fake9
+            var s9 = e9.settings; s9.warningSeconds = 30; s9.alarmModeRaw = AlarmMode.siren.rawValue; s9.confirmBeforeSiren = true; e9.settings = s9
+            e9.lockStateProvider = { true }
+            e9.lidClosedProvider = { true }
+            let chime9B = logEventCount("alarm_suppressed_chime_only")
+            let already9B = logEventCount("confirm_already_running")
+            e9.handleLidClosed()
+            _ = await poll(e9, until: { $0 == .warning }, timeout: 3)
+            e9.handleLidAnglePeek(degrees: 40) // first peek starts the confirm page
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            for _ in 0..<3 { // flap ×3: must log-only, the in-flight page completes
+                e9.handleLidAnglePeek(degrees: 40)
+                try? await Task.sleep(nanoseconds: 150_000_000)
+            }
+            let proceeded9 = await poll(e9, until: { _ in logEventCount("alarm_suppressed_chime_only") > chime9B }, timeout: 6)
+            expect("F9 peek flaps during confirm: exactly 1 confirm page, terminal on schedule",
+                   proceeded9 && fake9.calls == 2 && logEventCount("confirm_already_running") == already9B + 3,
+                   "proceeded=\(proceeded9) calls=\(fake9.calls) alreadyRunning=\(logEventCount("confirm_already_running") - already9B) state=\(e9.state.rawValue)")
+        }
         do { // S11: confirm-side LAN fusion parity with main check
             let eF11 = makeEngine([outcome(.notFound), outcome(.notFound)])
             var sF11 = eF11.settings; sF11.lanProbeEnabled = true; sF11.confirmBeforeSiren = true; sF11.warningSeconds = 1; eF11.settings = sF11
@@ -1590,6 +1654,7 @@ enum CLI {
             func cbUpdate(_ chatDict: [String: Any]) -> [String: Any] {
                 ["update_id": NSNumber(value: 42),
                  "callback_query": ["id": "q9", "data": "act:arm",
+                                    "from": ["id": NSNumber(value: 1742332316)],
                                     "message": ["chat": chatDict, "message_id": NSNumber(value: 3)]]]
             }
             let foreign: [String: Any] = ["id": NSNumber(value: 999), "type": "private"]
@@ -1603,7 +1668,8 @@ enum CLI {
             let chat: [String: Any] = ["id": NSNumber(value: 1742332316), "type": "private"]
             func msg(_ date: TimeInterval) -> [String: Any] {
                 ["update_id": NSNumber(value: 7),
-                 "message": ["chat": chat, "text": "/status", "date": NSNumber(value: date), "message_id": NSNumber(value: 1)]]
+                 "message": ["chat": chat, "text": "/status", "date": NSNumber(value: date), "message_id": NSNumber(value: 1),
+                             "from": ["id": NSNumber(value: 1742332316)]]]
             }
             func isCmd(_ d: [String: Any]) -> Bool {
                 if case .command? = Notifier.parseTelegramUpdate(d, configuredChatID: "1742332316", now: nowT) { return true }
@@ -1704,13 +1770,18 @@ enum CLI {
             expect("S27 expired unlock pause no longer suppresses", passed, "state=\(ePx.state.rawValue)")
             ePx.handleUnlock()
         }
-        do { // S29b: safety-key toggle flips reach persisted settings (deleted toggle inert)
+        do { // S29b/F4: togset sets an absolute value (replay stays); legacy tog: still flips; deleted toggle inert
             let eTg = makeEngine([])
             let beforeC = eTg.settings.confirmBeforeSiren
-            eTg.handleRemoteCallback(Notifier.RemoteCallback(queryID: "qt2", data: "tog:confirmbefore", messageID: 5, updateID: 202))
-            let flippedC = eTg.settings.confirmBeforeSiren == !beforeC
-            expect("S29b confirm toggle flips persisted setting",
-                   flippedC, "confirm=\(beforeC)->\(eTg.settings.confirmBeforeSiren)")
+            let desired = beforeC ? "togset:confirmbefore:0" : "togset:confirmbefore:1"
+            eTg.handleRemoteCallback(Notifier.RemoteCallback(queryID: "qt2", data: desired, messageID: 5, updateID: 202))
+            let setC = eTg.settings.confirmBeforeSiren == !beforeC
+            eTg.handleRemoteCallback(Notifier.RemoteCallback(queryID: "qt2b", data: desired, messageID: 5, updateID: 204))
+            let stayedC = eTg.settings.confirmBeforeSiren == !beforeC
+            eTg.handleRemoteCallback(Notifier.RemoteCallback(queryID: "qt2c", data: "tog:confirmbefore", messageID: 5, updateID: 205))
+            let legacyFlippedC = eTg.settings.confirmBeforeSiren == beforeC
+            expect("S29b togset sets absolute confirm value (replay stays), legacy tog: flips",
+                   setC && stayedC && legacyFlippedC, "confirm=\(beforeC)->\(eTg.settings.confirmBeforeSiren)")
             let stateBeforeDeleted = eTg.state
             eTg.handleRemoteCallback(Notifier.RemoteCallback(queryID: "qt3", data: "tog:unknownsirens", messageID: 5, updateID: 203))
             expect("S29b deleted tog:unknownsirens callback is inert",
@@ -1779,6 +1850,87 @@ enum CLI {
                    "state=\(e.state.rawValue)")
             EpisodeJournalStore.fileURLOverride = journalOverrideURL
         }
+        do { // F3: recovered ALARMING/WARNING journal re-pages before any siren (flag forces confirm)
+            func f3Journal(_ state: String, expired: Bool) -> EpisodeJournal {
+                EpisodeJournal(
+                    version: 1, episodeID: "f3-\(UUID().uuidString)", state: state, trigger: "lid_close",
+                    startedWall: Date().addingTimeInterval(expired ? -120 : -10),
+                    deadlineWall: Date().addingTimeInterval(expired ? -10 : 50),
+                    durationSeconds: 60, deadlineContinuousSeconds: 0, lockConfirmed: true,
+                    lockFallbackArmed: false, savedAudio: nil, lidClosedAtStart: true, lidCloseAttempted: true)
+            }
+            func f3Engine(_ script: [CheckOutcome]) -> Engine {
+                let e = makeEngine(script)
+                var s = e.settings; s.confirmBeforeSiren = false; s.alarmModeRaw = AlarmMode.siren.rawValue; e.settings = s
+                e.lockStateProvider = { true }
+                e.lidClosedProvider = { true }
+                return e
+            }
+            do { // crafted ALARMING + FOUND re-page cancels, never sirens
+                EpisodeJournalStore.fileURLOverride = waveFile; resetWaveJournal()
+                let e = f3Engine([outcome(.found)])
+                _ = EpisodeJournalStore.write(f3Journal("ALARMING", expired: false))
+                let foundB = logEventCount("confirm_found"); let sirenB = logEventCount("siren_started")
+                let handled = e.reconcilePersistedEpisodeAtLaunch()
+                let idle = await poll(e) { $0 == .idle }
+                expect("F3 crafted ALARMING + FOUND re-page -> idle, journal cleared, no siren",
+                       handled && idle && EpisodeJournalStore.read() == nil
+                           && logEventCount("confirm_found") > foundB && logEventCount("siren_started") == sirenB,
+                       "state=\(e.state.rawValue) calls=\((e.detector as? FakeDetector)?.calls ?? -1)")
+                EpisodeJournalStore.fileURLOverride = journalOverrideURL
+            }
+            do { // crafted ALARMING + NOT_FOUND proceeds after confirm (dryRun: proceed = chime-suppressed log)
+                EpisodeJournalStore.fileURLOverride = waveFile; resetWaveJournal()
+                let e = f3Engine([outcome(.notFound)])
+                _ = EpisodeJournalStore.write(f3Journal("ALARMING", expired: false))
+                let chimeB = logEventCount("alarm_suppressed_chime_only"); let nfB = logEventCount("confirm_not_found")
+                _ = e.reconcilePersistedEpisodeAtLaunch()
+                let proceeded = await poll(e, until: { _ in logEventCount("alarm_suppressed_chime_only") > chimeB }, timeout: 5)
+                expect("F3 crafted ALARMING + NOT_FOUND proceeds after confirm",
+                       proceeded && logEventCount("confirm_not_found") > nfB,
+                       "state=\(e.state.rawValue)")
+                EpisodeJournalStore.fileURLOverride = journalOverrideURL
+            }
+            do { // crafted ALARMING + UNKNOWN proceeds (fail-noisy exception; classic suppress-all unchanged)
+                EpisodeJournalStore.fileURLOverride = waveFile; resetWaveJournal()
+                let e = f3Engine([outcome(.unknown)])
+                _ = EpisodeJournalStore.write(f3Journal("ALARMING", expired: false))
+                let chimeB = logEventCount("alarm_suppressed_chime_only"); let suppB = logEventCount("confirm_unknown_suppressed")
+                _ = e.reconcilePersistedEpisodeAtLaunch()
+                let proceeded = await poll(e, until: { _ in logEventCount("alarm_suppressed_chime_only") > chimeB }, timeout: 5)
+                expect("F3 crafted ALARMING + UNKNOWN proceeds (fail-noisy), no suppress log",
+                       proceeded && logEventCount("confirm_unknown_suppressed") == suppB,
+                       "state=\(e.state.rawValue)")
+                EpisodeJournalStore.fileURLOverride = journalOverrideURL
+            }
+            do { // crafted expired WARNING, confirm setting OFF + FOUND -> flag forces confirm, no siren
+                EpisodeJournalStore.fileURLOverride = waveFile; resetWaveJournal()
+                let e = f3Engine([outcome(.found)])
+                _ = EpisodeJournalStore.write(f3Journal("WARNING", expired: true))
+                let chimeB = logEventCount("alarm_suppressed_chime_only"); let foundB = logEventCount("confirm_found")
+                _ = e.reconcilePersistedEpisodeAtLaunch()
+                let idle = await poll(e) { $0 == .idle }
+                expect("F3 crafted expired WARNING (confirm off) + FOUND -> no siren",
+                       idle && EpisodeJournalStore.read() == nil
+                           && logEventCount("alarm_suppressed_chime_only") == chimeB && logEventCount("confirm_found") > foundB,
+                       "state=\(e.state.rawValue)")
+                EpisodeJournalStore.fileURLOverride = journalOverrideURL
+            }
+            do { // journal reads WARNING while the re-page confirm is pending (slow fake)
+                EpisodeJournalStore.fileURLOverride = waveFile; resetWaveJournal()
+                let e = f3Engine([])
+                e.detector = SlowFake()
+                _ = EpisodeJournalStore.write(f3Journal("ALARMING", expired: false))
+                _ = e.reconcilePersistedEpisodeAtLaunch()
+                let sawWarning = await poll(e, until: { $0 == .warning }, timeout: 3)
+                let journalState = EpisodeJournalStore.read()?.state
+                let idle = await poll(e) { $0 == .idle }
+                expect("F3 journal shows WARNING while re-page pending",
+                       sawWarning && journalState == "WARNING" && idle,
+                       "journal=\(journalState ?? "nil") state=\(e.state.rawValue)")
+                EpisodeJournalStore.fileURLOverride = journalOverrideURL
+            }
+        }
         do { // RT5: unlock inside post-wake grace during CHECKING is ignored
             let e = makeEngine([]); e.detector = SlowFake()
             e.handleWake()
@@ -1808,6 +1960,36 @@ enum CLI {
             eD.processTelegramBatch(commands: [], callbacks: [toggle, toggle])
             expect("Replayed updateID executes once (toggle flipped once, not twice)",
                    eD.settings.isSignalEnabled(.motion), "motion=\(eD.settings.isSignalEnabled(.motion))")
+        }
+        do { // F4: seeded dedupe marker no-op; togset same-uid replay once; stale panel diff-uids stays; /set replay idempotent
+            let eF4 = makeEngine([])
+            var sF4 = eF4.settings; sF4.enabledSignals = [.motion]; sF4.warningSeconds = 7; eF4.settings = sF4
+            eF4.lastExecutedUpdateID = 500
+            let togB = logEventCount("remote_toggle")
+            let seedCb = Notifier.RemoteCallback(queryID: "qf4a", data: "togset:motion:0", messageID: 5, updateID: 500)
+            eF4.processTelegramBatch(commands: [], callbacks: [seedCb])
+            let seededNoop = eF4.settings.isSignalEnabled(.motion) && logEventCount("remote_toggle") == togB
+            let seededWarn = eF4.settings.warningSeconds
+            let replayCb = Notifier.RemoteCallback(queryID: "qf4b", data: "togset:motion:0", messageID: 5, updateID: 501)
+            eF4.processTelegramBatch(commands: [], callbacks: [replayCb, replayCb])
+            let replayOnce = !eF4.settings.isSignalEnabled(.motion) && logEventCount("remote_toggle") == togB + 1
+            let stale1 = Notifier.RemoteCallback(queryID: "qf4c", data: "togset:motion:0", messageID: 5, updateID: 600)
+            let stale2 = Notifier.RemoteCallback(queryID: "qf4d", data: "togset:motion:0", messageID: 5, updateID: 601)
+            eF4.processTelegramBatch(commands: [], callbacks: [stale1, stale2])
+            let staleStaysOff = !eF4.settings.isSignalEnabled(.motion)
+            let setB = logEventCount("remote_set")
+            let setCmd = Notifier.RemoteCommand(text: "/set warning 42", messageID: 3, updateID: 700)
+            eF4.processTelegramBatch(commands: [setCmd, setCmd], callbacks: [])
+            let setReplay = eF4.settings.warningSeconds == 42 && logEventCount("remote_set") == setB + 1
+            expect("F4 seeded marker batch no-op (no toggle log, settings unchanged)",
+                   seededNoop && seededWarn == 7,
+                   "motion=\(eF4.settings.isSignalEnabled(.motion)) warn=\(seededWarn)")
+            expect("F4 togset same-uid replay applied once, value stays",
+                   replayOnce, "motion=\(eF4.settings.isSignalEnabled(.motion)) togDelta=\(logEventCount("remote_toggle") - togB)")
+            expect("F4 stale panel togset:motion:0 delivered twice (diff uids) stays OFF",
+                   staleStaysOff, "motion=\(eF4.settings.isSignalEnabled(.motion))")
+            expect("F4 /set replay idempotent (same uid executes once)",
+                   setReplay, "warn=\(eF4.settings.warningSeconds) setDelta=\(logEventCount("remote_set") - setB)")
         }
         do { // #10: consumed code replay rejected without intervening mint
             let eC10 = makeEngine([outcome(.notFound)])
@@ -1939,8 +2121,10 @@ enum CLI {
             eW.lockStateProvider = { true }
             _ = EpisodeJournalStore.write(makeJournal(state: "WARNING", startedAgo: 120, deadlineAgo: 10, lockConfirmed: true, fallback: false))
             let handledW = eW.reconcilePersistedEpisodeAtLaunch()
+            // F3: recovered expired WARNING re-pages (async confirm) before ending.
+            let idleW = await poll(eW) { $0 == .idle }
             expect("WaveA reconcile expired WARNING does not restart warning",
-                   handledW && eW.state == .idle && EpisodeJournalStore.read() == nil,
+                   handledW && idleW && EpisodeJournalStore.read() == nil,
                    "handled=\(handledW) state=\(eW.state.rawValue)")
 
             resetWaveJournal()

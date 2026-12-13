@@ -104,6 +104,13 @@ enum Notifier {
         case toggleSignal(SensorSignal)
         case toggleRecording, toggleConfirmBeforeSiren
         case toggleCheckOnPowerDisconnect, toggleLanProbe, toggleUsbProbe
+        // Set-to-value forms (F4): togset:<key>:<0|1> carries the desired
+        // state captured at render time, so a stale/replayed panel tap is
+        // idempotent. The toggle* cases above remain only as the legacy
+        // `tog:` flip compat for old panels already in chat history.
+        case setSignal(SensorSignal, on: Bool)
+        case setRecording(Bool), setConfirmBeforeSiren(Bool)
+        case setCheckOnPowerDisconnect(Bool), setLanProbe(Bool), setUsbProbe(Bool)
     }
 
     /// A validated `/set key value` (key whitelisted in parseSetCommand).
@@ -937,6 +944,15 @@ enum Notifier {
         type == "private" && !configuredChatID.isEmpty && chatID == configuredChatID
     }
 
+    /// Sender binding (F6): the update's `from.id` must equal the configured
+    /// chat ID exactly (Int64 compare). Fail-closed: a missing from/id or a
+    /// non-numeric configured ID never matches.
+    private static func senderMatches(_ from: Any?, configuredChatID: String) -> Bool {
+        guard let expected = Int64(configuredChatID),
+              let id = (from as? [String: Any])?["id"] as? NSNumber else { return false }
+        return id.int64Value == expected
+    }
+
     /// Parses one raw Telegram update into a whitelisted command or button
     /// tap. Pure (clock injected) so the security filter is unit-tested
     /// without the network. Offset advancement stays in pollOnce: every
@@ -948,6 +964,7 @@ enum Notifier {
            let chatNumber = chat["id"] as? NSNumber,
            let text = message["text"] as? String,
            chatIsWhitelisted(chatID: String(chatNumber.int64Value), configuredChatID: configuredChatID, type: chat["type"] as? String),
+           senderMatches(message["from"], configuredChatID: configuredChatID),
            text.count <= 200,
            let rawDate = (message["date"] as? NSNumber)?.doubleValue {
             // Freshness fail-closed (audit #7-3): numeric date required,
@@ -963,7 +980,8 @@ enum Notifier {
            let message = query["message"] as? [String: Any],
            let chat = message["chat"] as? [String: Any],
            let chatNumber = chat["id"] as? NSNumber,
-           chatIsWhitelisted(chatID: String(chatNumber.int64Value), configuredChatID: configuredChatID, type: chat["type"] as? String) {
+           chatIsWhitelisted(chatID: String(chatNumber.int64Value), configuredChatID: configuredChatID, type: chat["type"] as? String),
+           senderMatches(query["from"], configuredChatID: configuredChatID) {
             // No freshness check: callback_query carries no date; replay
             // protection is the executed-update-id dedupe in Engine.
             return .callback(RemoteCallback(queryID: queryID, data: data, messageID: (message["message_id"] as? NSNumber)?.int64Value ?? 0, updateID: uid))
@@ -991,6 +1009,24 @@ enum Notifier {
         case "tog:lanprobe": return .toggleLanProbe
         case "tog:usbprobe": return .toggleUsbProbe
         default:
+            // togset:<key>:<0|1> — set-to-value (F4). Malformed shapes nil.
+            if data.hasPrefix("togset:") {
+                let parts = data.dropFirst("togset:".count).split(separator: ":", omittingEmptySubsequences: false)
+                guard parts.count == 2, let on = ["0": false, "1": true][String(parts[1])] else { return nil }
+                switch String(parts[0]) {
+                case "recording": return .setRecording(on)
+                case "confirmbefore": return .setConfirmBeforeSiren(on)
+                case "powerdisconnect": return .setCheckOnPowerDisconnect(on)
+                case "lanprobe": return .setLanProbe(on)
+                case "usbprobe": return .setUsbProbe(on)
+                default:
+                    if let signal = SensorSignal(rawValue: String(parts[0])) {
+                        return .setSignal(signal, on: on)
+                    }
+                    return nil
+                }
+            }
+            // Legacy tog:<key> — flip (compat for panels already in history).
             if data.hasPrefix("tog:"), let signal = SensorSignal(rawValue: String(data.dropFirst(4))) {
                 return .toggleSignal(signal)
             }
@@ -1059,7 +1095,8 @@ enum Notifier {
     static func sensorsKeyboard(enabled: Set<SensorSignal>) -> [[TelegramButton]] {
         SensorSignal.allCases.map { signal in
             let on = enabled.contains(signal)
-            return [TelegramButton(text: "\(sensorSignalTitle(signal)) — \(on ? "on" : "off")", data: "tog:\(signal.rawValue)")]
+            // togset carries the desired state (!current at render), F4.
+            return [TelegramButton(text: "\(sensorSignalTitle(signal)) — \(on ? "on" : "off")", data: "togset:\(signal.rawValue):\(on ? 0 : 1)")]
         }
     }
 
@@ -1068,12 +1105,13 @@ enum Notifier {
         func row(_ title: String, _ on: Bool, _ data: String) -> [TelegramButton] {
             [TelegramButton(text: "\(title) — \(on ? "on" : "off")", data: data)]
         }
+        // togset carries the desired state (!current at render), F4.
         return [
-            row(UICopy.Notifications.settingTitleRecording, recording, "tog:recording"),
-            row(UICopy.Notifications.settingTitleConfirm, confirmBeforeSiren, "tog:confirmbefore"),
-            row(UICopy.Notifications.settingTitlePowerDisconnect, checkOnPowerDisconnect, "tog:powerdisconnect"),
-            row(UICopy.Notifications.settingTitleLanProbe, lanProbe, "tog:lanprobe"),
-            row(UICopy.Notifications.settingTitleUsbProbe, usbProbe, "tog:usbprobe"),
+            row(UICopy.Notifications.settingTitleRecording, recording, "togset:recording:\(recording ? 0 : 1)"),
+            row(UICopy.Notifications.settingTitleConfirm, confirmBeforeSiren, "togset:confirmbefore:\(confirmBeforeSiren ? 0 : 1)"),
+            row(UICopy.Notifications.settingTitlePowerDisconnect, checkOnPowerDisconnect, "togset:powerdisconnect:\(checkOnPowerDisconnect ? 0 : 1)"),
+            row(UICopy.Notifications.settingTitleLanProbe, lanProbe, "togset:lanprobe:\(lanProbe ? 0 : 1)"),
+            row(UICopy.Notifications.settingTitleUsbProbe, usbProbe, "togset:usbprobe:\(usbProbe ? 0 : 1)"),
         ]
     }
 
@@ -1162,7 +1200,9 @@ enum Notifier {
             guard let update = element as? [String: Any] else { continue }
             let uid = (update["update_id"] as? NSNumber)?.int64Value ?? 0
             if uid > 0 { newOffset = max(newOffset, uid == Int64.max ? uid : uid &+ 1) }
-            guard let parsed = Self.parseTelegramUpdate(update, configuredChatID: chatID, now: now) else { continue }
+            // Poison-pill guard (F4): updates without a positive id are
+            // dropped, never executed and never advance the offset.
+            guard uid > 0, let parsed = Self.parseTelegramUpdate(update, configuredChatID: chatID, now: now) else { continue }
             switch parsed {
             case .command(let c): commands.append(c)
             case .callback(let c): callbacks.append(c)

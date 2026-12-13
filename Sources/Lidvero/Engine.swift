@@ -142,6 +142,14 @@ final class Engine {
     /// — an explicit owner override of the Turn-3 suppress-all rule that
     /// applies ONLY here; classic episodes are untouched.
     var episodeInstantSiren = false
+    /// F3: a launch-recovered WARNING/ALARMING episode must re-page the
+    /// phone before any siren, even with confirmBeforeSiren off — a
+    /// crafted/recovered journal must never resume the siren unverified.
+    /// Set in reconcilePersistedEpisodeAtLaunch; reset in beginEpisode +
+    /// cleanup. UNKNOWN/watchdog on a recovered re-page proceed
+    /// (fail-noisy) — the documented exception to Turn-3 suppress-all,
+    /// which still governs every classic (non-recovered) episode.
+    var recoveredRequiresConfirm = false
     var pendingLidCloseAt: Date?
     var unlockPauseUntil: Date? // internal: A33 expiry test sets it directly
 
@@ -1129,7 +1137,7 @@ final class Engine {
                 // with it (instant-start notify). This verdict only picks
                 // the confirm below — no WARNING re-entry, no second alert.
                 captureIncidentRecordingIfAvailable(episodeID: episodeID)
-                if settings.confirmBeforeSiren {
+                if settings.confirmBeforeSiren || recoveredRequiresConfirm {
                     enterAlarmingOrChimeEnd(episodeID: episodeID) // instant-aware confirm handlers keep/stop the siren
                 } else {
                     approveIncidentRecording(episodeID: episodeID) // main NOT_FOUND is the proceed equivalent here
@@ -1640,10 +1648,16 @@ final class Engine {
         // Instant episodes enter from .alarming for the confirm-only page;
         // classic episodes enter from .warning exactly as before.
         guard state == .warning || (episodeInstantSiren && state == .alarming) else { return }
-        if settings.confirmBeforeSiren {
+        if settings.confirmBeforeSiren || recoveredRequiresConfirm {
             // Confirm page in dryRun/chimeOnly too (fake detector in tests);
             // proceeding logic below still suppresses the siren there.
-            confirmWork?.cancel()
+            // Latch (F9): a peek-flap during an in-flight confirm must not
+            // cancel+restart the page indefinitely — first peek starts it,
+            // flaps log-only, the in-flight page completes.
+            guard confirmWork == nil else {
+                EventLog.log(checkID: episodeID, event: "confirm_already_running")
+                return
+            }
             let gen = generation
             let address = settings.phoneAddress
             let slots = settings.pageTimeoutSlots
@@ -1687,6 +1701,12 @@ final class Engine {
                             // already-sounding siren. Turn-3 suppress-all
                             // still governs every classic episode below.
                             EventLog.log(checkID: episodeID, event: "siren_kept_after_confirm", fields: ["confirmResult": "unknown", "detail": outcome.detail])
+                        } else if self.recoveredRequiresConfirm {
+                            // F3 exception (recovered episodes only): an
+                            // inconclusive re-page fails noisy — proceed.
+                            // Classic episodes still suppress-all below.
+                            EventLog.log(checkID: episodeID, event: "confirm_unknown_recovered_proceed", fields: ["detail": outcome.detail])
+                            self.proceedToAlarmOrChimeEnd(episodeID: episodeID)
                         } else {
                             // UNKNOWN is not confirmed absence (tri-state): never
                             // siren on an inconclusive page (Turn 3 suppress-all).
@@ -1727,6 +1747,14 @@ final class Engine {
                         // keeps the siren. Turn-3 suppress-all still governs
                         // the classic cleanup below.
                         EventLog.log(checkID: episodeID, event: "siren_kept_after_confirm", fields: ["stage": "confirm_watchdog"])
+                        return
+                    }
+                    if self.recoveredRequiresConfirm {
+                        // F3 exception (recovered episodes only): a hung
+                        // re-page fails noisy — proceed, never strand or
+                        // silently suppress a recovered ALARMING journal.
+                        EventLog.log(checkID: episodeID, event: "confirm_watchdog_recovered_proceed")
+                        self.proceedToAlarmOrChimeEnd(episodeID: episodeID)
                         return
                     }
                     self.cleanup(episodeID: episodeID, reason: "confirm_watchdog", destination: .sleep)
@@ -1927,6 +1955,7 @@ final class Engine {
         episodeDeadlineContinuousSeconds = nil
         episodeLidCloseAttempted = false
         episodeInstantSiren = false
+        recoveredRequiresConfirm = false
 
         if effective == .sleep {
             state = .recovering

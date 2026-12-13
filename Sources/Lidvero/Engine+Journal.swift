@@ -37,6 +37,7 @@ extension Engine {
         }
         pendingLidCloseAt = nil
         episodeInstantSiren = false // decided in runCheck, after this mint
+        recoveredRequiresConfirm = false // F3: fresh episodes are never recovered
         acquireEpisodeAssertion(episodeID: id, state: "CHECKING")
         if !dryRun, !hasExternalDisplay() { _ = lid.applyHold() } // episode-start hold (audit S9#2)
         episodeDeadlineWall = episodeStartedWall.addingTimeInterval(watchdogSeconds)
@@ -138,6 +139,11 @@ extension Engine {
         }
 
         adoptJournal(journal)
+        // F3: an adopted WARNING/ALARMING journal must re-verify by phone
+        // page before any siren (even with the confirm setting off).
+        if journal.state == "WARNING" || journal.state == "ALARMING" {
+            recoveredRequiresConfirm = true
+        }
         let expired = (effectiveRemaining() ?? .zero) <= .zero
 
         switch journal.state {
@@ -224,20 +230,26 @@ extension Engine {
                 cleanup(episodeID: id, reason: "recovered_lid_open_lock_unconfirmed", destination: .idle)
                 return true
             }
-            // Resume siren (no time cap): journal rewritten before forcing audio.
+            // F3 re-page: a recovered ALARMING journal must NOT resume the
+            // siren unverified. Holds/assertion as before, then drop to
+            // .warning (lock disposition mirrors the WARNING branch),
+            // rewrite the journal WARNING, and let the confirm branch
+            // decide: FOUND cancels, NOT_FOUND proceeds, UNKNOWN/watchdog
+            // proceed (recoveredRequiresConfirm fail-noisy exception).
             acquireEpisodeAssertion(episodeID: id, state: "ALARMING")
             if lidClosedNow { reapplyEpisodeHolds(episodeID: id, event: "launch_reconcile") }
-            state = .alarming
-            lastAlarmAt = Self.stamp()
-            writeJournal(state: "ALARMING")
             noteSavedAudioUnavailable(journal)
-            if !dryRun { _ = startSirenChecked(episodeID: id) }
-            scheduleAlarmLimits(episodeID: id)
-            if let rem = remainingContinuous() {
-                EventLog.log(checkID: id, event: "episode_recovered_alarming", fields: [
-                    "remainingSeconds": Self.durationSecondsValue(rem),
-                ])
+            state = .warning
+            if locked == nil {
+                episodeLockConfirmed = nil
+                lockFallbackArmed = true
+            } else {
+                episodeLockConfirmed = true
+                lockFallbackArmed = false
             }
+            writeJournal(state: "WARNING")
+            EventLog.log(checkID: id, event: "episode_recovered_alarming_repage")
+            enterAlarmingOrChimeEnd(episodeID: id)
         default:
             return false // unreachable: EpisodeJournalStore.read validates state
         }

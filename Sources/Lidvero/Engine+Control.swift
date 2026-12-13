@@ -90,7 +90,7 @@ extension Engine {
             }
         case let v where v.hasPrefix("toggle:"):
             if let signal = SensorSignal(rawValue: String(v.dropFirst("toggle:".count))) {
-                executeRemoteAction(.toggleSignal(signal))
+                executeRemoteAction(.setSignal(signal, on: !settings.isSignalEnabled(signal)))
             } else {
                 logUnknown()
             }

@@ -32,8 +32,12 @@ extension Engine {
                 let pollStarted = Date()
                 let (newOffset, commands, callbacks, retryAfter) = await Notifier.pollOnce(settings: settings, offset: telegramOffset)
                 if Task.isCancelled { return }
-                processTelegramBatch(commands: commands, callbacks: callbacks)
-                telegramOffset = max(telegramOffset, newOffset)
+                // Offset advances past the whole poll result only when the
+                // batch ran to completion (F4): a cancelled batch leaves
+                // unexecuted updates to be re-fetched next poll.
+                if processTelegramBatch(commands: commands, callbacks: callbacks) {
+                    telegramOffset = max(telegramOffset, newOffset)
+                }
                 // Throttle: 429 retry_after wins; fast paths floor at 2 s.
                 let throttle = max(2.0, retryAfter)
                 let elapsed = Date().timeIntervalSince(pollStarted)
@@ -52,10 +56,14 @@ extension Engine {
     /// Executes one polled batch in update-id order. Commands and callbacks
     /// are merged BEFORE dedupe: processing type-by-type let a later command
     /// watermark-skip an earlier-id callback permanently (red-team RT6).
-    /// Offset + executed-id persist AFTER EACH item so a crash replays at
-    /// most one item, and the executed-id check makes that replay a no-op
-    /// (audit #7-1). Internal: selftest drives batches directly (RT6).
-    func processTelegramBatch(commands: [Notifier.RemoteCommand], callbacks: [Notifier.RemoteCallback]) {
+    /// Persist-BEFORE-execute (F4, at-most-once): per item — dedupe check →
+    /// set lastExecutedUpdateID + telegramOffset → synchronize() → execute.
+    /// A crash between persist and execute loses at most that one command;
+    /// it can never replay. Returns false when cancelled mid-batch so the
+    /// poll loop does not advance the offset past unexecuted updates.
+    /// Internal: selftest drives batches directly (RT6).
+    @discardableResult
+    func processTelegramBatch(commands: [Notifier.RemoteCommand], callbacks: [Notifier.RemoteCallback]) -> Bool {
         enum Item {
             case command(Notifier.RemoteCommand)
             case callback(Notifier.RemoteCallback)
@@ -69,19 +77,21 @@ extension Engine {
         let merged = (commands.map(Item.command) + callbacks.map(Item.callback))
             .sorted { $0.updateID < $1.updateID }
         for item in merged {
-            if Task.isCancelled { return }
+            if Task.isCancelled { return false }
             let uid = item.updateID
             if uid > 0, uid <= lastExecutedUpdateID { continue }
+            if uid > 0 {
+                lastExecutedUpdateID = uid
+                telegramOffset = uid == Int64.max ? uid : uid &+ 1
+                LidveroSettings.store.synchronize()
+            }
             switch item {
             case .command(let c): handleRemoteCommand(c.text)
             case .callback(let cb): handleRemoteCallback(cb)
             }
-            if uid > 0 {
-                lastExecutedUpdateID = uid
-                telegramOffset = uid == Int64.max ? uid : uid &+ 1
-            }
-            if Task.isCancelled { return }
+            if Task.isCancelled { return false }
         }
+        return true
     }
 
 /// Telegram help texts, kept beside the dispatch (move to UICopy once the
@@ -240,7 +250,9 @@ enum RemoteHelp {
         Notifier.answerTelegramCallback(settings: settings, queryID: callback.queryID, text: toast)
         switch action {
         case .toggleSignal, .toggleRecording, .toggleConfirmBeforeSiren,
-             .toggleCheckOnPowerDisconnect, .toggleLanProbe, .toggleUsbProbe:
+             .toggleCheckOnPowerDisconnect, .toggleLanProbe, .toggleUsbProbe,
+             .setSignal(_, _), .setRecording(_), .setConfirmBeforeSiren(_),
+             .setCheckOnPowerDisconnect(_), .setLanProbe(_), .setUsbProbe(_):
             let (text, buttons) = panelReply(for: action)
             Notifier.editTelegramMessage(settings: settings, messageID: callback.messageID, text: text, buttons: buttons)
         case .silence, .check:
@@ -287,37 +299,50 @@ enum RemoteHelp {
             return sensorsPanelText()
         case .settings:
             return settingsPanelText()
+        // Legacy tog: flip compat — resolve to an absolute set against
+        // current state, then run the set-to-value path (F4).
         case .toggleSignal(let signal):
+            return executeRemoteAction(.setSignal(signal, on: !settings.isSignalEnabled(signal)))
+        case .toggleRecording:
+            return executeRemoteAction(.setRecording(!settings.recordingEnabled))
+        case .toggleConfirmBeforeSiren:
+            return executeRemoteAction(.setConfirmBeforeSiren(!settings.confirmBeforeSiren))
+        case .toggleCheckOnPowerDisconnect:
+            return executeRemoteAction(.setCheckOnPowerDisconnect(!settings.checkOnPowerDisconnect))
+        case .toggleLanProbe:
+            return executeRemoteAction(.setLanProbe(!settings.lanProbeEnabled))
+        case .toggleUsbProbe:
+            return executeRemoteAction(.setUsbProbe(!settings.usbProbeEnabled))
+        case .setSignal(let signal, let on):
             var signals = settings.enabledSignals
-            let on: Bool
-            if signals.contains(signal) { signals.remove(signal); on = false } else { signals.insert(signal); on = true }
+            if on { signals.insert(signal) } else { signals.remove(signal) }
             settings.enabledSignals = signals
             if !dryRun { reconcileSensors() }
             EventLog.log(event: "remote_toggle", fields: ["signal": signal.rawValue, "on": on])
             return UICopy.Notifications.remoteToggled(title: Notifier.sensorSignalTitle(signal), on: on)
-        case .toggleRecording:
-            settings.recordingEnabled.toggle()
+        case .setRecording(let on):
+            settings.recordingEnabled = on
             if !dryRun {
-                if settings.recordingEnabled { startRecorderIfEnabled() } else { stopRecorder() }
+                if on { startRecorderIfEnabled() } else { stopRecorder() }
             }
-            EventLog.log(event: "remote_toggle", fields: ["key": "recording", "on": settings.recordingEnabled])
-            return UICopy.Notifications.remoteToggled(title: UICopy.Notifications.settingTitleRecording, on: settings.recordingEnabled)
-        case .toggleConfirmBeforeSiren:
-            settings.confirmBeforeSiren.toggle()
-            EventLog.log(event: "remote_toggle", fields: ["key": "confirmBeforeSiren", "on": settings.confirmBeforeSiren])
-            return UICopy.Notifications.remoteToggled(title: UICopy.Notifications.settingTitleConfirm, on: settings.confirmBeforeSiren)
-        case .toggleCheckOnPowerDisconnect:
-            settings.checkOnPowerDisconnect.toggle()
-            EventLog.log(event: "remote_toggle", fields: ["key": "checkOnPowerDisconnect", "on": settings.checkOnPowerDisconnect])
-            return UICopy.Notifications.remoteToggled(title: UICopy.Notifications.settingTitlePowerDisconnect, on: settings.checkOnPowerDisconnect)
-        case .toggleLanProbe:
-            settings.lanProbeEnabled.toggle()
-            EventLog.log(event: "remote_toggle", fields: ["key": "lanProbe", "on": settings.lanProbeEnabled])
-            return UICopy.Notifications.remoteToggled(title: UICopy.Notifications.settingTitleLanProbe, on: settings.lanProbeEnabled)
-        case .toggleUsbProbe:
-            settings.usbProbeEnabled.toggle()
-            EventLog.log(event: "remote_toggle", fields: ["key": "usbProbe", "on": settings.usbProbeEnabled])
-            return UICopy.Notifications.remoteToggled(title: UICopy.Notifications.settingTitleUsbProbe, on: settings.usbProbeEnabled)
+            EventLog.log(event: "remote_toggle", fields: ["key": "recording", "on": on])
+            return UICopy.Notifications.remoteToggled(title: UICopy.Notifications.settingTitleRecording, on: on)
+        case .setConfirmBeforeSiren(let on):
+            settings.confirmBeforeSiren = on
+            EventLog.log(event: "remote_toggle", fields: ["key": "confirmBeforeSiren", "on": on])
+            return UICopy.Notifications.remoteToggled(title: UICopy.Notifications.settingTitleConfirm, on: on)
+        case .setCheckOnPowerDisconnect(let on):
+            settings.checkOnPowerDisconnect = on
+            EventLog.log(event: "remote_toggle", fields: ["key": "checkOnPowerDisconnect", "on": on])
+            return UICopy.Notifications.remoteToggled(title: UICopy.Notifications.settingTitlePowerDisconnect, on: on)
+        case .setLanProbe(let on):
+            settings.lanProbeEnabled = on
+            EventLog.log(event: "remote_toggle", fields: ["key": "lanProbe", "on": on])
+            return UICopy.Notifications.remoteToggled(title: UICopy.Notifications.settingTitleLanProbe, on: on)
+        case .setUsbProbe(let on):
+            settings.usbProbeEnabled = on
+            EventLog.log(event: "remote_toggle", fields: ["key": "usbProbe", "on": on])
+            return UICopy.Notifications.remoteToggled(title: UICopy.Notifications.settingTitleUsbProbe, on: on)
         }
     }
 
@@ -430,7 +455,7 @@ enum RemoteHelp {
     /// Fresh panel content for an in-place toggle edit.
     private func panelReply(for action: Notifier.RemoteAction) -> (text: String, buttons: [[Notifier.TelegramButton]]) {
         switch action {
-        case .toggleSignal:
+        case .toggleSignal, .setSignal(_, _):
             return (sensorsPanelText(), Notifier.sensorsKeyboard(enabled: settings.enabledSignals))
         default:
             return (settingsPanelText(), settingsKeyboard())

@@ -28,10 +28,11 @@ count, screenshot, probe).
 
 Security follow-up returned 2026-12-13: F1 **sound** (residuals R1a nil-admit, R1b future-caller guard — add top-of-`handleUnlock` lock==false guard when next touched, needs selftest teardown flips; R1c ordering), F5 **sound** (residual: trigger-string fragility + camera RT3 arm missing). Priority queue:
 
-1. [ ] **F9 confirm latch** (~3 lines + test): guard `confirmWork == nil` in confirm branch — peek-flap can't restart confirm indefinitely. + idle-peek cooldown.
-2. [ ] **F4 A+B+C**: persist-before-execute + `synchronize()`; toggles → set-to-value (`togset:` data, legacy `tog:` flip-compat); poll-loop offset-jump only when batch completed; drop uid≤0 poison items.
-3. [ ] **F3 re-page**: `recoveredRequiresConfirm` flag; ALARMING recovery → WARNING + forced confirm. Tests per spec (crafted ALARMING + FOUND → no siren, etc.)
-4. [ ] **F6 sender binding**: assert `from.id == configuredChatID` in parser (messages + callbacks) + Tier-C echo alert. F7 (code hash) only if F6 posture changes.
+1. [x] **F9 confirm latch** — shipped (guard + `confirm_already_running` log; peek-flap test: 3 flaps → 1 confirm page).
+2. [x] **F4 A+B+C** — shipped: persist-before-execute + synchronize; `togset:` set-to-value keyboards (legacy `tog:` flip-compat parser-side); batch `completed` gating offset-jump; uid≤0 poison dropped in pollOnce.
+3. [x] **F3 re-page** — shipped: `recoveredRequiresConfirm`; ALARMING recovery → WARNING + forced confirm; recovered UNKNOWN/watchdog proceed (fail-noisy), classic suppress-all untouched. 5 F3 tests green.
+4. [x] **F6 sender binding** — shipped: `from.id` assert (fail-closed) both branches. Tier-C echo alert deferred (owner decision O1);
+       F7 only if F6 posture changes.
 5. [ ] **N1**: forged-wake suppression guard in `handleWake` .checking branch (proceed only if lock != false).
 
 - [ ] F3: recovered ALARMING journal — re-page-confirm before resuming siren (spec pending)
