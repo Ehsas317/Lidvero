@@ -73,7 +73,7 @@ final class CmioObserver {
             mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal),
             mElement: CMIOObjectPropertyElement(kCMIOObjectPropertyElementMain))
         var value: UInt32 = 0
-        var size = UInt32(MemoryLayout<UInt32>.size)
+        let size = UInt32(MemoryLayout<UInt32>.size)
         var used: UInt32 = 0
         guard CMIOObjectGetPropertyData(id, &address, 0, nil, size, &used, &value) == noErr else { return nil }
         return value

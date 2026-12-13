@@ -15,7 +15,7 @@ struct CheckOutcome {
     var detail: String
 }
 
-protocol PhoneDetector {
+protocol PhoneDetector: Sendable {
     /// Synchronous. Call off the main thread — a page blocks up to the timeout.
     func checkOnce(address: String, timeoutSlots: UInt16, allowAlreadyConnected: Bool) -> CheckOutcome
     func checkWithRetries(address: String, retries: Int, timeoutSlots: UInt16, allowAlreadyConnected: Bool) -> CheckOutcome
@@ -32,7 +32,8 @@ extension PhoneDetector {
 /// UNKNOWN is never reported as absent: only a genuine page timeout (the
 /// remote simply did not answer in time) is NOT_FOUND; permission, controller,
 /// hardware and interrupted errors are UNKNOWN.
-final class BluetoothPageDetector: PhoneDetector {
+// @unchecked Sendable: sole stored state is ioLock, which serializes all IO.
+final class BluetoothPageDetector: PhoneDetector, @unchecked Sendable {
     /// Serializes singleton-device operations (one IOBluetoothDevice per
     /// address per process; concurrent page/close races corrupt verdicts).
     private let ioLock = NSRecursiveLock()
@@ -246,7 +247,8 @@ final class BluetoothPageDetector: PhoneDetector {
 }
 
 /// Fake detector for state-machine tests (spec §10) and `selftest`.
-final class FakeDetector: PhoneDetector {
+/// @unchecked Sendable: all mutable state (script, _calls) is lock-protected.
+final class FakeDetector: PhoneDetector, @unchecked Sendable {
     private let lock = NSLock()
     private var script: [CheckOutcome]
     private var _calls = 0

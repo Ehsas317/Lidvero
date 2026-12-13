@@ -12,7 +12,8 @@ import DiskArbitration
 private func batDiskAppeared(_ disk: DADisk?, _ context: UnsafeMutableRawPointer?) {
     guard let disk, let context else { return }
     let engine = Unmanaged<Engine>.fromOpaque(context).takeUnretainedValue()
-    guard let desc = DADiskCopyDescription(disk) as? NSDictionary else { return }
+    guard let rawDesc = DADiskCopyDescription(disk) else { return }
+    let desc = rawDesc as NSDictionary
     var info: [String: String] = [:]
     if let v = desc[kDADiskDescriptionMediaBSDNameKey] as? String { info["bsd"] = v }
     if let v = desc[kDADiskDescriptionVolumeNameKey] as? String { info["volume"] = v }
@@ -25,7 +26,8 @@ private func batDiskDisappeared(_ disk: DADisk?, _ context: UnsafeMutableRawPoin
     guard let context else { return }
     let engine = Unmanaged<Engine>.fromOpaque(context).takeUnretainedValue()
     var info: [String: String] = [:]
-    if let disk, let desc = DADiskCopyDescription(disk) as? NSDictionary {
+    if let disk, let rawDesc = DADiskCopyDescription(disk) {
+        let desc = rawDesc as NSDictionary
         if let v = desc[kDADiskDescriptionMediaBSDNameKey] as? String { info["bsd"] = v }
         if let v = desc[kDADiskDescriptionVolumeNameKey] as? String { info["volume"] = v }
     }
@@ -258,7 +260,8 @@ final class Engine {
     /// One-time sudoers-rule install from the GUI (off-main; prompt is the
     /// system admin dialog). Completion on main.
     func approveLidHold(completion: @escaping (Bool) -> Void) {
-        let lid = self.lid
+        // installPmsetRule is self-contained/off-main by design (admin prompt).
+        nonisolated(unsafe) let lid = self.lid
         DispatchQueue.global(qos: .utility).async {
             let ok = lid.installPmsetRule()
             DispatchQueue.main.async { completion(ok) }
@@ -827,7 +830,8 @@ final class Engine {
         guard pokeRelevant || angleRelevant else { return }
         if pokeRelevant { sampleInputCounters() }
         guard angleRelevant else { return }
-        let lid = self.lid
+        // lidAngleDegrees is lock-serialized inside LidController (its own doc).
+        nonisolated(unsafe) let lid = self.lid
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let angle = lid.lidAngleDegrees()
             Task { @MainActor in self?.handleLidAngleSample(angle) }
@@ -1785,7 +1789,7 @@ final class Engine {
     private func sendOnChannels(_ payload: Notifier.Payload, generation gen: Int,
                                 queueFailures: Bool = true,
                                 onResult: ((Bool, String) -> Void)? = nil) {
-        Notifier.sendDetailed(settings: settings, payload: payload) { outcomes in
+        Notifier.sendDetailed(settings: settings, payload: payload) { [weak self] outcomes in
             let failed = outcomes.filter { !$0.ok }.map(\.method)
             let summary = Notifier.summaryString(outcomes)
             let anyOK = outcomes.contains { $0.ok }

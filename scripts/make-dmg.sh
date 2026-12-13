@@ -120,6 +120,22 @@ if [[ "$SIGNED" == "1" ]]; then
   codesign --verify "$DMG_OUT" && echo "DMG codesign: OK"
 fi
 
+# Notarization (opt-in): BAT_NOTARY_PROFILE names a keychain profile from
+# `xcrun notarytool store-credentials`. Submits the signed DMG, waits, and
+# staples the ticket so Gatekeeper accepts it offline on any Mac. Without
+# it a Developer-ID-signed DMG still stops on first launch (right-click →
+# Open works). Requires a Developer ID signature above (SIGNED=1).
+if [[ -n "${BAT_NOTARY_PROFILE:-}" ]]; then
+  if [[ "$SIGNED" != "1" ]]; then
+    echo "ERROR: BAT_NOTARY_PROFILE set but the DMG is unsigned — refusing to notarize" >&2; exit 1
+  fi
+  echo "== notarytool submit (profile $BAT_NOTARY_PROFILE) =="
+  xcrun notarytool submit "$DMG_OUT" --keychain-profile "$BAT_NOTARY_PROFILE" --wait
+  echo "== stapling ticket =="
+  xcrun stapler staple "$DMG_OUT"
+  xcrun stapler validate "$DMG_OUT" && echo "notarization: OK"
+fi
+
 echo "== hdiutil verify =="
 hdiutil verify "$DMG_OUT"
 

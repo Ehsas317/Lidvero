@@ -80,7 +80,34 @@ enum UIIdentity {
     /// inverts them in light/dark menu bars and on selection highlight;
     /// the caller's `contentTintColor`, title word, and accessibility
     /// label remain as redundant coding, not the only coding.
+    /// Bundled custom template (owner-approved exception, docs §7): the
+    /// pre-rasterised PNG set in Resources/MenuBar (masters in
+    /// `assets/logo/`). Nil when the asset is missing (dev runs without a
+    /// bundle) — callers fall back to the SF Symbols path.
+    private static func bundledMenuBarTemplate(state: EngineState, armed: Bool, snoozed: Bool) -> NSImage? {
+        let base: String
+        switch state {
+        case .alarming: base = "alarming"
+        case .warning: base = "warning"
+        case .checking: base = "checking"
+        case .idle, .recovering: base = snoozed ? "snoozed" : (armed ? "armed" : "off")
+        }
+        guard let dir = Bundle.main.path(forResource: "MenuBar", ofType: nil) else { return nil }
+        for scale in [54, 36, 18] {
+            let path = "\(dir)/\(base)-\(scale).png"
+            if let image = NSImage(contentsOfFile: path) {
+                image.size = NSSize(width: 18, height: 18)
+                image.isTemplate = true
+                return image
+            }
+        }
+        return nil
+    }
+
     static func menuBarImage(state: EngineState, armed: Bool, snoozed: Bool, pointSize: CGFloat = 18) -> NSImage {
+        if pointSize == 18, let custom = bundledMenuBarTemplate(state: state, armed: armed, snoozed: snoozed) {
+            return custom
+        }
         let name: String
         let weight: NSFont.Weight
         switch state {

@@ -325,6 +325,15 @@ enum CLI {
             }
             return pred(engine.state)
         }
+        // DispatchSemaphore.wait is unavailable from async contexts (Swift 6);
+        // wait on a GCD worker (non-async context) and bridge back, same timeout.
+        func waitSem(_ sem: DispatchSemaphore, seconds: Double) async -> Bool {
+            await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+                DispatchQueue.global().async {
+                    cont.resume(returning: sem.wait(timeout: .now() + seconds) == .success)
+                }
+            }
+        }
         /// Occurrences of one event name in the (temp) event log — how
         /// dry-run tests observe siren-gate decisions (no real siren in tests).
         func logEventCount(_ event: String) -> Int {
@@ -404,7 +413,7 @@ enum CLI {
         try? await Task.sleep(nanoseconds: 200_000_000)
         let wasChecking5 = e5.state == .checking
         e5.handleLidOpened()
-        _ = slow5.done.wait(timeout: .now() + 3)
+        _ = await waitSem(slow5.done, seconds: 3)
         try? await Task.sleep(nanoseconds: 300_000_000)
         expect("Lid reopen cancels check, late result ignored", wasChecking5 && e5.state == .idle && e5.lastResult == "—", "wasChecking=\(wasChecking5) state=\(e5.state.rawValue) result=\(e5.lastResult)")
 
@@ -436,7 +445,7 @@ enum CLI {
         let wasChecking7 = e7.state == .checking
         e7.handleUnlock()
         let idleAfterUnlock = e7.state == .idle
-        _ = slow7.done.wait(timeout: .now() + 3)
+        _ = await waitSem(slow7.done, seconds: 3)
         try? await Task.sleep(nanoseconds: 300_000_000)
         expect("Unlock during check cancels, late result ignored", wasChecking7 && idleAfterUnlock && e7.state == .idle && e7.lastResult == "—", "wasChecking=\(wasChecking7) state=\(e7.state.rawValue) result=\(e7.lastResult)")
 
@@ -494,16 +503,16 @@ enum CLI {
                 failed = outcomes.filter { !$0.ok }.map(\.method)
                 fanSem.signal()
             }
-            let fanOK = await Task.detached { fanSem.wait(timeout: .now() + 5) == .success }.value
+            let fanOK = await waitSem(fanSem, seconds: 5)
             expect("fanOut completes within timeout", fanOK)
             expect("Partial failure identifies the failed channel", failed == [.ntfy], "failed=\(failed)")
             Notifier.enqueue(payload, pendingMethods: failed)
-            lock.lock(); sent.removeAll(); lock.unlock()
+            lock.withLock { sent.removeAll() }
             let flushSem = DispatchSemaphore(value: 0)
             Notifier.flush(settings: s9, sender: sender) { _, _ in flushSem.signal() }
-            let flushOK = await Task.detached { flushSem.wait(timeout: .now() + 5) == .success }.value
+            let flushOK = await waitSem(flushSem, seconds: 5)
             expect("flush completes within timeout", flushOK)
-            lock.lock(); let retried = sent; lock.unlock()
+            let retried = lock.withLock { sent }
             expect("Flush retries only the failed channel", retried == [.ntfy], "retried=\(retried)")
         }
 
@@ -1295,7 +1304,7 @@ enum CLI {
             let wasChecking12 = e12.state == .checking
             e12.handleLidOpened()
             let stillChecking12 = e12.state == .checking
-            _ = slow12.done.wait(timeout: .now() + 3)
+            _ = await waitSem(slow12.done, seconds: 3)
             try? await Task.sleep(nanoseconds: 300_000_000)
             expect("Locked lid-peek during CHECKING ignored, check completes",
                    wasChecking12 && stillChecking12 && e12.state == .idle && e12.lastResult == "FOUND",
@@ -1334,7 +1343,7 @@ enum CLI {
             e14.watchdogSecondsOverride = 0.3
             e14.handleLidClosed()
             let idle14 = await poll(e14, until: { $0 == .idle }, timeout: 4)
-            _ = slow14.done.wait(timeout: .now() + 3)
+            _ = await waitSem(slow14.done, seconds: 3)
             try? await Task.sleep(nanoseconds: 300_000_000)
             expect("Watchdog override times out hung check, late result ignored",
                    idle14 && e14.state == .idle && e14.lastResult != "FOUND",

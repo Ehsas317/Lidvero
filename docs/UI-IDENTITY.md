@@ -150,8 +150,12 @@ single `NSSymbolImageRep`):
   `NSImage(systemSymbolName:)` + `SymbolConfiguration(pointSize:weight:scale:.medium)`.
   The result holds one `NSSymbolImageRep` — a vector rep AppKit rasterises
   at the backing scale factor (1x/2x) at draw time. No bitmap reps are added
-  and none are needed; nothing is ever upscaled from a raster, and nothing
-  is written to disk.
+  and none are needed on the SF path; nothing is ever upscaled from a raster.
+- **Custom menu-bar templates (sanctioned exception, §7).** `menuBarImage`
+  first tries bundled PNG templates (`Resources/MenuBar/<state>-{18,36,54}.png`,
+  alpha-only, `isTemplate = true`); on any miss it falls back to the SF
+  vector path above. Masters: `assets/logo/menubar-*.svg` (regenerator:
+  `assets/logo/generate-logos.py`).
 - **Exact-height normalisation.** SF glyphs measure taller than their point
   size (font-relative). `symbolImage` rescales `image.size` so height equals
   the requested point size, preserving aspect (§4 measurements). This is a
@@ -193,8 +197,13 @@ these cover the icon's own meaning for icon-only elements.
 
 ## 7. Do NOT
 
-- No custom-drawn glyphs (paths, hand-plotted shields) in the status item or
-  anywhere BAT draws icons — SF Symbols only, via `symbolImage`.
+- No ad-hoc custom glyphs. Exception (owner-approved 2026-12-13): the
+  `assets/logo/` SVG set (six menu-bar templates + app logo/icon) is the
+  one sanctioned custom-drawn family — same six state meanings, own
+  geometry, sources + generator in `assets/logo/`. Menu-bar rendering
+  tries the bundled template PNGs first and falls back to SF Symbols via
+  `symbolImage` if an asset is missing. Any other custom path needs its
+  own deliberate amendment here.
 - No emoji anywhere in icon positions (voice rule V1).
 - No multicolour template images: menu-bar images are alpha-only templates;
   never bake a colour into a template rep or set `isTemplate` on artwork
@@ -206,8 +215,9 @@ these cover the icon's own meaning for icon-only elements.
   shield (brief §7); state rides tint + short title word + label.
 - No second copy of the state→symbol/tint mapping: `UITheme` owns it,
   `UIIdentity` delegates. No hardcoded tint colours outside `UITheme`.
-- No bitmap scaling or on-disk rasterisation of symbols; the app-icon
-  pipeline (`Resources/`) is separate and untouched by this layer.
+- No bitmap scaling of symbols. One sanctioned rasterisation: the
+  `assets/logo/` menu-bar PNGs (18/36/54px from the SVG masters) ship in
+  `Resources/MenuBar/`; the app-icon pipeline (`Resources/`) is separate.
 - No symbol name without a `supportedSymbols` entry and a spoken
   description — add both when adding a glyph.
 

@@ -418,7 +418,7 @@ enum Notifier {
             group.enter()
             fanOut(settings: settings, payload: plan.payload, methods: plan.methods, sender: sender) { outcomes in
                 let pending = applyFlushOutcome(plan.payload, outcomes: outcomes)
-                if let qid = plan.payload.queueID { queue.sync { inFlightQueueIDs.remove(qid) } }
+                if let qid = plan.payload.queueID { queue.sync { _ = inFlightQueueIDs.remove(qid) } }
                 lock.lock()
                 if pending {
                     stillPending += 1

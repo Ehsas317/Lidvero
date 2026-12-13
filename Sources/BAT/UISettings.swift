@@ -176,8 +176,8 @@ final class SettingsPanelWindowController: NSWindowController, NSWindowDelegate 
         window.center()
         window.initialFirstResponder = addressField
         loadValues()
-        testDirtyObserver = NotificationCenter.default.addObserver(forName: NSTextField.textDidChangeNotification, object: nil, queue: .main) { [weak self] _ in self?.refreshTestButtonsEnabled() }
-        NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in self?.layoutFooter() }
+        testDirtyObserver = NotificationCenter.default.addObserver(forName: NSTextField.textDidChangeNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.refreshTestButtonsEnabled() } }
+        NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.layoutFooter() } }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

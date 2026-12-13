@@ -38,6 +38,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/BAT"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/BAT.icns "$APP/Contents/Resources/BAT.icns"
+mkdir -p "$APP/Contents/Resources/MenuBar"
+cp Resources/MenuBar/*.png "$APP/Contents/Resources/MenuBar/"
 plutil -lint Resources/Info.plist Resources/com.bat.app.plist
 SHORT=$(git rev-parse --short HEAD 2>/dev/null || echo nogit)
 DIRTY=""; git diff --quiet HEAD 2>/dev/null || DIRTY="-dirty"

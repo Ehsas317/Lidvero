@@ -326,7 +326,7 @@ enum LogEventMapper {
         case "siren_suppressed_no_lid_close":
             return .init(category: .system, plainText: "No siren: phone away but no lid-close attempt")
         case "remote_toggle", "remote_set":
-            return .init(category: .system, plainText: "Changed from Telegram (\(detailOf(fields)))")
+            return .init(category: .system, plainText: "Changed from Telegram (\(detailOf(fields) ?? ""))")
         case "telegram_edit_failed":
             return .init(category: .system, plainText: "Couldn't update the Telegram alert")
 
@@ -698,7 +698,7 @@ final class LogPanelWindowController: NSWindowController {
         window.center()
         super.init(window: window)
         buildContent()
-        NotificationCenter.default.addObserver(forName: NSTextField.textDidChangeNotification, object: searchField, queue: .main) { [weak self] _ in self?.searchChanged() }
+        NotificationCenter.default.addObserver(forName: NSTextField.textDidChangeNotification, object: searchField, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.searchChanged() } }
         window.initialFirstResponder = segmentedFilter
     }
 
