@@ -17,8 +17,8 @@ not before.
 
 > **Public preview:** tested daily on a MacBook Pro (M1 Pro) paired with a
 > Galaxy S24, and looking for testers on other Macs and phones. This project
-> was renamed from Lidvero to Lidvero; existing Lidvero installs upgrade in place
-> (see Upgrading from Lidvero).
+> was previously released under a different name; existing installs upgrade in place
+> (see Upgrading from an older install).
 
 ## How the siren rule works
 
@@ -251,24 +251,23 @@ underneath._
 _Settings → Protection, at defaults: chime-only alarm mode, lid-close
 angle 0, check on unplug on, confirm-before-siren on._
 
-### Upgrading from Lidvero
+### Upgrading from an older install
 
-If you ran Lidvero before the rename: quit Lidvero, boot out its background
-agent, drag Lidvero.app from the DMG into Applications, then delete the
-old Lidvero.app and its agent plist. Boot out the old agent before or after
-the drag-install — either way it must not survive alongside Lidvero's:
+If you ran an older build: quit it, boot out its background agent, drag
+Lidvero.app from the DMG into Applications, then delete the old app and
+its agent plist. Boot out the old agent before or after the drag-install,
+either way it must not survive alongside the new one:
 
 ```sh
 launchctl bootout "gui/$(id -u)/com.lidvero.app" 2>/dev/null || true
 rm -f ~/Library/LaunchAgents/com.lidvero.app.plist
 ```
 
-Lidvero's in-app migration handles the rest: settings and Keychain
-secrets are carried over from the `com.lidvero.app` defaults suite and
-Keychain service, and Lidvero logs under `~/Library/Logs/Lidvero` are picked up,
-so you should not need to re-pair your phone or re-enter alert secrets.
-The pre-rename `/etc/sudoers.d/lidvero` rule is identical to Lidvero's; it
-can stay, or be replaced by approving the hold in Settings → Protection.
+In-app migration handles the rest: settings and Keychain secrets carry
+over, and logs under `~/Library/Logs/Lidvero` are picked up, so you should
+not need to re-pair your phone or re-enter alert secrets. The existing
+sleep-hold sudoers rule can stay, or be replaced by approving the hold in
+Settings → Protection.
 
 ### Uninstall
 
@@ -286,15 +285,14 @@ behind. To remove everything:
 
    ```sh
    launchctl bootout "gui/$(id -u)/com.lidvero.app" 2>/dev/null || true
-   launchctl bootout "gui/$(id -u)/com.lidvero.app" 2>/dev/null || true
-   rm -f ~/Library/LaunchAgents/com.lidvero.app.plist ~/Library/LaunchAgents/com.lidvero.app.plist
+   rm -f ~/Library/LaunchAgents/com.lidvero.app.plist
    ```
 
 3. Remove the sleep-hold sudoers rules and make sure sleep is allowed
    again:
 
    ```sh
-   sudo rm -f /etc/sudoers.d/lidvero /etc/sudoers.d/lidvero
+   sudo rm -f /etc/sudoers.d/lidvero
    sudo pmset -a disablesleep 0
    ```
 
@@ -303,37 +301,31 @@ behind. To remove everything:
 
    ```sh
    defaults delete com.lidvero.app
-   defaults delete com.lidvero.app
    defaults delete com.sentinel.app
    ```
 
 5. Delete the Keychain items. Secrets live under the `com.lidvero.app`
-   and `com.lidvero.app` services (plus `com.sentinel.app` on an even older
-   install), with accounts `smtp-app-password`, `telegram-bot-token`,
-   and `ntfy-topic`:
+   service (plus `com.sentinel.app` on an even older install), with
+   accounts `smtp-app-password`, `telegram-bot-token`, and `ntfy-topic`:
 
    ```sh
-   for svc in com.lidvero.app com.lidvero.app com.sentinel.app; do
+   for svc in com.lidvero.app com.sentinel.app; do
      for acct in smtp-app-password telegram-bot-token ntfy-topic; do
        security delete-generic-password -s "$svc" -a "$acct" 2>/dev/null || true
      done
    done
    ```
 
-6. Remove logs and app support (add `~/Library/Logs/Lidvero` as well if a
-   pre-rename install left logs there), then delete the apps —
-   `/Applications/Lidvero.app` and any stale `/Applications/Lidvero.app`
-   from before the rename:
+6. Remove logs and app support, then delete the app:
 
    ```sh
-   rm -rf ~/Library/Logs/Lidvero ~/Library/Logs/Lidvero "$HOME/Library/Application Support/Lidvero"
+   rm -rf ~/Library/Logs/Lidvero "$HOME/Library/Application Support/Lidvero"
    ```
 
 ## Signing
 
 The scripts sign with an identity named by `LIDVERO_SIGN_IDENTITY`, defaulting
-to `Lidvero Local Signing` when present (falling back to the pre-rename
-`Lidvero Local Signing` if that is what your keychain already holds). If no
+to `Lidvero Local Signing` when present. If no
 identity resolves, the build
 falls back to ad-hoc signing and warns loudly; if you set
 `LIDVERO_SIGN_IDENTITY` explicitly to a missing identity, the scripts refuse
