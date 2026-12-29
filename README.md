@@ -15,6 +15,11 @@ Lidvero runs from the menu bar. There is no Android app, no account, and no
 continuous Bluetooth scanning: the phone is paged when a check runs, and
 not before.
 
+> **Public preview:** tested daily on a MacBook Pro (M1 Pro) paired with a
+> Galaxy S24, and looking for testers on other Macs and phones. This project
+> was renamed from BAT to Lidvero; existing BAT installs upgrade in place
+> (see Upgrading from BAT).
+
 ## How the siren rule works
 
 The automatic siren sounds only when **both** conditions hold:
@@ -450,12 +455,49 @@ Recording needs microphone permission. Tap Allow microphone access in
 Settings when recording is on, or allow Lidvero under System Settings →
 Privacy & Security → Microphone. Until then recording stays off.
 
+## Privacy
+
+Lidvero has no account, no analytics, no location tracking, and no camera
+use. Bluetooth is not scanned continuously: your phone is paged by its
+paired address only when a check runs. Event logs stay on your Mac under
+`~/Library/Logs/Lidvero`.
+
+Two optional features deserve plain words. Incident recording is off by
+default; when enabled (and microphone permission granted), audio is
+captured only during an incident episode, kept only on this Mac, and never
+captured on a FOUND outcome. Telegram remote control (`/silence`,
+`/disarm`, `/siren`, `/status`) only answers your bound chat id; messages
+from anyone else are ignored, fail-closed.
+
+## Compatibility
+
+- macOS 13 or later, Apple Silicon (the DMG pipeline is arm64-only).
+- Tested daily: MacBook Pro (M1 Pro) with a Samsung Galaxy S24 as the
+  paired phone.
+- Lid angle is read from an undocumented HID sensor (0x05AC, page 0x20,
+  usage 0x8A) whose availability varies by model. Run `lidvero lidangle`
+  to verify your Mac reports an angle before trusting picked-angle alerts.
+- The phone check needs the phone to answer a Bluetooth Classic page by
+  address (Gate A in `docs/BAT-design.md`). Only Android is tested; run
+  `lidvero probe <addr>` on your phone before relying on it. iPhone
+  behavior is untested.
+- Docked use with an external display connected skips checks by design.
+
+## Credits and prior art
+
+- The keep-awake and sudoers pattern was studied from Insomnia; see the
+  selector-12 vs `pmset disablesleep` discussion in
+  `docs/REDTEAM-AUDIT.md`.
+- Lid-angle sensor references: `samhenrigold/LidAngleSensor`,
+  `bordeux/macbook-clamshell-fix`, and `tcsenpai/pybooklid`; see
+  `docs/MAC-SIGNALS.md`.
+
 ## Status
 
 Lidvero is a personal project, currently unsigned unless you sign and notarize
 your own build (see Signing). The DMG pipeline is arm64-only. Requires
-macOS 13 or later. There is no LICENSE file in this repository yet. Design
-notes live in [`docs/BAT-design.md`](docs/BAT-design.md).
+macOS 13 or later. Licensed under the MIT License; see [`LICENSE`](LICENSE).
+Design notes live in [`docs/BAT-design.md`](docs/BAT-design.md).
 
 Honest limits: Bluetooth range is short, so a Mac taken while you are
 still in range may not trigger anything. A Mac taken with the lid open
@@ -463,3 +505,8 @@ triggers nothing unless "check the phone when the lid opens" is on. Phone
 Bluetooth off or a flat phone battery reads as "didn't answer". Forcing
 power off stops the siren. Keep FileVault and Find My Mac on; Lidvero does not
 replace them.
+
+Now public for testing. Bug reports that include your Mac model, macOS
+version, phone model, and the output of `lidvero status` are especially
+useful. If a picked lid angle or phone check misbehaves on your hardware,
+that report is the system working as intended.
