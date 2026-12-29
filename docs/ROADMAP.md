@@ -1,8 +1,8 @@
-# BAT Roadmap — lid-triggered anti-theft menubar app
+# Lidvero Roadmap — lid-triggered anti-theft menubar app
 
 Target hardware: MacBook Pro M1 Pro + Samsung Galaxy S24 (macOS 27.2,
 unverified for selector 12 — see README research notes). Spec:
-`docs/BAT-design.md` (§§ cited below). This roadmap is executable: each phase
+`docs/Lidvero-design.md` (§§ cited below). This roadmap is executable: each phase
 ends only when its **evidence** exists as saved command output / log excerpts,
 not on a verbal "works". No phase starts until the previous phase's exit
 criteria are met.
@@ -11,9 +11,9 @@ criteria are met.
 
 | Item                   | State                                                                                                                                                                                                                                                                                                                                                  |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Committed              | Stage-1 rename (bundle `com.bat.app`, `BAT.app`, LaunchAgent, docs); display name `BAT`                                                                                                                                                                                                                                                                |
+| Committed              | Stage-1 rename (bundle `com.lidvero.app`, `Lidvero.app`, LaunchAgent, docs); display name `Lidvero`                                                                                                                                                                                                                                                                |
 | In flight, uncommitted | Engine hardening + UI geometry/status passes (Engine/main/LidSleep/UI; list drifts as they land — `git status` is authoritative)                                                                                                                                                                                                                       |
-| Not done               | Stage-2 rename: package/target `Sentinel`, `Sources/Sentinel/`, directory `~/sentinel`, in-app strings, menu titles, notify titles, log path `Logs/Sentinel`, Keychain service `com.sentinel.app` (`Settings.swift:47`), `.build/release/Sentinel` binary — staged copy is named `Bat` while `Info.plist` says `BAT` (masked by case-insensitive APFS) |
+| Not done               | Stage-2 rename: package/target `Sentinel`, `Sources/Sentinel/`, directory `~/sentinel`, in-app strings, menu titles, notify titles, log path `Logs/Sentinel`, Keychain service `com.sentinel.app` (`Settings.swift:47`), `.build/release/Sentinel` binary — staged copy is named `Lidvero` while `Info.plist` says `Lidvero` (masked by case-insensitive APFS) |
 | Not run                | **Gate A** (Bluetooth paging, 20-trial) and **Gate B** (selector-12 lid test) on the owner's hardware                                                                                                                                                                                                                                                  |
 | Default mode           | Chime-only; siren is opt-in in Settings                                                                                                                                                                                                                                                                                                                |
 
@@ -36,7 +36,7 @@ owner-at-keyboard.
 
 ## Phase 0 — Land the in-flight fixes, then stage-2 rename
 
-**Goal:** one clean, committed, installed build named BAT everywhere, ready
+**Goal:** one clean, committed, installed build named Lidvero everywhere, ready
 for hardware gates. Active: 1–2 sessions. Calendar: same.
 
 ### Entry criteria
@@ -51,37 +51,37 @@ for hardware gates. Active: 1–2 sessions. Calendar: same.
 1. Review each fix pass on its own merits; commit separately with the
    behavior change named in the message.
 2. Stage-2 rename checklist (all of it, in one commit series):
-   - `Package.swift`: package + target `Sentinel` → `BAT`; `Sources/Sentinel/` → `Sources/BAT/`.
+   - `Package.swift`: package + target `Sentinel` → `Lidvero`; `Sources/Sentinel/` → `Sources/Lidvero/`.
    - Type `SentinelSettings` → `BATSettings` (all call sites in Engine/main/Notify/UI).
    - User-visible strings: menubar title/tooltip/accessibility labels, dashboard
      and Settings/Event Log window titles, "Quit …", notify titles/bodies
      (`Engine.swift` NOT_FOUND/UNKNOWN payloads), CLI usage text in `main.swift`.
-   - Binary: product becomes `.build/release/BAT`; `build.sh` copies it as
-     `Contents/MacOS/BAT` — **exact-case match** with `CFBundleExecutable`
-     (fixes the current `Bat`/`BAT` mismatch). Update `build.sh` header/comments.
-   - Directory: `~/sentinel` → `~/bat`; update `README.md` paths/commands.
+   - Binary: product becomes `.build/release/Lidvero`; `build.sh` copies it as
+     `Contents/MacOS/Lidvero` — **exact-case match** with `CFBundleExecutable`
+     (fixes the current `Lidvero`/`Lidvero` mismatch). Update `build.sh` header/comments.
+   - Directory: `~/sentinel` → `~/lidvero`; update `README.md` paths/commands.
      (`build.sh` already `cd`s to its own dir, so no other path logic changes.
      Delete stale `.build-fix2/`, `.build-logic/` if still present.)
-   - Log path: `Logs/Sentinel` → `Logs/Bat` in `Settings.swift`, **with one-time
+   - Log path: `Logs/Sentinel` → `Logs/Lidvero` in `Settings.swift`, **with one-time
      copy-on-first-launch of the old `events.jsonl`** (or an explicit decision
      to abandon the old log — state it in the commit). The LaunchAgent already
-     logs to `Logs/Bat`; align the two.
+     logs to `Logs/Lidvero`; align the two.
    - Keychain service `com.sentinel.app` → migrate, don't just rename: read
-     old item, write `com.bat.app`, delete old only after the new write
+     old item, write `com.lidvero.app`, delete old only after the new write
      succeeds (same update-then-delete care the existing `setPassword` uses),
      log `keychain_migrated`. Alternatively keep the old service string
      deliberately — it's invisible — but write that decision down; silently
      changing it orphans the SMTP app password.
    - `UserDefaults.standard` keys need no migration (domain follows bundle id,
-     already `com.bat.app` since stage 1) — verify, don't assume (see DoD).
-   - Docs: `README.md` (binary/dir paths, "allow BAT" TCC wording),
-     `docs/BAT-design.md` title (`SENTINEL v2` → BAT) — keep § numbering.
+     already `com.lidvero.app` since stage 1) — verify, don't assume (see DoD).
+   - Docs: `README.md` (binary/dir paths, "allow Lidvero" TCC wording),
+     `docs/Lidvero-design.md` title (`SENTINEL v2` → Lidvero) — keep § numbering.
 
 ### Exit criteria
 
 - [ ] Tree clean; fix passes + rename committed; tag `v0.1-pre-gate`.
-- [ ] `./build.sh install` from the **new** directory installs `/Applications/BAT.app`
-      and exactly one LaunchAgent (`com.bat.app`); old `com.sentinel.app` booted out.
+- [ ] `./build.sh install` from the **new** directory installs `/Applications/Lidvero.app`
+      and exactly one LaunchAgent (`com.lidvero.app`); old `com.sentinel.app` booted out.
 - [ ] App launches from LaunchAgent, shows ARMED/NOT ARMED honestly, quits cleanly,
       relaunches on crash (KeepAlive `SuccessfulExit:false`), selector-12 hold
       released after quit (no stranded `disablesleep`-style state).
@@ -93,8 +93,8 @@ for hardware gates. Active: 1–2 sessions. Calendar: same.
   sequence is: quit app → bootout → move dir → install → bootstrap.
 - **TCC/Keychain identity:** ad-hoc re-signing + path change can re-prompt for
   Bluetooth and lose Keychain access. Expected once here — budget for it, grant
-  to `BAT.app` (not Terminal) so Phase 1 starts clean.
-- **Case-insensitive FS:** `Bat` vs `BAT` passes locally and breaks on any
+  to `Lidvero.app` (not Terminal) so Phase 1 starts clean.
+- **Case-insensitive FS:** `Lidvero` vs `Lidvero` passes locally and breaks on any
   case-sensitive volume/backup restore. Fixed by exact-case naming above.
 - **SMAppService login item** registered under the old identity may orphan;
   check Login Items after install and remove any stale entry.
@@ -103,17 +103,17 @@ for hardware gates. Active: 1–2 sessions. Calendar: same.
 
 ```sh
 git status --short                       # empty
-swift build -c release                   # clean, product is .build/release/BAT
-./build.sh && ./build.sh install         # Built BAT.app; installed + agent bootstrapped
-.build/release/BAT selftest              # SELFTEST: all simulated checks passed
-.build/release/BAT status                # runs; reports honest armed/lid/phone/mode
-codesign --verify --deep --strict BAT.app
-plutil -p BAT.app/Contents/Info.plist | grep -E 'CFBundleExecutable|CFBundleIdentifier'
-ls -l /Applications/BAT.app/Contents/MacOS/   # file named exactly BAT
-launchctl print gui/$(id -u)/com.bat.app | head -20   # running, correct path
-grep -ri sentinel Sources Package.swift build.sh Resources README.md docs/BAT-design.md
+swift build -c release                   # clean, product is .build/release/Lidvero
+./build.sh && ./build.sh install         # Built Lidvero.app; installed + agent bootstrapped
+.build/release/Lidvero selftest              # SELFTEST: all simulated checks passed
+.build/release/Lidvero status                # runs; reports honest armed/lid/phone/mode
+codesign --verify --deep --strict Lidvero.app
+plutil -p Lidvero.app/Contents/Info.plist | grep -E 'CFBundleExecutable|CFBundleIdentifier'
+ls -l /Applications/Lidvero.app/Contents/MacOS/   # file named exactly Lidvero
+launchctl print gui/$(id -u)/com.lidvero.app | head -20   # running, correct path
+grep -ri sentinel Sources Package.swift build.sh Resources README.md docs/Lidvero-design.md
 # expect: zero hits outside an explicit allowlist (migration code, history note)
-grep -c . ~/Library/Logs/Bat/events.jsonl      # old log carried over (or decision recorded)
+grep -c . ~/Library/Logs/Lidvero/events.jsonl      # old log carried over (or decision recorded)
 # Settings + Keychain spot-check: open Settings, confirm enrolled address and
 # (if configured) SMTP test still work after rename.
 ```
@@ -186,12 +186,12 @@ Calendar: gates in one session + **7 passive days**.
 ### Entry criteria
 
 - [ ] Phase 0 exit met; installed build is the tagged `v0.1-pre-gate`
-      (record `shasum -a 256 /Applications/BAT.app/Contents/MacOS/BAT` in the
+      (record `shasum -a 256 /Applications/Lidvero.app/Contents/MacOS/Lidvero` in the
       gate notes — gate results only apply to that binary).
 - [ ] S24 paired, Bluetooth address known, `enroll` accepted (≥4/5 test pages).
 - [ ] FileVault + Find My Mac on; `"Require password: immediately"` verified:
       `sysadminctl -screenLock status`.
-- [ ] Bluetooth permission granted to BAT.app; phone charged; test in a quiet
+- [ ] Bluetooth permission granted to Lidvero.app; phone charged; test in a quiet
       place where a chime/siren burst is acceptable.
 
 ### Gate A — Bluetooth paging (§9)
@@ -206,7 +206,7 @@ primary path underperforms — if both fail, that is a result, not a retry loop.
   the §8 "10 m" limitation with real numbers).
 - **Fail handling:** <19/20 in any of the first three after spacing/retries →
   stop. Paging reliability _is_ the product; do not proceed to a trial week
-  hoping it improves. Try the name-request path once; if also failing, BAT's
+  hoping it improves. Try the name-request path once; if also failing, Lidvero's
   premise needs revisiting before any Phase 2 work.
 
 ### Gate B — selector-12 lid hold (§9)
@@ -225,7 +225,7 @@ unbroken, audible run is.
 ### Chime-only trial week
 
 Siren stays disabled (default). Use the Mac normally for 7 days. Classify
-**every** row in `~/Library/Logs/Bat/events.jsonl`: FOUND / NOT_FOUND /
+**every** row in `~/Library/Logs/Lidvero/events.jsonl`: FOUND / NOT_FOUND /
 UNKNOWN, plus cause where known (phone BT off, phone flat, legitimately left
 behind, docked-skip, lid-reopen cancel). Also run the §10 hardware scenarios
 `selftest` cannot: external display connected → skipped; unplug display with
@@ -252,9 +252,9 @@ the limit, expected).
 ### Definition of done (evidence)
 
 ```sh
-.build/release/BAT probe <addr> 2>&1 | tee ~/Library/Logs/Bat/gate-a.txt        # × conditions
-.build/release/BAT probe <addr> lid 2>&1 | tee ~/Library/Logs/Bat/gate-b.txt    # battery + AC run
-.build/release/BAT selftest                                                    # still all PASS
+.build/release/Lidvero probe <addr> 2>&1 | tee ~/Library/Logs/Lidvero/gate-a.txt        # × conditions
+.build/release/Lidvero probe <addr> lid 2>&1 | tee ~/Library/Logs/Lidvero/gate-b.txt    # battery + AC run
+.build/release/Lidvero selftest                                                    # still all PASS
 sysadminctl -screenLock status                                                 # immediate
 # Gate-A sheet: 20-trial counts per condition + median answer time (from gate-a.txt)
 # Gate-B sheet: longest gap in 60 s / audible Y-N, battery and unplugged runs
@@ -369,7 +369,7 @@ a real theft doesn't depend on luck. Active: 1–2 sessions. Calendar: days.
 ### Definition of done (evidence)
 
 ```sh
-.build/release/BAT selftest                                          # all PASS
+.build/release/Lidvero selftest                                          # all PASS
 osascript -e 'output volume of (get volume settings)'                # before siren test
 # ... run siren matrix lid-closed; unlock during WARNING, then during ALARMING ...
 osascript -e 'output volume of (get volume settings)'                # after: identical to before
@@ -390,11 +390,11 @@ decision log plus the code/config it implies — not speculative features.
 | #    | Decision                                         | Default until triggered                                                                                   | Trigger to revisit                                                                                                                                                                                                                                                                     |
 | ---- | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | P3-1 | **Signing**                                      | Ad-hoc (`codesign --sign -` in `build.sh`). Fine for one owner Mac; accept TCC re-prompts on rebuild.     | Any second Mac/user → Developer ID signing + notarization (`notarytool submit --wait`, staple). No App Store: LSUIElement menubar app using undocumented selector 12 / `IOBluetooth` paging is not a sandboxable MAS app. Track re-prompt counts from Phases 0–2 as the cost evidence. |
-| P3-2 | **Updates**                                      | Manual: `git pull && ./build.sh install` from `~/bat`. No Sparkle/server.                                 | >1 install, or a fix the owner can't rebuild → add a signed release artifact + update check. Until then, re-run Gate B after every major macOS update (selector 12 can break silently; app must show NOT ARMED, not pretend).                                                          |
+| P3-2 | **Updates**                                      | Manual: `git pull && ./build.sh install` from `~/lidvero`. No Sparkle/server.                                 | >1 install, or a fix the owner can't rebuild → add a signed release artifact + update check. Until then, re-run Gate B after every major macOS update (selector 12 can break silently; app must show NOT ARMED, not pretend).                                                          |
 | P3-3 | **Fallback `pmset` helper**                      | Not installed while Gate B passes. If pulled forward in Phase 1, it stays until selector 12 passes again. | Gate B fail (Phase 1) or post-macOS-update breakage. Scope: sudoers rule for exactly `pmset -a disablesleep 1/0`; app resets `disablesleep 0` at every launch, shows NOT ARMED until verified, owns idle sleep itself (§4). Evidence: `pmset -g \| grep disablesleep` in both states.  |
 | P3-4 | **RSSI room separation**                         | RSSI is informational only (§3).                                                                          | Phase 1 next-room data shows a clean same-room/next-room split → propose threshold in Settings; otherwise leave it. No threshold on vibes.                                                                                                                                             |
 | P3-5 | **§11 features** (lid-open check, 60 s re-check) | Off / skipped per decision log below.                                                                     | Only via flipping a D-item with its own test pass (§10-style) — never bundled into unrelated changes.                                                                                                                                                                                  |
-| P3-6 | **Uninstall/recovery runbook**                   | Written once, tested once.                                                                                | Phase 3 exit requires executing it: bootout LaunchAgent, confirm selector 12 released (app quit / NOT ARMED), `pmset disablesleep` off if helper present, remove `/Applications/BAT.app`, Keychain item, log dir — then reinstall clean.                                               |
+| P3-6 | **Uninstall/recovery runbook**                   | Written once, tested once.                                                                                | Phase 3 exit requires executing it: bootout LaunchAgent, confirm selector 12 released (app quit / NOT ARMED), `pmset disablesleep` off if helper present, remove `/Applications/Lidvero.app`, Keychain item, log dir — then reinstall clean.                                               |
 
 ### Exit criteria ("production" = owner's daily driver, not the App Store)
 
@@ -403,13 +403,13 @@ decision log plus the code/config it implies — not speculative features.
 - [ ] P3-1…P3-3 decided in the log with dates; fallback helper state explicit
       (installed-verified or absent-because-Gate-B-passes).
 - [ ] README current: build/install, gate re-run after OS updates, monthly
-      notify test, uninstall steps. Keep FileVault + Find My Mac (BAT does not
+      notify test, uninstall steps. Keep FileVault + Find My Mac (Lidvero does not
       replace them, §8).
 
 ### Risks
 
 - **Single point of failure:** undocumented selector 12. A macOS update removing
-  it degrades BAT to NOT ARMED (safe, silent protection loss) — the pmset
+  it degrades Lidvero to NOT ARMED (safe, silent protection loss) — the pmset
   fallback and post-update Gate B re-run are the standing mitigations.
 - **Phone-side drift:** a major S24/Android update can change idle paging;
   re-run a 20-trial Gate A subset after it. Cheap insurance, same script.
@@ -420,7 +420,7 @@ decision log plus the code/config it implies — not speculative features.
 
 ```sh
 git tag -l 'v*'                       # v0.1-pre-gate … v1.0, each pointing at its DoD commit
-.build/release/BAT selftest           # PASS on v1.0 binary
+.build/release/Lidvero selftest           # PASS on v1.0 binary
 pmset -g | grep -i disablesleep       # matches the P3-3 decision state
 # Uninstall runbook executed once + clean reinstall (P3-6), noted with date/output
 # Post-macOS-update Gate B re-run recorded after the next major macOS update (standing rule)

@@ -1,7 +1,7 @@
-# BAT — Iconography & visual identity
+# Lidvero — Iconography & visual identity
 
-The single source of truth for every SF Symbol BAT draws:
-`Sources/BAT/UIIdentity.swift` (`enum UIIdentity`). Companion to
+The single source of truth for every SF Symbol Lidvero draws:
+`Sources/Lidvero/UIIdentity.swift` (`enum UIIdentity`). Companion to
 `docs/UI-UX-REDESIGN-BRIEF.md` (hierarchy §1, state model §2, anti-patterns
 §7) and `docs/UI-COPY.md` (voice V1–V5: calm, factual, no false certainty).
 State → symbol/tint stays owned by `UITheme.statusStyle(for:)`; this layer
@@ -12,13 +12,13 @@ glyphs, rendering, fallback, and spoken descriptions.
 
 | Surface              | Glyph today                                                                                                                                                                        | Code                             |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
-| Menu-bar status item | SF `shield` / `shield.fill` image (leading) + literal text title `BAT`; image swapped by `shieldIsFilled(_:armed:)`, colour by `contentTintColor` (`systemRed`/`systemOrange`/nil) | `UI.swift:41-42,129-137,177-182` |
+| Menu-bar status item | SF `shield` / `shield.fill` image (leading) + literal text title `Lidvero`; image swapped by `shieldIsFilled(_:armed:)`, colour by `contentTintColor` (`systemRed`/`systemOrange`/nil) | `UI.swift:41-42,129-137,177-182` |
 | Dashboard header     | 22pt `NSImageView` showing the same `shield.fill`/`shield` pair, tinted, with a spring "pop" on swap                                                                               | `UI.swift:304-308,479-491`       |
 | Everything else      | No symbols at all — state, phone, result, notify are text rows                                                                                                                     | `UI.swift:340-344,403-419`       |
 
 Correction to the premise this was commissioned under: the shield is **not**
 hand-drawn (no `NSBezierPath` glyph) and the status item is **not** a text
-glyph — it is already an SF Symbol image next to a literal `BAT` title. The
+glyph — it is already an SF Symbol image next to a literal `Lidvero` title. The
 real gaps are: (a) no template/size discipline (system-symbol images at
 default configuration, whose natural height overshoots the requested point
 size by ~3pt), (b) no symbols for phone evidence or channels, (c) no
@@ -46,7 +46,7 @@ agreeing to use it.
 
 | Symbol                          | Used where                                       | Meaning                 | One-line rationale                                                                                                                                     |
 | ------------------------------- | ------------------------------------------------ | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `shield.fill`                   | Menu bar (armed), dashboard header               | BAT is watching         | Solid silhouette: the only shield form legible at 16pt as a template; matches the existing (owner-approved) shield motif without touching the app icon |
+| `shield.fill`                   | Menu bar (armed), dashboard header               | Lidvero is watching         | Solid silhouette: the only shield form legible at 16pt as a template; matches the existing (owner-approved) shield motif without touching the app icon |
 | `shield` (semibold)             | Menu bar (off)                                   | Protection off          | Outline counterpart of the same glyph — quieter when off, strokes thickened to survive 16pt                                                            |
 | `shield.slash.fill`             | Menu bar (snoozed)                               | Protection snoozed      | Slashed shield: shape differs from both armed (solid) and off (outline); falls back to outline `shield` where unavailable                              |
 | `checkmark.shield.fill`         | Pill/inline, `idle` (via UITheme)                | Watching, OK            | UITheme-owned; checkmark-in-shield = verified-good at pill size, never used in the 16–22pt menu bar                                                    |
@@ -98,7 +98,7 @@ lives in `DisplayState` (`UI.swift:63`) and in `lastResult`. Its glyph rules:
 | ------------------------------------------------- | --------------------- | ------------------------------ | ---------------------------------------------------------------------------- |
 | `FOUND`                                           | `iphone`              | "Phone nearby"                 | —                                                                            |
 | `NOT_FOUND`                                       | `iphone.slash`        | "The phone didn't answer"      | a bare `?`, a faded phone, anything meaning _absent/gone_                    |
-| `UNKNOWN` (and `—`, `never`, empty, unrecognised) | `questionmark.circle` | "BAT couldn't check the phone" | `iphone.slash`, empty space, greyed-out phone — anything readable as absence |
+| `UNKNOWN` (and `—`, `never`, empty, unrecognised) | `questionmark.circle` | "Lidvero couldn't check the phone" | `iphone.slash`, empty space, greyed-out phone — anything readable as absence |
 
 `alertSymbol(for:)` fails honest: every unrecognised result maps to
 `questionmark.circle`, so a new sentinel can never render as NOT_FOUND by
@@ -114,9 +114,9 @@ Decision: **`shield.fill`** (armed form), outline `shield` semibold (off form).
 | Candidate                           | @16pt                                                                                                              | @18pt                             | @22pt      | Light/dark (template)                                                                  | Verdict                                                                                                                                     |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------ | --------------------------------- | ---------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | `shield.fill`                       | Solid silhouette, reads instantly                                                                                  | Same                              | Same       | Alpha-only: system draws black on light menu bar, white on dark, inverted on selection | **Chosen.** Single-weight, no interior detail to collapse; matches dashboard/app-icon shield family                                         |
-| `shield.lefthalf.filled`            | Half-tone seam muddies; reads as battery/gauge                                                                     | Seam visible but meaningless      | Acceptable | Same template behaviour                                                                | Rejected: the half-fill encodes nothing BAT knows (armed is binary, Gate B unproven), and at 16pt it invites a "half protected" misread     |
+| `shield.lefthalf.filled`            | Half-tone seam muddies; reads as battery/gauge                                                                     | Seam visible but meaningless      | Acceptable | Same template behaviour                                                                | Rejected: the half-fill encodes nothing Lidvero knows (armed is binary, Gate B unproven), and at 16pt it invites a "half protected" misread     |
 | `lock.shield`                       | Padlock + shield = two glyphs in one box, cluttered                                                                | Busy but decipherable             | OK         | Same                                                                                   | Rejected: double metaphor, and a padlock claims locked-down certainty the brief explicitly forbids claiming before Gate B (competitors #12) |
-| `antenna.radiowaves.left.and.right` | Thin radiating arcs fade to noise (measured wider box: 18×16 normalised vs shield's 14×16 — detail spread thinner) | Arcs legible, reads "wireless on" | OK         | Same                                                                                   | Rejected: implies continuous broadcast/Bluetooth presence, which BAT does not have (it pages on lid close); also not a protection glyph     |
+| `antenna.radiowaves.left.and.right` | Thin radiating arcs fade to noise (measured wider box: 18×16 normalised vs shield's 14×16 — detail spread thinner) | Arcs legible, reads "wireless on" | OK         | Same                                                                                   | Rejected: implies continuous broadcast/Bluetooth presence, which Lidvero does not have (it pages on lid close); also not a protection glyph     |
 
 All four resolve on macOS 13+ (verified at runtime, §7). The shield family
 shares one bounding box at every size (14×16, 16×18, 19×22 after
@@ -126,8 +126,8 @@ is why the solid form wins at 16pt and the outline form needs semibold.
 **No overlay dot.** `menuBarImage` draws one glyph and nothing else. Brief
 §7 forbids "badge counts/exclamations glued to the shield … beyond the §6 #6
 short word", and a ~4pt dot on an 18pt shield reads as dust in the menu bar.
-Alarming is already triple-coded without a badge: red tint, `BAT ALARM`
-title word, "BAT, alarming" accessibility label + spoken announcement.
+Alarming is already triple-coded without a badge: red tint, `Lidvero ALARM`
+title word, "Lidvero, alarming" accessibility label + spoken announcement.
 
 Measured rendered sizes (`templateImage`, regular weight; height normalised
 to the requested point size, aspect preserved; all `isTemplate = true`,
@@ -174,27 +174,27 @@ single `NSSymbolImageRep`):
 ## 6. Accessibility — spoken descriptions
 
 `accessibilityDescription(for:)` maps glyph → sentence; it never returns a
-symbol name, and unmapped names yield "BAT status icon". State-specific
+symbol name, and unmapped names yield "Lidvero status icon". State-specific
 wording (e.g. warning-by-UNKNOWN vs warning-by-NOT_FOUND) stays with the
 caller's labels/announcements (`UI.swift:183-193` already splits those);
 these cover the icon's own meaning for icon-only elements.
 
 | Symbol                                        | Spoken                         |
 | --------------------------------------------- | ------------------------------ |
-| `shield.fill`, `checkmark.shield.fill`        | "BAT is watching your phone"   |
-| `shield`                                      | "BAT protection is off"        |
-| `magnifyingglass`                             | "BAT is checking the phone"    |
-| `exclamationmark.triangle.fill` / `.triangle` | "BAT warning"                  |
+| `shield.fill`, `checkmark.shield.fill`        | "Lidvero is watching your phone"   |
+| `shield`                                      | "Lidvero protection is off"        |
+| `magnifyingglass`                             | "Lidvero is checking the phone"    |
+| `exclamationmark.triangle.fill` / `.triangle` | "Lidvero warning"                  |
 | `exclamationmark.octagon.fill` / `.octagon`   | "Siren is sounding"            |
-| `checkmark.circle.fill` / `.circle`           | "BAT is recovering"            |
+| `checkmark.circle.fill` / `.circle`           | "Lidvero is recovering"            |
 | `iphone`                                      | "Phone nearby"                 |
 | `iphone.slash`                                | "The phone didn't answer"      |
-| `questionmark.circle` (+ `.fill`, bare)       | "BAT couldn't check the phone" |
+| `questionmark.circle` (+ `.fill`, bare)       | "Lidvero couldn't check the phone" |
 | `bell.badge`                                  | "ntfy alerts"                  |
 | `envelope`                                    | "Email alerts"                 |
 | `paperplane`                                  | "Telegram alerts"              |
 | `bell`                                        | "Alerts"                       |
-| anything else                                 | "BAT status icon"              |
+| anything else                                 | "Lidvero status icon"              |
 
 ## 7. Do NOT
 
@@ -210,7 +210,7 @@ these cover the icon's own meaning for icon-only elements.
 - No multicolour template images: menu-bar images are alpha-only templates;
   never bake a colour into a template rep or set `isTemplate` on artwork
   whose colour carries meaning.
-- No symbol that implies certainty BAT does not have: no padlock/`lock.*`
+- No symbol that implies certainty Lidvero does not have: no padlock/`lock.*`
   before Gate B, no radiowaves implying continuous presence, no
   absence-shaped glyph for UNKNOWN (§3).
 - No badges, dots, counts, or exclamation overlays glued to the menu-bar
@@ -243,7 +243,7 @@ running `NSApplication`; no headless limitation was hit.
 - Bogus name: `resolve` → `circle.fill`; `symbolImage` returns the
   `circle.fill` fallback image (never nil, never crashes).
 - Spoken descriptions: all §6 rows reproduced exactly; bogus →
-  "BAT status icon".
+  "Lidvero status icon".
 
 Package build (`swift build --scratch-path .build-uiident`): no diagnostics
 for `UIIdentity.swift`. The build as a whole currently fails in
@@ -271,5 +271,5 @@ Exact, mechanical swaps when `UI.swift` is next edited:
    `symbolImage(alertSymbol(for: engine.lastResult), pointSize: 13)` and
    per-channel `symbolImage(channelSymbol(for: method.rawValue))`, each
    with `accessibilityDescription(for:)` as its label.
-5. App icon (`Resources/AppIcon1024.png`, `BAT.icns`): untouched — this
+5. App icon (`Resources/AppIcon1024.png`, `Lidvero.icns`): untouched — this
    layer does not redesign it.

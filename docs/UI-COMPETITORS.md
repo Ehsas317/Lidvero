@@ -1,6 +1,6 @@
-# UI Competitors — menu-bar popover & dashboard patterns for BAT
+# UI Competitors — menu-bar popover & dashboard patterns for Lidvero
 
-Date: 2026-12-12. Scope: research only, no code changed. BAT baseline is
+Date: 2026-12-12. Scope: research only, no code changed. Lidvero baseline is
 `Sources/Sentinel/UI.swift` as read on this date (see §1).
 
 Method: TinyFish `search` first, then `fetch_content` on official product
@@ -11,20 +11,20 @@ apps. Evidence is graded inline: **[official screenshot/docs]**,
 **[secondary description]**, **[search snippet]** (fetch failed/blocked, see
 §8). Do not treat snippet-only claims as verified.
 
-## 1. BAT today — the 2-second test
+## 1. Lidvero today — the 2-second test
 
 Current UI (`UI.swift`):
 
 - **Status item**: `NSStatusItem`, variable length, SF Symbol `shield` /
-  `shield.fill` + literal text `BAT` (`imageLeading`), tooltip "click for
+  `shield.fill` + literal text `Lidvero` (`imageLeading`), tooltip "click for
   dashboard, right-click for menu". Tint: red alarming, orange warning, orange
   also when not-armed/not-enrolled and lid open, else system default.
-  Accessibility label states the condition in words ("BAT, armed and
-  watching", "BAT, alarming", …). Left-click → popover; right-click → `NSMenu`
+  Accessibility label states the condition in words ("Lidvero, armed and
+  watching", "Lidvero, alarming", …). Left-click → popover; right-click → `NSMenu`
   (status line, Enroll if needed, Turn protection on/off, Test page, Settings,
   Log, Quit).
 - **Popover** (`DashboardViewController`, 340×440, `.transient`): header row
-  shield + "BAT" + pill (bezeled label, black text; `ARMED` green /
+  shield + "Lidvero" + pill (bezeled label, black text; `ARMED` green /
   `NOT ARMED` gray / `WARNING` orange / `ALARMING` red). One sentence
   `statusLabel` with a fixed priority: alarming > warning > not-enrolled >
   screen-lock-not-immediate > not-armed > chime-only > siren-on.
@@ -80,13 +80,13 @@ secondary line, and RSSI is an unexplained number.
    (fetch of the `www.` URL returned 404; §8).
 5. **Right-click on the bar = style panel with Reset**. MacStories describes
    the Menu Bar Style panel "accessible with just a right-click on the menu
-   bar" including a "Reset menu bar" button. Gravity for BAT: destructive
+   bar" including a "Reset menu bar" button. Gravity for Lidvero: destructive
    customisation always ships with a one-click reset. **[secondary
    description]** — https://www.macstories.net/reviews/bartender-5-is-the-essential-menu-bar-upgrade-for-macos-sonoma/
 
 Transferable core: condition-triggered visibility, grouping-to-reduce-density,
 reset escape hatch. Not transferable: screen-capture of other apps' menu-bar
-items (purple capture badge, permissions) — BAT must never imitate this;
+items (purple capture badge, permissions) — Lidvero must never imitate this;
 Liquid Glass bar theming (§7).
 
 ## 3. Ice (github.com/jordanbaird/Ice)
@@ -108,9 +108,9 @@ Liquid Glass bar theming (§7).
    and section-divider icons made toggleable. **[official README]** — same URL.
 
 Transferable core: three-state visibility (shown / hidden / always-hidden) as
-a _concept_ maps to BAT's armed/snoozed/disarmed fault hierarchy; auto-rehide
+a _concept_ maps to Lidvero's armed/snoozed/disarmed fault hierarchy; auto-rehide
 maps to popover transience already present. Drag-to-arrange and item search
-are menu-bar-manager concerns BAT does not have — reject for BAT (§6).
+are menu-bar-manager concerns Lidvero does not have — reject for Lidvero (§6).
 
 ## 4. AlDente (apphousekitchen.com)
 
@@ -145,7 +145,7 @@ are menu-bar-manager concerns BAT does not have — reject for BAT (§6).
 
 Transferable core: exactly one dominant control in the popover; gear → tabbed
 settings by job (Charge/Appearance); hide controls the current mode makes
-meaningless, with a sentence saying why. BAT's analogue of the slider is
+meaningless, with a sentence saying why. Lidvero's analogue of the slider is
 arm/disarm + mode — currently buried among 8 equal buttons.
 
 ## 5. CoconutBattery & Battery Buddy (battery health)
@@ -188,15 +188,15 @@ arm/disarm + mode — currently buried among 8 equal buttons.
    "It's like the default battery indicator in your menu bar, but cute."
    **[official]** — https://batterybuddy.app/
 3. **No internet, no account** (privacy statement on official page).
-   **[official]** — same URL. (Matches BAT's constraints; cite as proof the
+   **[official]** — same URL. (Matches Lidvero's constraints; cite as proof the
    minimal pattern ships.)
 
-Transferable core: **ratio + raw numbers together** (BAT: recent FOUND tally
+Transferable core: **ratio + raw numbers together** (Lidvero: recent FOUND tally
 _n_/10 beside last result and RSSI band), **trend over snapshot** (today:
 `recentSummary`), and Battery Buddy's click→three-facts discipline for the
 status item. Reject: inventing a single "confidence %" from one page —
 CoconutBattery's % works only because numerator and denominator are both
-measured properties; BAT must show the tally, not a fabricated score.
+measured properties; Lidvero must show the tally, not a fabricated score.
 
 ## 6. KeepingYouAwake & Lungo (single-purpose toggles)
 
@@ -215,7 +215,7 @@ measured properties; BAT must show the tally, not a fabricated score.
    (https://keepingyouawake.app/screenshot@2x.a4259f34.jpg) but was not
    visually OCR'd here — menu claims rest on the sources above. **[flagged]**
 4. **Guardrail stated in-product**: won't keep a closed-lid Mac awake, "due to
-   sensible macOS limitations" (README FAQ). BAT already follows this honesty
+   sensible macOS limitations" (README FAQ). Lidvero already follows this honesty
    pattern; keep it. **[official README]** —
    https://github.com/newmarcel/KeepingYouAwake
 
@@ -232,7 +232,7 @@ measured properties; BAT must show the tally, not a fabricated score.
    display-sleep separation are settings, not popover clutter.
    **[secondary]** — https://www.macosmenubar.com/lungo
 
-Transferable core: BAT already does left=popover/right=menu; the steal is
+Transferable core: Lidvero already does left=popover/right=menu; the steal is
 **option-click-to-set-default** and **variants in the right-click menu, not
 the popover** (candidates: Test page variants, Snooze durations 15/60/240,
 siren test vs notify test). Snooze currently hardcodes 60 min in one button —
@@ -260,7 +260,7 @@ a right-click duration submenu is the KeepingYouAwake pattern verbatim.
 5. **Menu-bar presence is itself a setting with a system caveat**: "Show in
    Menu Bar" toggle + note that on macOS 26 the item must also be allowed in
    System Settings → Menu Bar, else macOS keeps it hidden. **[official
-   manual]** — same URL. (Directly relevant: BAT's shield can be hidden by
+   manual]** — same URL. (Directly relevant: Lidvero's shield can be hidden by
    the OS; a settings note beats a missing icon mystery.)
 
 ### Arc (browser; principles only)
@@ -306,7 +306,7 @@ itself is a browser shell, not a popover — steal the restraint, not the layout
    on reconnect; prerequisites (internet, powered on, logged-in session) are
    stated, not implied. **[official support]** —
    https://support.preyproject.com/hc/en-us/articles/49235012908301-Exploring-your-Prey-panel-Security-actions
-   (BAT's `notifyStatus` "queued" is the same instinct — surface it equally.)
+   (Lidvero's `notifyStatus` "queued" is the same instinct — surface it equally.)
 
 ### Cerberus (cerberusapp.com)
 
@@ -330,7 +330,7 @@ _pattern_, not the product:
    https://enterprise.cerberusapp.com/docs/books/user-manual/page/commands
 3. **Read-back verification**: after sending a setting, the server re-reads
    ~30 s later and logs a warning if the device acknowledged but didn't apply
-   it. **[official docs]** — same URL. (BAT analogue: after arming, re-read
+   it. **[official docs]** — same URL. (Lidvero analogue: after arming, re-read
    `AppleClamshellCausesSleep` and say what you verified — the README already
    warns the read alone isn't proof; UI must not overclaim.)
 
@@ -338,25 +338,25 @@ Lockitron (smart-lock door hardware, defunct) has no current dashboard
 evidence and no transferable popover pattern — omitted deliberately rather
 than padded.
 
-## 9. Steal / Adapt / Reject — mapped to BAT `UI.swift` elements
+## 9. Steal / Adapt / Reject — mapped to Lidvero `UI.swift` elements
 
-| #   | Pattern (source)                                                                                          | Verdict                                      | BAT element                      | Concrete adaptation                                                                                                                                                                                                                                                                                                                                                  |
+| #   | Pattern (source)                                                                                          | Verdict                                      | Lidvero element                      | Concrete adaptation                                                                                                                                                                                                                                                                                                                                                  |
 | --- | --------------------------------------------------------------------------------------------------------- | -------------------------------------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1   | One dominant popover control; mode hides meaningless buttons (AlDente §4.2/4.4)                           | **Adapt**                                    | Buttons row                      | Make arm/disarm the single prominent button (`bezelStyle .roundRect`, default key equivalent); demote panic/snooze/test-notify to secondary, show `Sound alarm` only in `warning`/`alarming` states instead of always.                                                                                                                                               |
 | 2   | Ratio + raw numbers, trend not snapshot (CoconutBattery §5)                                               | **Steal**                                    | Dashboard rows + `resultLabel`   | Promote `recentSummary` into the Last-check group as its own row: "Phone confidence — 9/10 found (last 10)". Keep raw RSSI but add a band word (weak/okay/strong) beside dBm. Never render a %.                                                                                                                                                                      |
-| 3   | Click → 3 facts; icon carries state (Battery Buddy §5)                                                    | **Adapt**                                    | Status item                      | Tooltip already states condition; add confidence to tooltip ("armed — phone found 9/10 recent checks"). Do not add a face; `shield`/`shield.fill` + tint is BAT's icon-state channel.                                                                                                                                                                                |
+| 3   | Click → 3 facts; icon carries state (Battery Buddy §5)                                                    | **Adapt**                                    | Status item                      | Tooltip already states condition; add confidence to tooltip ("armed — phone found 9/10 recent checks"). Do not add a face; `shield`/`shield.fill` + tint is Lidvero's icon-state channel.                                                                                                                                                                                |
 | 4   | Variants in right-click menu; option-click sets default (KeepingYouAwake §6)                              | **Adapt**                                    | Right-click menu + Snooze button | Snooze → right-click submenu (15/60/240 min) + option-click sets default; "Test page" gains "Test page ×20 (Gate A)" entry. Left-click popover unchanged.                                                                                                                                                                                                            |
 | 5   | Sidebar-tab settings; configure-from-context; per-command toggles (Raycast §7)                            | **Adapt**                                    | Settings window grouping         | Replace 470×910 single column with `NSTabView` tabs: Phone / Protection / Notifications (same three groups, same fields). Add "Configure" affordance: dashboard fault sentence (e.g. screen-lock) opens Settings on the relevant tab. Skip ⌘F search — 3 tabs don't need it.                                                                                         |
-| 6   | Menu-bar-hidden-by-OS caveat note (Raycast §7.5)                                                          | **Steal**                                    | Settings → Protection footer     | One secondary line: "If the shield disappears, allow BAT in System Settings → Menu Bar." Costs one label.                                                                                                                                                                                                                                                            |
+| 6   | Menu-bar-hidden-by-OS caveat note (Raycast §7.5)                                                          | **Steal**                                    | Settings → Protection footer     | One secondary line: "If the shield disappears, allow Lidvero in System Settings → Menu Bar." Costs one label.                                                                                                                                                                                                                                                            |
 | 7   | Edge-pinned status; colour only on faults/interactives (Arc §7)                                           | **Steal**                                    | Pill + statusLabel               | Already mostly true (pill + tint). Fix the exception: pill `ARMED` green is decorative colour on the healthy state — CoconutBattery/Arc discipline says healthy = neutral, colour = needs-you. Consider gray `ARMED`/neutral shield, save green for "just verified". At minimum keep red/orange strictly fault-only (already true for tint except not-armed orange). |
-| 8   | "What needs me?" counts first, View-devices drill-in (Prey §8.3)                                          | **Adapt**                                    | Status sentence priority         | BAT's priority sentence is the same idea for n=1 device. Add drill-in: tapping/clicking the sentence when not-enrolled or screen-lock-fault opens Settings (see #5) instead of being dead text.                                                                                                                                                                      |
-| 9   | Red single destructive-mode button + modal pre-flight (Prey Missing §8.1)                                 | **Adapt**                                    | Panic `Sound alarm` button       | Keep panic one-click (it's a test, reversible by unlock) but label consequence honestly: "Sound alarm (test)". Do not add a confirmation modal — Prey's modal sets report cadence Professionals need; BAT panic has no parameters.                                                                                                                                   |
+| 8   | "What needs me?" counts first, View-devices drill-in (Prey §8.3)                                          | **Adapt**                                    | Status sentence priority         | Lidvero's priority sentence is the same idea for n=1 device. Add drill-in: tapping/clicking the sentence when not-enrolled or screen-lock-fault opens Settings (see #5) instead of being dead text.                                                                                                                                                                      |
+| 9   | Red single destructive-mode button + modal pre-flight (Prey Missing §8.1)                                 | **Adapt**                                    | Panic `Sound alarm` button       | Keep panic one-click (it's a test, reversible by unlock) but label consequence honestly: "Sound alarm (test)". Do not add a confirmation modal — Prey's modal sets report cadence Professionals need; Lidvero panic has no parameters.                                                                                                                                   |
 | 10  | Dynamic fields per selected command; status vocabulary (Cerberus Ent. §8.2)                               | **Steal (already half-present)**             | Settings notify section + Log    | Notify fields already appear dynamically per method — keep. Borrow the status words for the Notification row: Sent / Queued / Failed (already in `notifyStatus` strings — align wording, don't invent new ones).                                                                                                                                                     |
 | 11  | Command-history table w/ expandable rows (Cerberus Ent. §8.2)                                             | **Reject for popover; Adapt for Log window** | Log window                       | Log stays a window (correct), but gain: newest-first (already), filter field (FOUND/NOT_FOUND/UNKNOWN/alarm), and copy-selected (already selectable). A sortable table is over-build for a 400-line JSONL tail.                                                                                                                                                      |
 | 12  | Read-back verification, don't overclaim (Cerberus Ent. §8.3; CoconutBattery §5.5)                         | **Steal**                                    | Armed pill semantics             | Pill says `ARMED` when `engine.armed` (lid-hold requested). Gate B unverified = selector-12 may not hold. Until Gate B passes on this Mac, pill/status should read "ARMED (hold unverified)" or equivalent — UI must not claim what README §Research says is unproven.                                                                                               |
-| 13  | Bartender Bar / triggers / presets (Bartender §2; Ice groups §3)                                          | **Reject**                                   | —                                | Requires capturing/rearranging other apps' menu-bar items (screen-recording permission, purple badge) or a second overlay bar. BAT has one item; triggers already exist as Engine state. Nothing to steal beyond the vocabulary.                                                                                                                                     |
-| 14  | Drag-and-drop layout, item search, spacing (Ice §3)                                                       | **Reject**                                   | —                                | Menu-bar-manager features; BAT manages only its own item.                                                                                                                                                                                                                                                                                                            |
-| 15  | Power-flow diagram, maps, photo/screenshot reports, fleet counts (AlDente Pro §4.1; Prey §8; Cerberus §8) | **Reject**                                   | —                                | Web/server/MDM surface: location, camera, accounts — all explicitly out of BAT scope (README: no accounts/analytics/location/camera/mic).                                                                                                                                                                                                                            |
+| 13  | Bartender Bar / triggers / presets (Bartender §2; Ice groups §3)                                          | **Reject**                                   | —                                | Requires capturing/rearranging other apps' menu-bar items (screen-recording permission, purple badge) or a second overlay bar. Lidvero has one item; triggers already exist as Engine state. Nothing to steal beyond the vocabulary.                                                                                                                                     |
+| 14  | Drag-and-drop layout, item search, spacing (Ice §3)                                                       | **Reject**                                   | —                                | Menu-bar-manager features; Lidvero manages only its own item.                                                                                                                                                                                                                                                                                                            |
+| 15  | Power-flow diagram, maps, photo/screenshot reports, fleet counts (AlDente Pro §4.1; Prey §8; Cerberus §8) | **Reject**                                   | —                                | Web/server/MDM surface: location, camera, accounts — all explicitly out of Lidvero scope (README: no accounts/analytics/location/camera/mic).                                                                                                                                                                                                                            |
 | 16  | Liquid Glass theming, SwiftUI sidebar/search/settings (Bartender 7 §2; Raycast §7.1)                      | **Reject under CLT**                         | Whole UI                         | See §10. Recreate the _information architecture_ in AppKit; do not chase the material.                                                                                                                                                                                                                                                                               |
 
 ### Priority order (smallest first)
@@ -369,9 +369,9 @@ than padded.
    structural change; AppKit `NSTabView` with existing fields moved verbatim.
 6. **#11 log filter** — `NSSearchField` + line filtering over existing text.
 
-## 10. CLT / AppKit hard limits — what BAT cannot do
+## 10. CLT / AppKit hard limits — what Lidvero cannot do
 
-BAT builds with the Command Line Tools SwiftPM toolchain; `UI.swift:34–36`
+Lidvero builds with the Command Line Tools SwiftPM toolchain; `UI.swift:34–36`
 states the constraint directly: _"No SwiftUI: the CLT SwiftPM toolchain has
 no SwiftUI macro plugin, so @State/@ObservedObject cannot compile here."_
 
@@ -381,17 +381,17 @@ rewrite, out of scope):
 - **SwiftUI `MenuBarExtra` popovers, `@State` reactivity, Charts** —
   CoconutBattery-style history _charts_ and Raycast's live settings search
   assume SwiftUI. AppKit substitutes exist (manual `refresh()` — already the
-  BAT pattern; hand-drawn sparkline via `NSBezierPath` if ever justified),
+  Lidvero pattern; hand-drawn sparkline via `NSBezierPath` if ever justified),
   but the frameworks themselves are unavailable.
 - **Liquid Glass materials** (Bartender 7 bar, modern Raycast) — new-SDK
   SwiftUI/AppKit glass effects; CLT toolchain here predates/targets below it.
   `NSVisualEffectView` vibrancy is the ceiling. Reject on sight in reviews.
 - **Menu-bar item rearrangement / capture** (Bartender, Ice) — needs Screen
   Recording permission + private menu-bar APIs + shows macOS purple capture
-  badge (Bartender blog documents the workaround tax). BAT must never ask
+  badge (Bartender blog documents the workaround tax). Lidvero must never ask
   for Screen Recording.
 - **Web dashboard / accounts / push / maps / remote commands** (Prey panel,
-  Cerberus web) — architecturally excluded by BAT design (no accounts, no
+  Cerberus web) — architecturally excluded by Lidvero design (no accounts, no
   server, no location/camera). Steal only their _information patterns_
   (§9 #8–#11), never the surface.
 - **Not a limit**: sidebar-tab settings (`NSTabView`), popover buttons/menus,
@@ -423,7 +423,7 @@ rewrite, out of scope):
 
 Skipped: actually running any competitor app or viewing screenshot pixels
 beyond captions/descriptions/secondaries; iOS companion panels
-(CoconutBattery iPhone tab, Cerberus Android client UI) — BAT has no phone
+(CoconutBattery iPhone tab, Cerberus Android client UI) — Lidvero has no phone
 UI surface. Risk: snippet-sourced items (#4 AlDente stats, Bartender
 preferences column, Cerberus consumer commands) should be re-verified
 against a live screenshot before any of them drives a code change.

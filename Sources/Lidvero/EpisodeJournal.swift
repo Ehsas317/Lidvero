@@ -45,7 +45,7 @@ struct EpisodeJournal: Codable, Equatable {
 
 /// Atomic JSON journal at `~/Library/Logs/Lidvero/episode.json` (or
 /// `$LIDVERO_LOG_DIR/episode.json` under the same isolation env EventLog uses;
-/// pre-rename BAT_LOG_DIR still honored as an alias).
+/// pre-rename LIDVERO_LOG_DIR still honored as an alias).
 /// Write = tmp file in the same directory → fsync → rename(2) over the
 /// destination → fsync the directory; a torn write can only strand a stale
 /// `.tmp`, never a torn `episode.json`. 0o600 file, 0o700 directory.
@@ -57,18 +57,18 @@ enum EpisodeJournalStore {
     static var fileURL: URL {
         if let fileURLOverride { return fileURLOverride }
 #if DEBUG
-        if let dirPath = ProcessInfo.processInfo.environment["LIDVERO_LOG_DIR"] ?? ProcessInfo.processInfo.environment["BAT_LOG_DIR"] {
+        if let dirPath = ProcessInfo.processInfo.environment["LIDVERO_LOG_DIR"] ?? ProcessInfo.processInfo.environment["LIDVERO_LOG_DIR"] {
             return URL(fileURLWithPath: dirPath).appendingPathComponent("episode.json")
         }
 #endif
         let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
         let dest = library.appendingPathComponent("Logs/Lidvero/episode.json")
         // One-time copy-if-absent of a journal stranded by the rename
-        // (pre-rename Logs/BAT first; best-effort, never blocks launch).
+        // (pre-rename Logs/Lidvero first; best-effort, never blocks launch).
         // Reached from inside withJournalLock via lockURL, so no race with
         // our own writer; a concurrent old-binary writer is gone by upgrade.
         if !FileManager.default.fileExists(atPath: dest.path) {
-            let legacy = library.appendingPathComponent("Logs/BAT/episode.json")
+            let legacy = library.appendingPathComponent("Logs/Lidvero/episode.json")
             if FileManager.default.fileExists(atPath: legacy.path) {
                 try? FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 try? FileManager.default.copyItem(at: legacy, to: dest)

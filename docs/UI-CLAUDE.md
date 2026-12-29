@@ -1,4 +1,4 @@
-# BAT UI/UX — Claude critique (agent 1 of 10)
+# Lidvero UI/UX — Claude critique (agent 1 of 10)
 
 Date: 2026-12-12
 Source: Claude on claude.ai, chat `5d87d2f1-2b8f-4049-9368-864d6488e854`
@@ -54,7 +54,7 @@ These are local observations, **not** Claude quotes:
   field, so Claude’s wireframe row “Galaxy S24” is illustrative, not data the
   app currently has.
 - Gate-style probes exist only as CLI (`main.swift:21,34-60`,
-  `bat probe <addr> [name|lid]`); there is no GUI lid-test record that a
+  `lidvero probe <addr> [name|lid]`); there is no GUI lid-test record that a
   status enum could consume today.
 
 ## Verbatim excerpts — Claude response (marked)
@@ -74,9 +74,9 @@ These are local observations, **not** Claude quotes:
 >
 > Two sources of truth. Replace the separate pill and status-line logic with one ProtectionStatus enum that drives the pill, headline, menu-bar icon, popover and VoiceOver.
 >
-> “Protected” overclaims. BAT can’t prevent theft. It locks, checks and alerts, so never use “Protected”.
+> “Protected” overclaims. Lidvero can’t prevent theft. It locks, checks and alerts, so never use “Protected”.
 >
-> Untested looks safe. While Gate B (awake, lid closed) is unproven on your macOS, BAT shouldn’t show green.
+> Untested looks safe. While Gate B (awake, lid closed) is unproven on your macOS, Lidvero shouldn’t show green.
 >
 > Colour and shield fill carry too much. Use a different symbol per state, with a filled checkmark shield only for true ARMED.
 >
@@ -86,9 +86,9 @@ These are local observations, **not** Claude quotes:
 | -------------------------- | -------- | --------------------------- | ---------------------------------------- | ----------------------------------- |
 | Alarming                   | ALARM    | Siren sounding              | Phone didn’t answer.                     | exclamationmark.triangle.fill, red  |
 | Warning                    | WARNING  | Phone didn’t answer         | Siren in {n} s.                          | exclamationmark.shield.fill, orange |
-| Not enrolled               | SETUP    | Phone not set up            | BAT can’t check for your phone.          | shield.slash, grey                  |
-| Bluetooth off or denied    | BLOCKED  | Bluetooth unavailable       | BAT can’t check for your phone.          | shield.slash, orange                |
-| Off                        | OFF      | Protection is off           | Closing the lid won’t trigger BAT.       | shield.slash, grey                  |
+| Not enrolled               | SETUP    | Phone not set up            | Lidvero can’t check for your phone.          | shield.slash, grey                  |
+| Bluetooth off or denied    | BLOCKED  | Bluetooth unavailable       | Lidvero can’t check for your phone.          | shield.slash, orange                |
+| Off                        | OFF      | Protection is off           | Closing the lid won’t trigger Lidvero.       | shield.slash, grey                  |
 | Snoozed                    | SNOOZED  | Snoozed until 4:30 PM       | No alerts until then.                    | moon.zzz, grey                      |
 | Lock not immediate         | AT RISK  | Screen doesn’t lock at once | Someone could open and use your Mac.     | exclamationmark.shield, orange      |
 | Lid test not passed        | UNTESTED | On, but not tested          | Run the lid test.                        | questionmark.circle, orange         |
@@ -105,7 +105,7 @@ These are local observations, **not** Claude quotes:
 > Popover (340 pt wide, height fits content)
 
 ```
-[icon] BAT                         [ARMED]  ⚙︎
+[icon] Lidvero                         [ARMED]  ⚙︎
 Armed: lock and siren                 (17 pt semibold)
 Phone is checked when you close the lid.
 
@@ -127,7 +127,7 @@ Last check   2:14 PM, phone answered
 >
 > Remove: the State row and Mode row. The headline already says both.
 >
-> Move to the ⚙︎ menu: Settings…, Activity Log…, Quit BAT. If protection is on, confirm Quit: “Quit and stop protection?”
+> Move to the ⚙︎ menu: Settings…, Activity Log…, Quit Lidvero. If protection is on, confirm Quit: “Quit and stop protection?”
 >
 > Test buttons: “Test page” becomes Check Phone Now, in Details. “Test notify” becomes Send Test Alert, in Settings.
 >
@@ -149,12 +149,12 @@ Last check   2:14 PM, phone answered
 
 | Step                 | Copy                                                                                | Button                                         | Passes when                                          |
 | -------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------- | ---------------------------------------------------- |
-| 1. Limits            | “BAT can lock, alert and sound a siren. It can’t stop someone taking your Mac.”     | Start Setup                                    | Read                                                 |
+| 1. Limits            | “Lidvero can lock, alert and sound a siren. It can’t stop someone taking your Mac.”     | Start Setup                                    | Read                                                 |
 | 2. Phone             | “Pair your phone in Bluetooth settings. Then lock it, wait a few minutes and test.” | Open Bluetooth Settings, Test Locked Phone     | “Phone answered”                                     |
-| 3. Alerts (optional) | “Get a message if BAT raises an alarm.”                                             | Send Test Alert, then I Got It / Didn’t Arrive | You confirm receipt                                  |
+| 3. Alerts (optional) | “Get a message if Lidvero raises an alarm.”                                             | Send Test Alert, then I Got It / Didn’t Arrive | You confirm receipt                                  |
 | 4. Screen lock       | “Require your password immediately.”                                                | Open Lock Screen Settings, Check Again         | Verified immediate                                   |
-| 5. Siren and login   | “Check the siren is loud enough.” / “Start BAT when I log in”                       | Play 3-Second Test, I Heard It                 | Heard; login item enabled if chosen                  |
-| 6. Lid test          | “Close the lid, wait for the chime, then open and unlock.”                          | Start Lid Test                                 | BAT records lock, phone check and chime while closed |
+| 5. Siren and login   | “Check the siren is loud enough.” / “Start Lidvero when I log in”                       | Play 3-Second Test, I Heard It                 | Heard; login item enabled if chosen                  |
+| 6. Lid test          | “Close the lid, wait for the chime, then open and unlock.”                          | Start Lid Test                                 | Lidvero records lock, phone check and chime while closed |
 
 > Step 6 is your Gate B test, and step 2 exercises Gate A. A single pass isn’t proof of reliability, so keep your gate testing separate and stricter.
 >
@@ -164,18 +164,18 @@ Last check   2:14 PM, phone answered
 
 | Situation               | What the person can do                      | Copy                                                                       |
 | ----------------------- | ------------------------------------------- | -------------------------------------------------------------------------- |
-| Screen locked, alarm on | Unlock. The popover isn’t reachable.        | Phone alert: “BAT alarm on your Mac, 3:42 PM. Unlock your Mac to stop it.” |
+| Screen locked, alarm on | Unlock. The popover isn’t reachable.        | Phone alert: “Lidvero alarm on your Mac, 3:42 PM. Unlock your Mac to stop it.” |
 | Just unlocked           | One large Stop button in a floating NSPanel | “Siren sounding” / Stop Alarm                                              |
 | Warning countdown       | Stop, or sound the siren now                | “Siren in 8 s”                                                             |
 | Stopped                 | See what happened                           | “Alarm stopped at 3:43 PM. Protection is still on.”                        |
 
-> Write the stop conditions from your actual state machine. Don’t say “Stops when your phone returns” unless BAT really checks again.
+> Write the stop conditions from your actual state machine. Don’t say “Stops when your phone returns” unless Lidvero really checks again.
 >
 > Also state in setup that shutdown, a forced power-off or a dead battery will silence it. The unlock notification (com.apple.screenIsUnlocked) is undocumented, so keep the menu-bar path as a fallback.
 
 ### Verbatim — 5) Accessibility
 
-> VoiceOver order: status (one element: “BAT, armed, lock and siren”), fix button, facts, Turn Off, Snooze, Details, Sound Alarm. During an alarm, Stop comes first.
+> VoiceOver order: status (one element: “Lidvero, armed, lock and siren”), fix button, facts, Turn Off, Snooze, Details, Sound Alarm. During an alarm, Stop comes first.
 >
 > Labels: call setAccessibilityLabel on the status item and icon buttons, and update it with every state change.
 >
@@ -239,7 +239,7 @@ Last check   2:14 PM, phone answered
 Ranked by honesty impact per effort, adjusted for what the code already has.
 Impact/effort: H/M/L. Feasibility is AppKit-specific.
 
-| Rank | Idea                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Impact | Effort                      | Feasibility (BAT today)                                                                                                 |
+| Rank | Idea                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Impact | Effort                      | Feasibility (Lidvero today)                                                                                                 |
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------ | --------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | 1    | One `ProtectionStatus` enum drives pill, headline, menu-bar icon and VoiceOver label; delete the second pill branch (`UI.swift:314-322` vs `:299-313`). Inputs already exist: `armed`, `snoozed`/`snoozedUntil` (`Engine.swift:32`, `Settings.swift:62`), enrolled (`phoneAddress`), `screenLockImmediate`, `alarmMode`, engine state.                                                                                                                                               | H      | S                           | Easy — pure `UI.swift` refactor                                                                                         |
 | 2    | Strict green rule + delete “Protected”: green `ARMED` only when enrolled AND immediate-lock verified AND siren mode (not default chime-only, `Settings.swift:49`) AND not snoozed. Until verified, show `CHIME` / `AT RISK` / `UNTESTED`. Also stop defaulting `screenLockImmediate` to optimistic `true` for display purposes (`Engine.swift:27`).                                                                                                                                  | H      | S                           | Easy — same enum as #1                                                                                                  |
@@ -270,7 +270,7 @@ non-green label achieves the honesty goal without new probe plumbing.
   but no GUI lid-test pass record exists. The shutdown/dead-battery claim in
   §4 was not verified in code during this read-only pass.
 - Claude’s popover wireframe facts (“Galaxy S24”, “ntfy, tested 10 Dec”) are
-  illustrative placeholders. BAT stores only `phoneAddress`
+  illustrative placeholders. Lidvero stores only `phoneAddress`
   (`Settings.swift:42`) and a free-form `notifyStatus` string
   (`Engine.swift:25`); showing a phone name or “tested” date needs new
   persisted state or a Bluetooth name lookup.

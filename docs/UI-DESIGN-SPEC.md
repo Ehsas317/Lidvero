@@ -1,6 +1,6 @@
-# BAT — AppKit UI Design Spec (Normative)
+# Lidvero — AppKit UI Design Spec (Normative)
 
-Status: **normative for the BAT implementation pass.** Where this spec and
+Status: **normative for the Lidvero implementation pass.** Where this spec and
 `Sources/Sentinel/UI.swift` disagree, this spec wins and UI.swift changes.
 Tokens below are the _only_ approved values. Everything not listed here is
 forbidden (no ad-hoc sizes, colors, fonts, symbols, or corner radii).
@@ -121,7 +121,7 @@ Weights allowed: `regular`, `medium`, `semibold`, and `bold` (pill only).
 
 | Token           | Size / weight / color                                 | Use (only)                                                                                                                                                                                                                                              |
 | --------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| T-title         | 15 semibold, C-label                                  | Popover header word `BAT`. The only 15pt text in the app.                                                                                                                                                                                               |
+| T-title         | 15 semibold, C-label                                  | Popover header word `Lidvero`. The only 15pt text in the app.                                                                                                                                                                                               |
 | T-status        | 12 medium, color per §1.3                             | Popover status line (one line).                                                                                                                                                                                                                         |
 | T-rowKey        | 12 regular, C-secondary                               | Popover row keys (`State`, `Lid`, …) **and** Settings numeric-row labels (§3.4). Same role, same look.                                                                                                                                                  |
 | T-rowValue      | 12 medium, C-label (C-red for Phone-not-enrolled)     | Popover row values, right-aligned.                                                                                                                                                                                                                      |
@@ -168,7 +168,7 @@ governs positions and gaps, not glyph boxes.
 | S-gap                         | 8           | Standard gap between blocks/controls.                                                         |
 | S-gapTight                    | 4           | Row leading, field-to-field leading.                                                          |
 | S-sepBlock                    | 8 + 1 + 8   | Gap, separator, gap — the only separator rhythm, everywhere.                                  |
-| S-padTopPopover / S-padBottom | 16 / 24     | Popover vertical padding (24 bottom absorbs ≤8pt rounding slack; BAT verifies by screenshot). |
+| S-padTopPopover / S-padBottom | 16 / 24     | Popover vertical padding (24 bottom absorbs ≤8pt rounding slack; Lidvero verifies by screenshot). |
 | S-padTopSettings              | 24          | Settings first header inset from window top.                                                  |
 | S-footerPadBottom             | 16          | Settings footer buttons' distance from window bottom.                                         |
 
@@ -176,7 +176,7 @@ governs positions and gaps, not glyph boxes.
 
 - Width **344** (multiple of 8), horizontal margin 16 → content width **312**.
 - Height **≤472** with the setup hint visible; **≤416** enrolled
-  (hint hidden, §5.6). Height is driven by the blocks below; BAT must
+  (hint hidden, §5.6). Height is driven by the blocks below; Lidvero must
   screenshot-verify no overlap/clipping in both heights.
 - Block order and heights: header 24 → gap 4 → status 16 →
   sepBlock → 3 rows → sepBlock → 3 rows → sepBlock → 3 rows →
@@ -269,7 +269,7 @@ Scroll view inset 0, both scrollers on. Only the font token changes
 Allowed SF Symbols in v1: **`shield` and `shield.fill` — nothing else.**
 No bell, gear, checkmark, or exclamation symbols anywhere; all actions
 are text buttons/menu items (§3.3). Both images are created once with
-`accessibilityDescription: "BAT"` (UI.swift:13-14 — ratified; the header
+`accessibilityDescription: "Lidvero"` (UI.swift:13-14 — ratified; the header
 icon is decorative because the state is spoken by the status line text
 and pill).
 
@@ -287,14 +287,14 @@ normative mapping is what `refresh()` must produce (UI.swift:84-88,
 ### 4.2 Menu-bar item
 
 - `variableLength` status item; `imagePosition = .imageLeading`;
-  title is the literal **`BAT`, constant in every state** — never
+  title is the literal **`Lidvero`, constant in every state** — never
   state-dependent text, badges, or punctuation (UI.swift:57 ratified).
 - `toolTip` is the constant string
-  `BAT — click for dashboard, right-click for menu` (UI.swift:58 ratified).
+  `Lidvero — click for dashboard, right-click for menu` (UI.swift:58 ratified).
   Not state-dependent.
 - Accessibility label is the only state-varying text (UI.swift:92-97 ratified):
-  `BAT, alarming` / `BAT, warning` / `BAT, not enrolled` /
-  `BAT, not armed` / `BAT, armed and watching`.
+  `Lidvero, alarming` / `Lidvero, warning` / `Lidvero, not enrolled` /
+  `Lidvero, not armed` / `Lidvero, armed and watching`.
 - Left-click toggles the popover; right-click shows the menu
   (UI.swift:61,104-107 ratified). Menu items use native menu font —
   never set a menu item font.
@@ -335,7 +335,7 @@ tokens (UI.swift:218-235, 285-295). **Violations are geometric only:**
 step 21 → 20, key width 130 → 128, value x 150 → 152 (V-08); the
 status-line block spacing (V-09). The screen-lock status string is long
 (UI.swift:306) — at 12 medium in 312pt it must fit one line without
-truncation; BAT must verify at build time, and if it wraps, the block
+truncation; Lidvero must verify at build time, and if it wraps, the block
 grows by one 16pt line and the popover budget absorbs it (do not shrink
 the font to fit).
 
@@ -503,7 +503,7 @@ vs. second-row 11pt compact exception (UI.swift:269, §2).
 
 ---
 
-## 7. BAT compliance checklist
+## 7. Lidvero compliance checklist
 
 - [ ] Light + Dark screenshots: popover in alarming / warning /
       not-enrolled / not-armed / armed, hint visible and hidden;

@@ -4,7 +4,7 @@ import Foundation
 //
 // Why this exists: macOS 27 no longer exposes menu-bar items via
 // Accessibility, so QA cannot drive the live app through the UI. A DEBUG
-// build launched with LIDVERO_CONTROL=1 (alias BAT_CONTROL=1) registers for
+// build launched with LIDVERO_CONTROL=1 (alias LIDVERO_CONTROL=1) registers for
 // "com.lidvero.control" distributed notifications (posted by
 // `lidvero control <verb>`, see main.swift) and writes a JSON status file
 // after every verb, so the lead can drive check/lid/settings flows
@@ -25,7 +25,7 @@ private enum ControlGate {
     static let enabled: Bool = {
         #if DEBUG
         return ProcessInfo.processInfo.environment["LIDVERO_CONTROL"] == "1"
-            || ProcessInfo.processInfo.environment["BAT_CONTROL"] == "1"
+            || ProcessInfo.processInfo.environment["LIDVERO_CONTROL"] == "1"
         #else
         return false
         #endif
@@ -34,7 +34,7 @@ private enum ControlGate {
 
 extension Engine {
     /// True only in DEBUG builds launched with LIDVERO_CONTROL=1
-    /// (BAT_CONTROL=1 alias). Always false in release.
+    /// (LIDVERO_CONTROL=1 alias). Always false in release.
     var controlEnabled: Bool { ControlGate.enabled }
 
     /// Registers the control observer when enabled. In release this body

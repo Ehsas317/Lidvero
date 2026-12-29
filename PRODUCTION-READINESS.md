@@ -6,7 +6,7 @@ count, screenshot, probe).
 
 ## In flight (agents)
 
-- [ ] Rename BAT → Lidvero (package, bundle id + migration, UI strings, scripts, CI)
+- [ ] Rename Lidvero → Lidvero (package, bundle id + migration, UI strings, scripts, CI)
 - [ ] Logo via ChatGPT/ego-lite (3 concepts → critique → refine → production vectors)
 - [ ] README rewrite + screenshots (ChatGPT via ego-lite) — agent done, lead audit done; commit after rename literals align
 - [ ] Motion/animation smoothness audit (specialist)
@@ -72,7 +72,7 @@ Security follow-up returned 2026-12-13: F1 **sound** (residuals R1a nil-admit, R
 ## Copy honesty catches (lead visual audits)
 
 - [ ] `setupHint` (UICopy) still claimed "Lidvero locks the Mac" + warn-first flow — false since no-self-lock/grace-0; replacement text sent to rename agent, verify in its return screenshot
-- [ ] Rename log migration gap: Logs/BAT → Logs/Lidvero chain (events.jsonl + episode.json) — flagged to rename agent
+- [ ] Rename log migration gap: Logs/Lidvero → Logs/Lidvero chain (events.jsonl + episode.json) — flagged to rename agent
 
 ## RAM (owner task 2026-12-13)
 
@@ -88,10 +88,10 @@ Batch B (after T1/T2/T3 lands; UIDashboard/UI callers): pill-tint explicit CABas
 
 ## Release backlog (audit returned 2026-12-13: NO-GO public / GO personal after wording fixes)
 
-- [x] B2/B3 (README): uninstall section + "Upgrading from BAT" steps (all literals grep-verified; sentinel legacy included)
+- [x] B2/B3 (README): uninstall section + "Upgrading from Lidvero" steps (all literals grep-verified; sentinel legacy included)
 - [x] B4 honesty: `holdUnverified` in display chain above !armed (selector-12 ⇒ armed==false; below would be dead code) — pill "HOLD UNVERIFIED", menu-bar "Lidvero unverified" (fits 148pt; full phrase in label/tooltip). 2 tests.
 - [x] M1 caption (siren mode + no notify, idle-gated) · M2 instant-siren caption under alarm popup · M3 LaunchAgent coexistence note on login-toggle-off save · M6 BT-permission caption on UNKNOWN
-- [x] Battery-floor `<` alignment (tick + critical notify + caption + copy) · README `Lidvero.dmg` case. Remaining minors: dead ReduceTransparency accessor deletion (trivial, opportunistic); `bat.firstLaunchSeen` removal-after-one-release note
+- [x] Battery-floor `<` alignment (tick + critical notify + caption + copy) · README `Lidvero.dmg` case. Remaining minors: dead ReduceTransparency accessor deletion (trivial, opportunistic); `lidvero.firstLaunchSeen` removal-after-one-release note
 - [ ] M5 (with signing decision): versioned+arch DMG name, refuse `-dirty`, CI publishes DMG+SHA
 - [ ] B1 signing: parked by owner (Developer ID + notarize wired in scripts; relabel personal/unsigned until then)
 
@@ -112,7 +112,7 @@ Verified sound (keep): triple-coded state everywhere, sensor-panel single-elemen
 ## Release mechanics
 
 - [ ] Commit + CI green + DMG from renamed tree; verify checksum/codesign/MenuBar assets
-- [ ] README literal alignment (BAT_* env vars, log paths, identity name) post-rename
+- [ ] README literal alignment (LIDVERO_* env vars, log paths, identity name) post-rename
 - [ ] Recapture screenshots showing Lidvero build
 - [ ] Uninstall doc (login item, sudoers rule, logs)
 - [ ] Signing: parked by owner (scripts ready; Developer ID + notarize when wanted)

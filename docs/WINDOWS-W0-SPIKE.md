@@ -1,11 +1,11 @@
-# BAT-Windows W0 spike: can Windows answer "is my phone here?"
+# Lidvero-Windows W0 spike: can Windows answer "is my phone here?"
 
 Status: **executable spike plan, not yet run.** Run it verbatim on the target
 Windows 11 laptop + owner's phone. This fills `WINDOWS-MAPPING.md` §1b/§3-R1/§4-W0.
 `[verify]` = asserted from SDK knowledge, **not** confirmed on your machine — the
 spike exists to replace `[verify]` with evidence. Paste results into §4 below.
 
-macOS baseline being preserved (`BAT-design.md` §3, `Detector.swift:31-66`):
+macOS baseline being preserved (`Lidvero-design.md` §3, `Detector.swift:31-66`):
 one-shot Classic **page to a fixed BD_ADDR**, no inquiry/scan, no service, no
 phone app, no pairing dialog, tri-state `FOUND` (page answered / already
 connected) / `NOT_FOUND` (genuine timeout only) / `UNKNOWN` (everything else);
@@ -44,7 +44,7 @@ identifies the owner's phone present (19/20 beside) and positively absent
 ## 2. Candidate mechanisms — what each can and cannot prove
 
 Constraints for all: user-session, unelevated, no service/driver (mapping R5);
-BAT rule "no continuous scanning" (`BAT-design.md` §2) — a candidate that only
+Lidvero rule "no continuous scanning" (`Lidvero-design.md` §2) — a candidate that only
 works as a watcher/scanner fails on rule alone unless owner re-specs it.
 
 | #   | Mechanism                                                                                                                                                                                       | Proves present?                                                           | Proves absent?                                                                                                        | Positive ID of _owner's_ phone?                                                                            | Phone app?                                | Permissions / Win11 constraints                                                                                                                                                            |
@@ -56,7 +56,7 @@ works as a watcher/scanner fails on rule alone unless owner re-specs it.
 | E   | BLE advertisement watcher: `BluetoothLEAdvertisementWatcher` (BLE **only**)                                                                                                                     | Proximity hint _iff_ an advert with a stable, recognisable ID is received | No: silence = off OR out-of-range OR randomised address OR not advertising when idle                                  | **Generally no** (see §2.5)                                                                                | No — but then usually no stable ID either | Continuous watching = scanning (rule violation unless re-specced); needs Bluetooth capability declared `[verify per packaging]`                                                            |
 
 **2.5 No-app phone reality (state it plainly):** stock iPhone/Android with no
-app installed do **not** emit a stable, identifiable BLE advertisement BAT
+app installed do **not** emit a stable, identifiable BLE advertisement Lidvero
 could match: BLE addresses rotate/resolve privately, advertisements (when
 present) carry no owner-stable identifier, and an idle/locked phone often
 does not advertise at all `[verify with Step 3c on your phone]`. So E without
@@ -129,7 +129,7 @@ Run: `dotnet run`. Repeat per condition in 3b; record prompt-or-not verbatim.
 
 ### 3b. Presence-list behaviour: out-of-range vs phone-BT-off (candidates B/C)
 
-These two must be distinguished — BAT can only alarm on _proven_ absence.
+These two must be distinguished — Lidvero can only alarm on _proven_ absence.
 For each condition, run **both** 3a-PowerShell and 3a-C# and note whether the
 phone stays listed / `ConnectionStatus` changes / any error text changes:
 
@@ -176,9 +176,9 @@ Run `dotnet run` at each distance: beside (0.5 m), same room (3 m), next room.
 beside, RSSI clearly separating beside vs next-room, and _silence_ reliably
 only when BT-off/absent. Rotating addresses or no hits beside = E fails
 positive-ID; record it, do not tune around it. RSSI is a hint at best
-(`BAT-design.md` §3: "information only until testing shows otherwise").
+(`Lidvero-design.md` §3: "information only until testing shows otherwise").
 
-### 3b-matrix. Trial counts before judging (mirror Gate A, `BAT-design.md` §9)
+### 3b-matrix. Trial counts before judging (mirror Gate A, `Lidvero-design.md` §9)
 
 Candidates A/D: 20 trials each in {beside+locked, beside+idle-30-min,
 pocket/bag, next-room, out-of-range, phone-BT-off, laptop-BT-off}, logging
@@ -220,7 +220,7 @@ Log attached: w0-log.txt excerpt below
 
 ## 5. Recommendation
 
-**If PASS:** build BAT-Windows on the winning mechanism only (expected A, with
+**If PASS:** build Lidvero-Windows on the winning mechanism only (expected A, with
 D as fast-path — `[verify]` by spike), behind the verbatim tri-state/freeze
 rules of `WINDOWS-MAPPING.md` §2; re-derive the error→`FOUND/NOT_FOUND/UNKNOWN`
 table from the logged HRESULTs/exceptions + elapsed (the ≥90%-elapsed rule
@@ -231,7 +231,7 @@ ports, the codes do not). Shell language decided from what the probe needed
 phone presence via an **optional companion app** on the phone doing a signed
 challenge–response (laptop sends nonce, phone proves possession of the
 enrolled key over an authenticated channel), with BLE/RSSI demoted to a
-coarse hint only. That changes the no-app rule (`BAT-design.md` §2) and adds
+coarse hint only. That changes the no-app rule (`Lidvero-design.md` §2) and adds
 enrolment/key management — a design decision, not a port detail. Interim
 fallback per mapping R1(iii): ship Windows as notify/lock-only with no
 auto-detection, clearly labelled as such.

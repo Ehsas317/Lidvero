@@ -1,16 +1,16 @@
 # CHAOS-MONKEY-3 — Notify/queue/state fuzz (2026-12-12)
 
 Scope: `Notifier` queue, `Payload` JSON, Telegram/SMTP/ntfy guards in
-`Sources/BAT/Notify.swift` + `Sources/BAT/Settings.swift`. Report-only — no repo code changed.
+`Sources/Lidvero/Notify.swift` + `Sources/Lidvero/Settings.swift`. Report-only — no repo code changed.
 
-Harness (stays in /tmp): `/tmp/bat-chaos3/harness-main.swift`, compiled with repo
+Harness (stays in /tmp): `/tmp/lidvero-chaos3/harness-main.swift`, compiled with repo
 `Settings.swift` + `Notify.swift` + `Detector.swift` →
-`/tmp/bat-chaos3/harness` (raw `harness-out.txt` alongside). Loopback-only listener
+`/tmp/lidvero-chaos3/harness` (raw `harness-out.txt` alongside). Loopback-only listener
 inside the harness captured ntfy requests; no external network, no adb/phone/BT.
 Every execution carried:
 
 ```
-BAT_DEFAULTS_SUITE=com.bat.chaos3 BAT_LOG_DIR=/tmp/bat-chaos3-logs HOME=/tmp/bat-chaos3-home
+LIDVERO_DEFAULTS_SUITE=com.lidvero.chaos3 LIDVERO_LOG_DIR=/tmp/lidvero-chaos3-logs HOME=/tmp/lidvero-chaos3-home
 ```
 
 ## Isolation (verified, incl. correction from pre-fix phase)
@@ -18,13 +18,13 @@ BAT_DEFAULTS_SUITE=com.bat.chaos3 BAT_LOG_DIR=/tmp/bat-chaos3-logs HOME=/tmp/bat
 - Override verified in source: suite name env `Settings.swift:22`, migration skipped when set
   (`Settings.swift:31`), log dir env (`Settings.swift:169-173`). `swift build` sanity: PASS.
 - Preflight P1: sentinel written to chaos3 suite read back OK; same key in real
-  `com.bat.app` suite = absent. Harness printed `suiteName=com.bat.chaos3`,
-  `logURL=/tmp/bat-chaos3-logs/events.jsonl`.
-- Real `~/Library/Preferences/com.bat.app.plist` sha256 before all chaos3 runs and after
+  `com.lidvero.app` suite = absent. Harness printed `suiteName=com.lidvero.chaos3`,
+  `logURL=/tmp/lidvero-chaos3-logs/events.jsonl`.
+- Real `~/Library/Preferences/com.lidvero.app.plist` sha256 before all chaos3 runs and after
   cleanup identical: `5048a49b2ed888f2258804caf8ab4e5da9e04ad769743ad6ec60bc0685b63405`;
   parsed-dict diff vs pre-run snapshot: **zero changed keys**; `pendingNotify`
-  unchanged (2117 bytes, byte-identical). Cleanup done: `defaults delete com.bat.chaos3`,
-  `rm -rf /tmp/bat-chaos3-logs /tmp/bat-chaos3-home`, no processes left.
+  unchanged (2117 bytes, byte-identical). Cleanup done: `defaults delete com.lidvero.chaos3`,
+  `rm -rf /tmp/lidvero-chaos3-logs /tmp/lidvero-chaos3-home`, no processes left.
 - **Correction (pre-fix phase, this session):** before the override landed, a $HOME-isolation
   probe wrote `chaos3Canary` into the REAL suite (cfprefsd ignores `$HOME`— Chaos1's
 finding, confirmed independently here:`homeDirectoryForCurrentUser`stayed`/Users/apple`).
@@ -101,7 +101,7 @@ branch fires (password presence itself unprobed, B5).
 | e8 topic `café ☃`                    | PASS    | `/caf%C3%A9%20%E2%98%83`                                                                                  |
 | e9 https to plain listener           | PASS    | clean `(false, "ntfy: A TLS error caused the secure connection to fail.")`, no hang                       |
 
-### BAT selftest ×3 (`.build/debug/BAT selftest`, same env prefix)
+### Lidvero selftest ×3 (`.build/debug/Lidvero selftest`, same env prefix)
 
 3/3 runs exit 0, all 9 simulated checks PASS each run (FOUND/NOT_FOUND→WARNING/UNKNOWN/
 unlock & lid cancels; notify-failure-queued: SMTP-invalid queued 0→1→2→3 across runs in
@@ -127,7 +127,7 @@ all valid JSON; full chaos log 105 lines, 0 invalid, all rows carry `ts`+`event`
   `stripCRLF` (`:96-98`) used for ntfy/Telegram. Needs gmail host + valid addrs + Keychain
   password + network to exercise; not sent here by design.
 - **B4 (info, process) $HOME ≠ isolation on macOS** — cfprefsd serves suites by passwd home;
-  fixed for chaos work by the `BAT_DEFAULTS_SUITE`/`BAT_LOG_DIR` overrides
+  fixed for chaos work by the `LIDVERO_DEFAULTS_SUITE`/`LIDVERO_LOG_DIR` overrides
   (`Settings.swift:20-31,169-173`). Any future harness not setting both env vars will hit
   the real suite/log.
 - **B5 (info) "Read" with write side effect** — `Keychain.password()`

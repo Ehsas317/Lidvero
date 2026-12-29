@@ -70,7 +70,7 @@ Setting `notifyMethodsRaw` normalizes (parse → canonical join) and writes **bo
 
 ⚠️ **Empty-set trap (must implement as written):** never `removeObject(forKey:"notifyMethods")` for "none". If the key were absent, the getter falls back to legacy `"notifyMethod"`, resurrecting a channel the user just turned off. Explicit `""` is the only correct empty representation.
 
-Fallback-in-getter means no eager migration pass and no new `__batMigrated*` flag. Materialization happens naturally on next save. Also add `"notifyMethods"` to the copy-if-absent key list in `migrateIfNeeded()` (stage-2 suite migration, `Settings.swift:31`) — one token, future-proof; legacy suite won't have it.
+Fallback-in-getter means no eager migration pass and no new `__lidveroMigrated*` flag. Materialization happens naturally on next save. Also add `"notifyMethods"` to the copy-if-absent key list in `migrateIfNeeded()` (stage-2 suite migration, `Settings.swift:31`) — one token, future-proof; legacy suite won't have it.
 
 Downgrade behaviour: an older binary reads legacy `"notifyMethod"` = first canonical enabled channel and works single-channel. Queue downgrade is covered in §3 (flat optional fields are ignored by old `[Payload]` decode). Nothing is ever deleted by migration (matches the stage-2 copy-not-delete precedent).
 

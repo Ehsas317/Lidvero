@@ -20,14 +20,14 @@ for arg in "$@"; do
     *) echo "error: unknown argument '$arg' (usage: ./build.sh [install] [--notarize])" >&2; exit 2 ;;
   esac
 done
-# BAT_NOTARY_PROFILE alone never triggers notarization; require --notarize explicitly (audit M4).
+# LIDVERO_NOTARY_PROFILE alone never triggers notarization; require --notarize explicitly (audit M4).
 
 print_dev_id_help() {
   echo "  Create a Developer ID Application certificate (owner-only: needs your Apple ID + paid Apple Developer Program):" >&2
   echo "    Xcode → Settings → Accounts → sign in → Manage Certificates → + → Developer ID Application" >&2
   echo "  Confirm it appears in your keychain:" >&2
   echo "    security find-identity -v -p codesigning" >&2
-  echo "  Then build release with: BAT_SIGN_IDENTITY=\"Developer ID Application: <Name> (<TEAMID>)\" ./build.sh" >&2
+  echo "  Then build release with: LIDVERO_SIGN_IDENTITY=\"Developer ID Application: <Name> (<TEAMID>)\" ./build.sh" >&2
 }
 
 swift build -c release
@@ -49,12 +49,12 @@ BVER="$(git rev-list --count HEAD 2>/dev/null || echo 1)+$SHORT$DIRTY"; /usr/lib
 # against .build/release/Lidvero. make-dmg.sh verifies .build/release/Lidvero against
 # this stamp, and its codesign --verify proves the app was not altered since.
 shasum -a 256 "$APP/Contents/MacOS/Lidvero" > .build/lidvero-built.sha256
-IDENTITY="${BAT_SIGN_IDENTITY:-Lidvero Local Signing}"
-# Pre-rename installs carry "BAT Local Signing": fall back to it so the identity
+IDENTITY="${LIDVERO_SIGN_IDENTITY:-Lidvero Local Signing}"
+# Pre-rename installs carry "Lidvero Local Signing": fall back to it so the identity
 # (and its TCC/Keychain grants) survives the rename instead of churn.
-if [[ -z "${BAT_SIGN_IDENTITY:-}" ]] && ! security find-identity -p codesigning 2>/dev/null | grep -q "$IDENTITY" \
-   && security find-identity -p codesigning 2>/dev/null | grep -q "BAT Local Signing"; then
-  IDENTITY="BAT Local Signing"
+if [[ -z "${LIDVERO_SIGN_IDENTITY:-}" ]] && ! security find-identity -p codesigning 2>/dev/null | grep -q "$IDENTITY" \
+   && security find-identity -p codesigning 2>/dev/null | grep -q "Lidvero Local Signing"; then
+  IDENTITY="Lidvero Local Signing"
 fi
 # Developer ID signatures need hardened runtime + a secure timestamp to notarize.
 SIGN_EXTRA=""
@@ -65,8 +65,8 @@ if security find-identity -p codesigning 2>/dev/null | grep -q "$IDENTITY"; then
   # $SIGN_EXTRA word-splitting is intentional (empty, or the two flags above).
   codesign --force $SIGN_EXTRA --sign "$IDENTITY" --identifier com.lidvero.app "$APP"
   SIGNED_IDENTITY="$IDENTITY"
-elif [ -n "${BAT_SIGN_IDENTITY:-}" ]; then
-  echo "ERROR: BAT_SIGN_IDENTITY='$IDENTITY' not found in keychain; refusing ad-hoc fallback (would churn TCC/Keychain grants)" >&2
+elif [ -n "${LIDVERO_SIGN_IDENTITY:-}" ]; then
+  echo "ERROR: LIDVERO_SIGN_IDENTITY='$IDENTITY' not found in keychain; refusing ad-hoc fallback (would churn TCC/Keychain grants)" >&2
   print_dev_id_help
   exit 1
 else
@@ -82,14 +82,14 @@ codesign -dvv "$APP" 2>/dev/null | awk '/^CDHash=/{print $2}' > .build/lidvero-c
 codesign -d -r- "$APP" 2>/dev/null | grep -q 'certificate leaf' || echo "WARNING: DR is not cert-pinned (cdhash churn expected)" >&2
 echo "Built $APP"
 
-# Opt-in only: runs only when --notarize was passed (BAT_NOTARY_PROFILE must also be set).
+# Opt-in only: runs only when --notarize was passed (LIDVERO_NOTARY_PROFILE must also be set).
 if [[ "$NOTARIZE" == "1" ]]; then
   echo "== notarize (opt-in) =="
-  if [[ -z "${BAT_NOTARY_PROFILE:-}" ]]; then
-    echo "ERROR: notarization requested but BAT_NOTARY_PROFILE is not set." >&2
+  if [[ -z "${LIDVERO_NOTARY_PROFILE:-}" ]]; then
+    echo "ERROR: notarization requested but LIDVERO_NOTARY_PROFILE is not set." >&2
     echo "  One-time owner setup (interactive; credentials stay in your keychain, never in this repo):" >&2
-    echo "    DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer} xcrun notarytool store-credentials bat-notary" >&2
-    echo "  Then re-run: BAT_NOTARY_PROFILE=bat-notary ./build.sh --notarize" >&2
+    echo "    DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer} xcrun notarytool store-credentials lidvero-notary" >&2
+    echo "  Then re-run: LIDVERO_NOTARY_PROFILE=lidvero-notary ./build.sh --notarize" >&2
     exit 1
   fi
   case "$SIGNED_IDENTITY" in
@@ -103,8 +103,8 @@ if [[ "$NOTARIZE" == "1" ]]; then
   ZIP="$ZIPDIR/Lidvero.zip"
   trap 'rm -rf "$ZIPDIR"' EXIT
   ditto -c -k --keepParent "$APP" "$ZIP"
-  if ! xcrun notarytool submit --wait --keychain-profile "$BAT_NOTARY_PROFILE" "$ZIP"; then
-    echo "ERROR: notarytool submit failed. Check the keychain profile exists (create it with 'xcrun notarytool store-credentials $BAT_NOTARY_PROFILE'), the Developer ID identity is valid, and you are online. Profile contents are never printed." >&2
+  if ! xcrun notarytool submit --wait --keychain-profile "$LIDVERO_NOTARY_PROFILE" "$ZIP"; then
+    echo "ERROR: notarytool submit failed. Check the keychain profile exists (create it with 'xcrun notarytool store-credentials $LIDVERO_NOTARY_PROFILE'), the Developer ID identity is valid, and you are online. Profile contents are never printed." >&2
     exit 1
   fi
   xcrun stapler staple "$APP"
@@ -137,15 +137,15 @@ if [[ "$INSTALL" == "1" ]]; then
     echo "Warning: sudoers rule failed visudo check; not installed" >&2
   fi
   rm -f "$tmp"
-  [ -f "$HOME/Library/Logs/BAT/events.jsonl" ] && [ ! -f "$HOME/Library/Logs/Lidvero/events.jsonl" ] && mv "$HOME/Library/Logs/BAT/events.jsonl" "$HOME/Library/Logs/Lidvero/events.jsonl" || true
+  [ -f "$HOME/Library/Logs/Lidvero/events.jsonl" ] && [ ! -f "$HOME/Library/Logs/Lidvero/events.jsonl" ] && mv "$HOME/Library/Logs/Lidvero/events.jsonl" "$HOME/Library/Logs/Lidvero/events.jsonl" || true
   [ -f "$HOME/Library/Logs/Sentinel/events.jsonl" ] && [ ! -f "$HOME/Library/Logs/Lidvero/events.jsonl" ] && mv "$HOME/Library/Logs/Sentinel/events.jsonl" "$HOME/Library/Logs/Lidvero/events.jsonl" || true
-  [ -f "$HOME/Library/Logs/Bat/stdout.log" ] && [ ! -f "$HOME/Library/Logs/Lidvero/stdout.log" ] && mv "$HOME/Library/Logs/Bat/stdout.log" "$HOME/Library/Logs/Lidvero/stdout.log" || true
-  [ -f "$HOME/Library/Logs/Bat/stderr.log" ] && [ ! -f "$HOME/Library/Logs/Lidvero/stderr.log" ] && mv "$HOME/Library/Logs/Bat/stderr.log" "$HOME/Library/Logs/Lidvero/stderr.log" || true
+  [ -f "$HOME/Library/Logs/Lidvero/stdout.log" ] && [ ! -f "$HOME/Library/Logs/Lidvero/stdout.log" ] && mv "$HOME/Library/Logs/Lidvero/stdout.log" "$HOME/Library/Logs/Lidvero/stdout.log" || true
+  [ -f "$HOME/Library/Logs/Lidvero/stderr.log" ] && [ ! -f "$HOME/Library/Logs/Lidvero/stderr.log" ] && mv "$HOME/Library/Logs/Lidvero/stderr.log" "$HOME/Library/Logs/Lidvero/stderr.log" || true
   sed "s|/Users/USER|$HOME|g" Resources/com.lidvero.app.plist > "$HOME/Library/LaunchAgents/com.lidvero.app.plist"
   launchctl bootout "gui/$(id -u)/com.lidvero.app" 2>/dev/null || true
   launchctl bootout "gui/$(id -u)/com.sentinel.app" 2>/dev/null || true
-  launchctl bootout "gui/$(id -u)/com.bat.app" 2>/dev/null || true # pre-rename label (upgrade path)
-  rm -f "$HOME/Library/LaunchAgents/com.sentinel.app.plist" "$HOME/Library/LaunchAgents/com.bat.app.plist"
+  launchctl bootout "gui/$(id -u)/com.lidvero.app" 2>/dev/null || true # pre-rename label (upgrade path)
+  rm -f "$HOME/Library/LaunchAgents/com.sentinel.app.plist" "$HOME/Library/LaunchAgents/com.lidvero.app.plist"
   launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.lidvero.app.plist"
   sleep 2
   if launchctl print "gui/$(id -u)/com.lidvero.app" 2>/dev/null | grep -q "state = running"; then

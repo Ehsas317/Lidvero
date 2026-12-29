@@ -1,4 +1,4 @@
-# BAT — TDD test plan for the remaining hardening work
+# Lidvero — TDD test plan for the remaining hardening work
 
 Scope: logic hardening in Engine / Detector / Notify / LidSleep / Settings, plus the
 UI must-fixes. Target: **80%+ line coverage on the state machine (`Engine.swift`)
@@ -10,7 +10,7 @@ glue are explicitly _not_ in the 80% denominator.
 Inputs this plan is built from (read-only):
 
 - `Sources/Sentinel/main.swift` — `CLI.run` dispatch and the `runSelftest()` harness (lines 124–250).
-- `docs/BAT-design.md` — spec §5 (state machine), §10 (test scenarios), §11 (open decisions).
+- `docs/Lidvero-design.md` — spec §5 (state machine), §10 (test scenarios), §11 (open decisions).
 - Current production seams in `Engine.swift`, `Detector.swift`, `Notify.swift`, `LidSleep.swift`, `Settings.swift`, `Alarm.swift`, `UI.swift`.
 
 > The parent review's C2–C8 IDs are not recorded anywhere in this repo (no matches
@@ -600,7 +600,7 @@ a skipped test). One phase = one green `selftest` commit. Do not batch phases.
 | 5     | **Sleep-hold leaks & stranded states** — RECOVERING forever, idle-with-lid-shut awake, docked false-alarm, battery drain in bag           | E7, E8, E15, E16, E12, E13, E9, L1–L5                              | `finishToSleep` stop-siren/timer teardown + sleep-retry-once, `finishToIdle` lid-shut sleep, docked skip, battery-floor paths, lid pure-logic extractions                                                                                                | Needs FakeLid + FakePower + FakeClock; several of these fixes already exist in the working tree — the tests are regression-locks: run red-check (§9) by stashing the fix hunk per test   |
 | 6     | **Settings corruption** — unclamped values break watchdog math (`retries × timeout`), bad enum raw values, `.standard` pollution          | S1–S8                                                              | getter-side clamping, enum fallbacks, suite injection (Phase 0)                                                                                                                                                                                          | Mostly already correct — tests characterise and lock. Cheap; can run parallel with Phase 4 after Phase 0                                                                                 |
 | 7     | **UI must-fixes** — wrong armed/alarming affordance, silent save clamps, password overwrite, enroll bypass via already-connected shortcut | U1–U8, E19, E20, E21, A1, A2                                       | render-model extraction, save-mapping extraction with fakeable keychain/login, `allowAlreadyConnected:false` in enroll/test-page, screen-lock parser extraction                                                                                          | Last because it consumes the stabilised Engine/Settings APIs; pure-model tests avoid any XCUITest dependency                                                                             |
-| 8     | Manual conversion (§8)                                                                                                                    | —                                                                  | retire 3 of 5 `SKIP` lines (E7/E10/E12 land them); update §10 table in BAT-design.md only after manual pass                                                                                                                                              | Bookkeeping, after everything below is green                                                                                                                                             |
+| 8     | Manual conversion (§8)                                                                                                                    | —                                                                  | retire 3 of 5 `SKIP` lines (E7/E10/E12 land them); update §10 table in Lidvero-design.md only after manual pass                                                                                                                                              | Bookkeeping, after everything below is green                                                                                                                                             |
 
 Estimated test counts: Engine 21, Detector 4 groups (~30 `expectEq` rows in D1
 alone), Notify 9, LidSleep 5, Settings 8, Alarm 2, UI 8 — **≈66 named tests**
@@ -623,11 +623,11 @@ Phase-0 spike (≤15 min, time-boxed): try instrumented build + `llvm-cov`
 
 ```sh
 swift build -Xswiftc -enable-code-coverage   # spike: confirm profdata is emitted
-LLVM_PROFILE_FILE=/tmp/bat-%m.profraw .build/debug/Sentinel selftest
-xcrun llvm-profdata merge -sparse /tmp/bat-*.profraw -o /tmp/bat.profdata
-xcrun llvm-cov report .build/debug/Sentinel -instr-profile=/tmp/bat.profdata \
+LLVM_PROFILE_FILE=/tmp/lidvero-%m.profraw .build/debug/Sentinel selftest
+xcrun llvm-profdata merge -sparse /tmp/lidvero-*.profraw -o /tmp/lidvero.profdata
+xcrun llvm-cov report .build/debug/Sentinel -instr-profile=/tmp/lidvero.profdata \
     -object .build/debug/Sentinel | grep -E "Engine.swift|Detector.swift"
-xcrun llvm-cov show .build/debug/Sentinel -instr-profile=/tmp/bat.profdata \
+xcrun llvm-cov show .build/debug/Sentinel -instr-profile=/tmp/lidvero.profdata \
     Sources/Sentinel/Engine.swift | less   # uncovered lines → new tests or explicit exclusion note
 ```
 
@@ -696,7 +696,7 @@ git stash pop
 ./build.sh
 ```
 
-Acceptance for "BAT remaining work done":
+Acceptance for "Lidvero remaining work done":
 
 - `selftest` (all sections) green, exit 0, wall time ≤ 30 s, from a clean
   `~/Library/Preferences` state (suite isolation means `.standard` is untouched —

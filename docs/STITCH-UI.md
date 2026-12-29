@@ -1,14 +1,14 @@
-# STITCH-UI — Google Stitch probe for BAT UI concepts
+# STITCH-UI — Google Stitch probe for Lidvero UI concepts
 
 Agent 1 of 10 (UI/UX). Read-only on code; this file is the only write.
-No BAT code was changed for this probe.
+No Lidvero code was changed for this probe.
 
 ## Provenance / access result
 
 - **Date:** 2026-12-12 (Stitch agent-panel timestamps: first generation
   `12 Dec 2026, 20:44`; variant iteration `12 Dec 2026, 20:49`).
 - **Tool path:** `ego-browser skill` run first, then a NEW ego task space
-  (`BAT Stitch UI probe 2026-12-12`, id 10), finished with `keep: []`.
+  (`Lidvero Stitch UI probe 2026-12-12`, id 10), finished with `keep: []`.
 - **URL entered:** `https://stitch.withgoogle.com` → redirected to
   `https://stitch.google.com/` (title "Stitch - Design with AI").
 - **Access result: SUCCESS, logged in.** The ego profile was already
@@ -63,11 +63,11 @@ No BAT code was changed for this probe.
   pricing/quota, any code export → AppKit conversion.
 
 **Hallucination warning (applies to everything below):** Stitch invented
-product facts that are NOT BAT facts — brand "Sentinel Bar / Local Mac
+product facts that are NOT Lidvero facts — brand "Sentinel Bar / Local Mac
 Guard", phone "Maya's iPhone 16 Pro", pairing identifier "SNT-8492-A1",
 "Local relay port 58420", "Require Touch ID to disarm", a 15-minute
 snooze default. Treat every label below as _Stitch's rendering_, to be
-mapped onto BAT's real fields (§5), never copied literally.
+mapped onto Lidvero's real fields (§5), never copied literally.
 
 ## Variant 1a — "Menu Bar Popover" (Protected state)
 
@@ -89,7 +89,7 @@ Layout (top→bottom), hierarchy first:
    "84%". One card replaces a key/value list.
 4. **Primary button row:** four equal tiles, icon above label, thin
    border, white fill: Test page (flask), Settings (gear), Log
-   (receipt), Quit (power). Equal widths — unlike BAT's uneven text
+   (receipt), Quit (power). Equal widths — unlike Lidvero's uneven text
    buttons.
 5. **Divider**, then **secondary 2×2 grid:** left-aligned icon+label
    outline buttons: Arm protection (shield), Sound alarm (megaphone),
@@ -149,7 +149,7 @@ beside @Menu Bar Popover … All existing screens remain unchanged"):
 - Header icon tile becomes pale orange; pill becomes tan/orange
   "● WARNING" (dark text on tint — still not solid orange).
 - New status line under the header, small brown-red text:
-  "Not protected yet - enroll your phone in Settings" (this is BAT's own
+  "Not protected yet - enroll your phone in Settings" (this is Lidvero's own
   copy from `UI.swift`, supplied via the variant prompt).
 - Telemetry card: "No phone paired" + red dot "Not enrolled"; battery
   shows dimmed `battery_unknown` / `--%`.
@@ -162,34 +162,34 @@ Variant count: 2 design variants (Protected, Warning) across the 2
 requested screens, produced in one project. A third cosmetic variant
 was not needed to answer the steal-vs-drop question.
 
-## What's steal-worthy for AppKit (BAT) — and what to drop
+## What's steal-worthy for AppKit (Lidvero) — and what to drop
 
 **Steal (hierarchy/patterns only, reimplemented natively):**
 
-1. **Tinted status pill** (pale fill + dot + dark text) instead of BAT's
+1. **Tinted status pill** (pale fill + dot + dark text) instead of Lidvero's
    current solid `systemRed/Orange/Green`-fill pill with black text
    (`pill` in `DashboardViewController`). Tinted reads calmer and scales
    to `ARMED / WARNING / ALARMING / NOT ARMED` without four loud fills.
 2. **One telemetry card** grouping phone identity + connection dot +
-   battery, instead of six loose key/value rows. BAT already has the
+   battery, instead of six loose key/value rows. Lidvero already has the
    phone row (`labels["phone"]`); a grouped card frames it as _the_
-   thing being watched. (BAT has no phone-battery value today — see §5.)
+   thing being watched. (Lidvero has no phone-battery value today — see §5.)
 3. **Header lockup:** shield in a tinted rounded square + two-line
-   title/subtitle. BAT's header is shield + "BAT" + pill on one line;
+   title/subtitle. Lidvero's header is shield + "Lidvero" + pill on one line;
    the subtitle slot could carry the priority status line that today
    lives in `statusLabel`.
 4. **Four equal primary tiles** (icon-over-label) for Test
    page/Settings/Log/Quit — clearer hit targets and equal emphasis than
-   BAT's 92/84/64/54 pt text-only buttons. Cost: taller popover; in
+   Lidvero's 92/84/64/54 pt text-only buttons. Cost: taller popover; in
    AppKit this is `NSButton` image-above-title or a custom cell — a
    judgment call, not free.
 5. **Settings section cards with label + helper + control rows**, and
    switches instead of bare checkboxes, for the existing toggles.
    Helper text under a field is the single most portable idea here —
-   BAT's Settings already has guidance copy, but only for the notify
+   Lidvero's Settings already has guidance copy, but only for the notify
    method.
 6. **Settings footer:** persistent "saved locally" note left,
-   Cancel/Save right (BAT has Cancel/Save; it has no footer note — its
+   Cancel/Save right (Lidvero has Cancel/Save; it has no footer note — its
    `errorLabel` sits above the buttons instead).
 
 **Drop / do not import:**
@@ -198,33 +198,33 @@ was not needed to answer the steal-vs-drop question.
   pairing identifier, relay port, Touch ID toggle, "arm on sleep",
   phone low-battery reminder semantics, snooze=15 default.
 - Palette hexes and substituted fonts (Alata/Instrument Sans/Spline
-  Sans Mono). BAT is AppKit/SF-system by construction; Stitch tokens
+  Sans Mono). Lidvero is AppKit/SF-system by construction; Stitch tokens
   would fight `labelColor`/`systemGreen` etc. and Dynamic Light/Dark.
 - The oversized fake-desktop frames (popover is a small card lost in a
   lavender scene) and the "Sentinel Bar" branding.
-- The _loss_ Stitch imposes: Variant 1 drops BAT's diagnostic rows
+- The _loss_ Stitch imposes: Variant 1 drops Lidvero's diagnostic rows
   entirely (State/Lid/Last check/Result/RSSI/Last alarm/Notification/
   Mode, hint + result lines). Cleaner, but spec §7's dashboard is
   deliberately diagnostic; stealing the minimalism means consciously
   demoting those rows, not silently deleting them.
 
-## Mapping to BAT `Sources/Sentinel/UI.swift`
+## Mapping to Lidvero `Sources/Sentinel/UI.swift`
 
-| Stitch element                                                | BAT home (`UI.swift`)                                                                                                                                | Fit                                                                                                                                                         |
+| Stitch element                                                | Lidvero home (`UI.swift`)                                                                                                                                | Fit                                                                                                                                                         |
 | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Shield + title + subtitle header                              | `shieldIcon`, "BAT" title (l.204–211)                                                                                                                | Steal lockup; subtitle ← `statusLabel` (l.218–221)                                                                                                          |
-| "Protected" tinted pill                                       | `pill` field (l.212–217); colours set l.314–323 (`ARMED/WARNING/ALARMING/NOT ARMED`, solid fills)                                                    | Steal tint treatment; keep BAT's four states/copy                                                                                                           |
-| Phone row "Connected" + green dot                             | `labels["phone"]` row (l.236, l.287–288: Enrolled/not enrolled, red when unenrolled)                                                                 | Direct; Stitch card also wants a phone name — BAT stores only BT address (`SettingsWindowController.addressField`, l.448)                                   |
-| Battery "84%"                                                 | **No BAT equivalent.** BAT's only battery UI is the Mac-side siren floor (`batteryField` "Stop siren below battery, %", l.476)                       | Gap: showing phone battery needs a new data source — do not fake it from Mac battery                                                                        |
+| Shield + title + subtitle header                              | `shieldIcon`, "Lidvero" title (l.204–211)                                                                                                                | Steal lockup; subtitle ← `statusLabel` (l.218–221)                                                                                                          |
+| "Protected" tinted pill                                       | `pill` field (l.212–217); colours set l.314–323 (`ARMED/WARNING/ALARMING/NOT ARMED`, solid fills)                                                    | Steal tint treatment; keep Lidvero's four states/copy                                                                                                           |
+| Phone row "Connected" + green dot                             | `labels["phone"]` row (l.236, l.287–288: Enrolled/not enrolled, red when unenrolled)                                                                 | Direct; Stitch card also wants a phone name — Lidvero stores only BT address (`SettingsWindowController.addressField`, l.448)                                   |
+| Battery "84%"                                                 | **No Lidvero equivalent.** Lidvero's only battery UI is the Mac-side siren floor (`batteryField` "Stop siren below battery, %", l.476)                       | Gap: showing phone battery needs a new data source — do not fake it from Mac battery                                                                        |
 | 4 icon tiles: Test page/Settings/Log/Quit                     | `button()` row l.253–263 (`testButton`, Settings…, Log…, Quit; `.rounded`, text-only)                                                                | Steal equal tiles if popover height allows                                                                                                                  |
-| 2×2: Arm protection/Sound alarm/Snooze/Test notification      | `armButton/panicButton/snoozeButton/testNotifyButton` l.265–269; actions l.349–367                                                                   | Direct; note BAT arm label is dynamic ("Turn protection on/off", "Snoozed — tap to arm", l.331) — Stitch's static "Arm protection" loses state              |
-| Warning variant status line + "Not enrolled"                  | `statusLabel` priority chain l.299–313 (exact copy "Not protected yet — enroll your phone in Settings" already in BAT)                               | Already BAT's copy; Stitch independently validates the priority-line pattern                                                                                |
-| Settings "Phone enrollment" section + Enrolled pill           | `label("Phone enrollment")` l.447; `addressField`+`enrollButton` l.448–454                                                                           | BAT field is a Bluetooth address, not a device-name field — keep address semantics                                                                          |
-| "Pairing identifier" / "Local relay port"                     | —                                                                                                                                                    | Invented; no BAT counterpart. Drop                                                                                                                          |
-| Protection switches                                           | Checkboxes `unknownToggle/openToggle/loginToggle` l.461–466 + `modePopup` l.459–460 + numeric rows l.467–476                                         | Steal switch+helper row pattern; BAT's numeric fields (retries/timeout/warning/alarm/battery floor) have no Stitch equivalent — Stitch simplified them away |
-| Notifications section                                         | "Phone notification" l.479: `notifyPopup`, guidance label, ntfy/SMTP/Telegram field groups l.481–504                                                 | Stitch's generic toggles omit BAT's per-method credential fields; BAT structure wins on completeness                                                        |
+| 2×2: Arm protection/Sound alarm/Snooze/Test notification      | `armButton/panicButton/snoozeButton/testNotifyButton` l.265–269; actions l.349–367                                                                   | Direct; note Lidvero arm label is dynamic ("Turn protection on/off", "Snoozed — tap to arm", l.331) — Stitch's static "Arm protection" loses state              |
+| Warning variant status line + "Not enrolled"                  | `statusLabel` priority chain l.299–313 (exact copy "Not protected yet — enroll your phone in Settings" already in Lidvero)                               | Already Lidvero's copy; Stitch independently validates the priority-line pattern                                                                                |
+| Settings "Phone enrollment" section + Enrolled pill           | `label("Phone enrollment")` l.447; `addressField`+`enrollButton` l.448–454                                                                           | Lidvero field is a Bluetooth address, not a device-name field — keep address semantics                                                                          |
+| "Pairing identifier" / "Local relay port"                     | —                                                                                                                                                    | Invented; no Lidvero counterpart. Drop                                                                                                                          |
+| Protection switches                                           | Checkboxes `unknownToggle/openToggle/loginToggle` l.461–466 + `modePopup` l.459–460 + numeric rows l.467–476                                         | Steal switch+helper row pattern; Lidvero's numeric fields (retries/timeout/warning/alarm/battery floor) have no Stitch equivalent — Stitch simplified them away |
+| Notifications section                                         | "Phone notification" l.479: `notifyPopup`, guidance label, ntfy/SMTP/Telegram field groups l.481–504                                                 | Stitch's generic toggles omit Lidvero's per-method credential fields; Lidvero structure wins on completeness                                                        |
 | "Snooze duration (minutes)" = 15                              | Snooze is hardcoded `engine.snooze(minutes: 60)` (l.354)                                                                                             | Steelman: a real missing-setting candidate — but 15 is Stitch's invention, not a requirement                                                                |
-| Footer "All changes saved locally." + Cancel/Save             | `cancel`/`save` l.510–514; `errorLabel` l.506–508                                                                                                    | Steal footer note; keep BAT's error label (Stitch has no error surface)                                                                                     |
+| Footer "All changes saved locally." + Cancel/Save             | `cancel`/`save` l.510–514; `errorLabel` l.506–508                                                                                                    | Steal footer note; keep Lidvero's error label (Stitch has no error surface)                                                                                     |
 | (absent in Stitch) diagnostic rows, hint, result announcement | Rows l.236–240 (`state/lid/lastCheck/result/rssi/lastAlarm/notify/mode`), `hintLabel` l.243–246, `resultLabel` l.248–251, a11y announcements l.16–19 | Dropping these is Stitch's minimalism cost — decide explicitly                                                                                              |
 
 ## Verdict vs Figma / ChatGPT approaches
@@ -245,12 +245,12 @@ Figma/ChatGPT agents' own evidence rather than treat it as measured.
   adds screens without disturbing others, and frames are addressable
   (`@Menu Bar Popover`). Iterating a Figma mock is likewise editable
   but manual; iterating an image is regeneration roulette.
-- **Fidelity to BAT/macOS truth: Stitch is the weakest of the three
+- **Fidelity to Lidvero/macOS truth: Stitch is the weakest of the three
   _in this run_.** It hit the requested layout (340px popover, correct
   button rows, both screens, light/no-gradient cards) and then
   hallucinated the product layer (names, relay port, Touch ID, snooze
   default), substituted fonts because SF is unavailable to it, and
-  shipped Material-style tokens. Figma can be constrained by BAT's real
+  shipped Material-style tokens. Figma can be constrained by Lidvero's real
   copy/values if the author supplies them; an image model would
   typically garble small text worse. None of the three produces AppKit
   semantics — switches, pills, and tiles must be reimplemented in
@@ -259,14 +259,14 @@ Figma/ChatGPT agents' own evidence rather than treat it as measured.
   tinted pill, telemetry card, header lockup, tile row, and
   settings-card/helper pattern (§5); discard its tokens, fonts, names,
   and invented settings. Do not use it as a pixel spec for AppKit, and
-  do not let its minimalism silently delete BAT's diagnostic rows.
+  do not let its minimalism silently delete Lidvero's diagnostic rows.
 
 ## Open risks / unknowns
 
 - Quota/pricing and Export fidelity untested (Export/Share buttons
   exist; neither was clicked).
 - Dark mode untested (design-system frame has a dark-preview toggle;
-  BAT must support system Light/Dark via AppKit dynamic colours, which
+  Lidvero must support system Light/Dark via AppKit dynamic colours, which
   a static web mock does not prove).
 - The Stitch account was a pre-existing logged-in ego profile; whose
   account/quota was consumed is not recorded here.

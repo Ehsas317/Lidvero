@@ -17,8 +17,8 @@ not before.
 
 > **Public preview:** tested daily on a MacBook Pro (M1 Pro) paired with a
 > Galaxy S24, and looking for testers on other Macs and phones. This project
-> was renamed from BAT to Lidvero; existing BAT installs upgrade in place
-> (see Upgrading from BAT).
+> was renamed from Lidvero to Lidvero; existing Lidvero installs upgrade in place
+> (see Upgrading from Lidvero).
 
 ## How the siren rule works
 
@@ -251,23 +251,23 @@ underneath._
 _Settings → Protection, at defaults: chime-only alarm mode, lid-close
 angle 0, check on unplug on, confirm-before-siren on._
 
-### Upgrading from BAT
+### Upgrading from Lidvero
 
-If you ran BAT before the rename: quit BAT, boot out its background
+If you ran Lidvero before the rename: quit Lidvero, boot out its background
 agent, drag Lidvero.app from the DMG into Applications, then delete the
-old BAT.app and its agent plist. Boot out the old agent before or after
+old Lidvero.app and its agent plist. Boot out the old agent before or after
 the drag-install — either way it must not survive alongside Lidvero's:
 
 ```sh
-launchctl bootout "gui/$(id -u)/com.bat.app" 2>/dev/null || true
-rm -f ~/Library/LaunchAgents/com.bat.app.plist
+launchctl bootout "gui/$(id -u)/com.lidvero.app" 2>/dev/null || true
+rm -f ~/Library/LaunchAgents/com.lidvero.app.plist
 ```
 
 Lidvero's in-app migration handles the rest: settings and Keychain
-secrets are carried over from the `com.bat.app` defaults suite and
-Keychain service, and BAT logs under `~/Library/Logs/BAT` are picked up,
+secrets are carried over from the `com.lidvero.app` defaults suite and
+Keychain service, and Lidvero logs under `~/Library/Logs/Lidvero` are picked up,
 so you should not need to re-pair your phone or re-enter alert secrets.
-The pre-rename `/etc/sudoers.d/bat` rule is identical to Lidvero's; it
+The pre-rename `/etc/sudoers.d/lidvero` rule is identical to Lidvero's; it
 can stay, or be replaced by approving the hold in Settings → Protection.
 
 ### Uninstall
@@ -286,15 +286,15 @@ behind. To remove everything:
 
    ```sh
    launchctl bootout "gui/$(id -u)/com.lidvero.app" 2>/dev/null || true
-   launchctl bootout "gui/$(id -u)/com.bat.app" 2>/dev/null || true
-   rm -f ~/Library/LaunchAgents/com.lidvero.app.plist ~/Library/LaunchAgents/com.bat.app.plist
+   launchctl bootout "gui/$(id -u)/com.lidvero.app" 2>/dev/null || true
+   rm -f ~/Library/LaunchAgents/com.lidvero.app.plist ~/Library/LaunchAgents/com.lidvero.app.plist
    ```
 
 3. Remove the sleep-hold sudoers rules and make sure sleep is allowed
    again:
 
    ```sh
-   sudo rm -f /etc/sudoers.d/lidvero /etc/sudoers.d/bat
+   sudo rm -f /etc/sudoers.d/lidvero /etc/sudoers.d/lidvero
    sudo pmset -a disablesleep 0
    ```
 
@@ -303,40 +303,40 @@ behind. To remove everything:
 
    ```sh
    defaults delete com.lidvero.app
-   defaults delete com.bat.app
+   defaults delete com.lidvero.app
    defaults delete com.sentinel.app
    ```
 
 5. Delete the Keychain items. Secrets live under the `com.lidvero.app`
-   and `com.bat.app` services (plus `com.sentinel.app` on an even older
+   and `com.lidvero.app` services (plus `com.sentinel.app` on an even older
    install), with accounts `smtp-app-password`, `telegram-bot-token`,
    and `ntfy-topic`:
 
    ```sh
-   for svc in com.lidvero.app com.bat.app com.sentinel.app; do
+   for svc in com.lidvero.app com.lidvero.app com.sentinel.app; do
      for acct in smtp-app-password telegram-bot-token ntfy-topic; do
        security delete-generic-password -s "$svc" -a "$acct" 2>/dev/null || true
      done
    done
    ```
 
-6. Remove logs and app support (add `~/Library/Logs/BAT` as well if a
+6. Remove logs and app support (add `~/Library/Logs/Lidvero` as well if a
    pre-rename install left logs there), then delete the apps —
-   `/Applications/Lidvero.app` and any stale `/Applications/BAT.app`
+   `/Applications/Lidvero.app` and any stale `/Applications/Lidvero.app`
    from before the rename:
 
    ```sh
-   rm -rf ~/Library/Logs/Lidvero ~/Library/Logs/BAT "$HOME/Library/Application Support/Lidvero"
+   rm -rf ~/Library/Logs/Lidvero ~/Library/Logs/Lidvero "$HOME/Library/Application Support/Lidvero"
    ```
 
 ## Signing
 
-The scripts sign with an identity named by `BAT_SIGN_IDENTITY`, defaulting
+The scripts sign with an identity named by `LIDVERO_SIGN_IDENTITY`, defaulting
 to `Lidvero Local Signing` when present (falling back to the pre-rename
-`BAT Local Signing` if that is what your keychain already holds). If no
+`Lidvero Local Signing` if that is what your keychain already holds). If no
 identity resolves, the build
 falls back to ad-hoc signing and warns loudly; if you set
-`BAT_SIGN_IDENTITY` explicitly to a missing identity, the scripts refuse
+`LIDVERO_SIGN_IDENTITY` explicitly to a missing identity, the scripts refuse
 to build instead. A stable identity matters: ad-hoc signing changes the
 code identity on every rebuild, which resets Bluetooth (TCC) grants and
 can re-prompt for Keychain secrets.
@@ -357,11 +357,11 @@ setup first (credentials stay in your keychain; never put them in this
 repo or any script):
 
 ```sh
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun notarytool store-credentials bat-notary
-BAT_SIGN_IDENTITY="Developer ID Application: <Name> (<TEAMID>)" BAT_NOTARY_PROFILE=bat-notary ./scripts/make-dmg.sh
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun notarytool store-credentials lidvero-notary
+LIDVERO_SIGN_IDENTITY="Developer ID Application: <Name> (<TEAMID>)" LIDVERO_NOTARY_PROFILE=lidvero-notary ./scripts/make-dmg.sh
 ```
 
-`make-dmg.sh` signs the app and the DMG and, with `BAT_NOTARY_PROFILE` set,
+`make-dmg.sh` signs the app and the DMG and, with `LIDVERO_NOTARY_PROFILE` set,
 submits the DMG for notarization and staples the ticket. `./build.sh
 --notarize` does the same for the app alone. Re-signing or rebuilding after
 stapling invalidates the ticket, so notarize the final artifact last.
@@ -478,7 +478,7 @@ from anyone else are ignored, fail-closed.
   usage 0x8A) whose availability varies by model. Run `lidvero lidangle`
   to verify your Mac reports an angle before trusting picked-angle alerts.
 - The phone check needs the phone to answer a Bluetooth Classic page by
-  address (Gate A in `docs/BAT-design.md`). Only Android is tested; run
+  address (Gate A in `docs/Lidvero-design.md`). Only Android is tested; run
   `lidvero probe <addr>` on your phone before relying on it. iPhone
   behavior is untested.
 - Docked use with an external display connected skips checks by design.
@@ -497,7 +497,7 @@ from anyone else are ignored, fail-closed.
 Lidvero is a personal project, currently unsigned unless you sign and notarize
 your own build (see Signing). The DMG pipeline is arm64-only. Requires
 macOS 13 or later. Licensed under the MIT License; see [`LICENSE`](LICENSE).
-Design notes live in [`docs/BAT-design.md`](docs/BAT-design.md).
+Design notes live in [`docs/Lidvero-design.md`](docs/Lidvero-design.md).
 
 Honest limits: Bluetooth range is short, so a Mac taken while you are
 still in range may not trigger anything. A Mac taken with the lid open

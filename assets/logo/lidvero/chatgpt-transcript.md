@@ -11,11 +11,11 @@
 ```
 You are a senior brand/logo designer. Do a REAL design exploration for a new macOS app logo — do not give one lazy answer.
 
-PRODUCT: LIDVERO (renamed from BAT). A macOS menu-bar anti-theft app: it watches whether your phone is nearby (Bluetooth); if the Mac is moved away from the phone / lid is opened by a stranger, it alarms. Audience: privacy/security-conscious Mac users, developers, airport/cafe workers. Tone: calm, verified, trustworthy — NOT aggressive hacker, NOT cute.
+PRODUCT: LIDVERO (renamed from Lidvero). A macOS menu-bar anti-theft app: it watches whether your phone is nearby (Bluetooth); if the Mac is moved away from the phone / lid is opened by a stranger, it alarms. Audience: privacy/security-conscious Mac users, developers, airport/cafe workers. Tone: calm, verified, trustworthy — NOT aggressive hacker, NOT cute.
 
 NAME ORIGIN to use: "LID" (the MacBook lid, opening/closing is the theft moment) + "VERO" (Italian/Latin: truth, true, verified). The lid at a slight angle is a usable motif.
 
-HERITAGE (optional, restrained): the old BAT icon was a bold white shield point-down with a phone cut-out in the centre, on a near-black squircle. Shield alone now reads generic-antivirus; only reuse if fused with a distinctive idea.
+HERITAGE (optional, restrained): the old Lidvero icon was a bold white shield point-down with a phone cut-out in the centre, on a near-black squircle. Shield alone now reads generic-antivirus; only reuse if fused with a distinctive idea.
 
 HARD CONSTRAINTS:
 - Must be legible as a monochrome template glyph at 18px in the macOS menu bar (1x and 2x), and as an app icon at 1024 down to 16px.
@@ -279,7 +279,7 @@ ANTI-THEFT: The fold represents a controlled physical boundary. Its geometry has
 
 There is a nice secondary interpretation: an L-shaped structure with a V-shaped interior can communicate two separate identities becoming one verified system.
 
-It also gives Lidvero something BAT didn't have: a potential proprietary monogram.
+It also gives Lidvero something Lidvero didn't have: a potential proprietary monogram.
 
 3. The 18px monochrome template
 
@@ -434,7 +434,7 @@ Security / heritage evolution Strongest protection metaphor
 
 The idea: A protective geometric enclosure is deliberately left open at the top, where an angled lid forms the missing boundary.
 
-This takes the strongest part of BAT's heritage — a bold, protective silhouette — and gives it a product-specific interpretation.
+This takes the strongest part of Lidvero's heritage — a bold, protective silhouette — and gives it a product-specific interpretation.
 
 It is not a shield with a laptop drawn inside it. It is a protective boundary whose top edge is a lid.
 
@@ -478,7 +478,7 @@ VERO: The open boundary represents a condition that must be checked, not assumed
 
 ANTI-THEFT: The enclosing lower structure is a protective perimeter. The angled upper plane communicates the physical event that activates protection.
 
-There is also continuity with BAT.
+There is also continuity with Lidvero.
 
 Someone who saw the previous shield icon might recognise the protective heritage, but the new construction is more closely tied to the actual product.
 
@@ -1033,7 +1033,7 @@ Most interesting conceptual interpretation of proximity monitoring. Needs carefu
 
 7.7/10
 
-Strongest continuity with BAT, but the weakest opportunity for a distinctive identity.
+Strongest continuity with Lidvero, but the weakest opportunity for a distinctive identity.
 
 Important design decisions before Round 2
 
@@ -1446,7 +1446,7 @@ The symbol's defining feature is not reliably communicated.
 Uniqueness
 Fails brand test
 
-This is exactly what we were trying to escape after BAT.
+This is exactly what we were trying to escape after Lidvero.
 
 At arm's length, people will see:
 
@@ -1462,7 +1462,7 @@ Device protection.
 
 The angled lid is not enough to overcome the dominant shield silhouette.
 
-The old BAT heritage is actively hurting this direction.
+The old Lidvero heritage is actively hurting this direction.
 
 The user should not need to understand the product history to understand the new logo.
 
@@ -1529,7 +1529,7 @@ That does not solve the underlying problem.
 Verdict
 KILL
 
-Do not carry the BAT shield forward. Preserve the heritage in the product's historical narrative, not its new identity.
+Do not carry the Lidvero shield forward. Preserve the heritage in the product's historical narrative, not its new identity.
 
 4. Concept D — Trusted Gap
 Strong idea, flawed execution

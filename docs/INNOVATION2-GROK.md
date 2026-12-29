@@ -1,10 +1,10 @@
-# INNOVATION2-GROK — Grok Audit + Innovation Round 2 (BAT / Sentinel)
+# INNOVATION2-GROK — Grok Audit + Innovation Round 2 (Lidvero / Sentinel)
 
 ## Provenance
 
 - **Date:** 2026-12-12
 - **Source:** Grok on grok.com, via ego-browser (skill loaded first, NEW task space #14, `finish({keep:[]})` after capture)
-- **Chat:** “BAT Anti-Theft Audit and Innovation Ideas”
+- **Chat:** “Lidvero Anti-Theft Audit and Innovation Ideas”
   - URL: https://grok.com/c/fe0d88d6-383c-4794-9da5-a86a5c368bc8?rid=644c7a7b-8714-4b81-bf7a-c83d46f0a9a0
   - Model shown: Fast · “Thought for 47s” · “75 sources” (as displayed by Grok; not independently re-verified here)
 - **Sentinel code:** read-only in this round; this file is the only write.
@@ -12,7 +12,7 @@
 
 ### Prompt sent (dossier as given)
 
-> DOSSIER: BAT is a native Swift AppKit macOS menu-bar anti-theft app (CLT only, no Xcode/SwiftUI) for MacBook Pro M1 Pro + Samsung S24, later Windows. On lid close: lock screen, Bluetooth Classic page to phone's fixed address (no scanning, no Android app, no camera/mic/location/accounts), tri-state FOUND/NOT_FOUND/UNKNOWN (UNKNOWN never=absent), warning chime + confirm page before siren, local siren, notifications via ntfy/Email/Telegram (Telegram in flight now), JSONL log. Verified: debug+release builds pass, simulated selftest passes. NOT yet done: hardware Gates A/B + chime-only week on real Mac/phone (owner-run, pending), episode recovery journal + idle-sleep assertion + lock-confirmation code (designed, not implemented), stable signing, ntfy-topic-to-Keychain, flock hardening, multi-channel simultaneous notify (designed), Wi-Fi SSID snapshot (spike: nil under ad-hoc signing), 10-agent UI/UX redesign in flight (Figma/Stitch/ChatGPT/Claude/Grok consults + specs). Red-team verdict: siren NO-SHIP until idle-assertion/journal/lock-confirm + gates; chime-only conditional. Fallback sleep hold: selector-12 primary, Insomnia-style pmset disablesleep (sudoers) fallback implemented.
+> DOSSIER: Lidvero is a native Swift AppKit macOS menu-bar anti-theft app (CLT only, no Xcode/SwiftUI) for MacBook Pro M1 Pro + Samsung S24, later Windows. On lid close: lock screen, Bluetooth Classic page to phone's fixed address (no scanning, no Android app, no camera/mic/location/accounts), tri-state FOUND/NOT_FOUND/UNKNOWN (UNKNOWN never=absent), warning chime + confirm page before siren, local siren, notifications via ntfy/Email/Telegram (Telegram in flight now), JSONL log. Verified: debug+release builds pass, simulated selftest passes. NOT yet done: hardware Gates A/B + chime-only week on real Mac/phone (owner-run, pending), episode recovery journal + idle-sleep assertion + lock-confirmation code (designed, not implemented), stable signing, ntfy-topic-to-Keychain, flock hardening, multi-channel simultaneous notify (designed), Wi-Fi SSID snapshot (spike: nil under ad-hoc signing), 10-agent UI/UX redesign in flight (Figma/Stitch/ChatGPT/Claude/Grok consults + specs). Red-team verdict: siren NO-SHIP until idle-assertion/journal/lock-confirm + gates; chime-only conditional. Fallback sleep hold: selector-12 primary, Insomnia-style pmset disablesleep (sudoers) fallback implemented.
 >
 > ASK GROK: (1) AUDIT adversarially: likely broken/overclaimed/missing? Most dangerous planned item to ship as-designed? Evidence demanded before trust? (2) INNOVATION round 2: 5 NEW practical ideas beyond done/planned/in-flight — impact÷effort, failure modes, privacy/battery, AppKit/CLT feasible; flag constraint relaxations. Be specific, ranked, and skeptical. Do not repeat the dossier back except where needed. Name exact evidence/tests/logs to demand.
 

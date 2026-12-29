@@ -33,7 +33,7 @@ struct LidveroSettings {
     /// Explicit app suite (was .standard). All settings + the notify queue live here.
     // Test/chaos isolation override (unset in production): LIDVERO_DEFAULTS_SUITE
     // redirects the suite; $HOME does NOT (cfprefsd ignores it). The pre-rename
-    // BAT_DEFAULTS_SUITE name is still honored as an alias so existing chaos
+    // LIDVERO_DEFAULTS_SUITE name is still honored as an alias so existing chaos
     // harnesses keep working unchanged.
     // forcedSuiteName (selftest only) outranks even the DEBUG env override, so
     // `Lidvero selftest` can never write the owner's real suite in any build.
@@ -41,7 +41,7 @@ struct LidveroSettings {
     /// DEBUG suite-selector env (primary + legacy alias), nil when unset.
     static var envSuiteOverride: String? {
         ProcessInfo.processInfo.environment["LIDVERO_DEFAULTS_SUITE"]
-            ?? ProcessInfo.processInfo.environment["BAT_DEFAULTS_SUITE"]
+            ?? ProcessInfo.processInfo.environment["LIDVERO_DEFAULTS_SUITE"]
     }
     static var suiteName: String {
         var raw: String?
@@ -66,7 +66,7 @@ struct LidveroSettings {
     static var store: UserDefaults { resolvedStore }
     // One-time copy-if-absent migration from the legacy suites (literals must
     // stay). Copy-not-delete: the legacy suites are left intact. Priority:
-    // pre-rename com.bat.app first (most recent state), then the older
+    // pre-rename com.lidvero.app first (most recent state), then the older
     // com.sentinel.app chain fills only keys still absent.
     private static let migrateOnce: Void = migrateIfNeeded()
     private static func migrateIfNeeded() {
@@ -80,10 +80,10 @@ struct LidveroSettings {
         // list) so keys added after the old stage-2 list — telegram offsets,
         // keychain gen/present flags, motion prefs — survive the rename.
         // Idempotent: re-running also picks up keys a partial first run missed.
-        for legacyName in ["com.bat.app", "com.sentinel.app"] where legacyName != suiteName {
+        for legacyName in ["com.lidvero.app", "com.sentinel.app"] where legacyName != suiteName {
             guard let legacy = UserDefaults(suiteName: legacyName) else { continue }
             for (key, value) in legacy.dictionaryRepresentation() {
-                if key.hasPrefix("__batMigrated") || key == "__lidveroMigrated" { continue }
+                if key.hasPrefix("__lidveroMigrated") || key == "__lidveroMigrated" { continue }
                 // Volatile keys must not resurrect after intentional clearing (audit F6):
                 // after the first migration they are never recopied.
                 if alreadyMigrated, ["snoozedUntil", "lastNotifyTestAt", "pendingNotify"].contains(key) { continue }
@@ -94,7 +94,7 @@ struct LidveroSettings {
             }
         }
         newDefaults.set(true, forKey: "__lidveroMigrated")
-        newDefaults.set(true, forKey: "__batMigratedStage2") // downgrade compat: pre-rename builds read this flag in their own suite only; harmless here
+        newDefaults.set(true, forKey: "__lidveroMigratedStage2") // downgrade compat: pre-rename builds read this flag in their own suite only; harmless here
     }
 
     private var d: UserDefaults { Self.store }
@@ -205,7 +205,7 @@ struct LidveroSettings {
             // (read-only there: copy-not-delete, the legacy value is left intact).
             let candidate = d.string(forKey: "ntfyTopic") ?? ""
             let source = !candidate.isEmpty ? candidate
-                : (UserDefaults(suiteName: "com.bat.app")?.string(forKey: "ntfyTopic")
+                : (UserDefaults(suiteName: "com.lidvero.app")?.string(forKey: "ntfyTopic")
                     ?? UserDefaults(suiteName: "com.sentinel.app")?.string(forKey: "ntfyTopic") ?? "")
             guard !source.isEmpty else { return "" }
             // Negative-cache attempts (audit F3): a failing migration must
@@ -214,7 +214,7 @@ struct LidveroSettings {
             Self.lastNtfyMigrationAttempt = Date()
             if Keychain.setNtfyTopic(source) {
                 d.removeObject(forKey: "ntfyTopic") // secret now lives only in Keychain
-                UserDefaults(suiteName: "com.bat.app")?.removeObject(forKey: "ntfyTopic") // purge pre-rename defaults copy too
+                UserDefaults(suiteName: "com.lidvero.app")?.removeObject(forKey: "ntfyTopic") // purge pre-rename defaults copy too
                 UserDefaults(suiteName: "com.sentinel.app")?.removeObject(forKey: "ntfyTopic") // purge legacy copy too (audit M2)
                 return Keychain.ntfyTopic() ?? source // verify-back: rotation may have won the race (audit F2)
             }
@@ -323,8 +323,8 @@ struct LidveroSettings {
 enum Keychain {
     static let service = "com.lidvero.app"
     // DO NOT rename these literals: fallback services for pre-rename installs
-    // (read fallback + copy-to-new only; the com.bat.app copy is NEVER deleted).
-    static let batService = "com.bat.app"
+    // (read fallback + copy-to-new only; the com.lidvero.app copy is NEVER deleted).
+    static let lidveroService = "com.lidvero.app"
     static let legacyService = "com.sentinel.app"
     static let account = "smtp-app-password"
     static let telegramAccount = "telegram-bot-token"
@@ -431,7 +431,7 @@ enum Keychain {
     }
 
     /// Primary fetch with pre-rename fallback: new service first; on absent,
-    /// copy the com.bat.app value into the new service (never deleting the
+    /// copy the com.lidvero.app value into the new service (never deleting the
     /// old copy) and serve it. Copy failure serves the old value uncached so
     /// the next read retries. Tombstoned (owner-cleared) accounts never fall back.
     private static func fetchWithBatFallback(_ account: String) -> (value: String?, status: OSStatus, cacheable: Bool) {
@@ -439,10 +439,10 @@ enum Keychain {
         if status == errSecSuccess { return (value, status, true) }
         if status != errSecItemNotFound { return (nil, status, false) }
         if LidveroSettings.store.bool(forKey: "keychain.deleted." + account) { return (nil, errSecItemNotFound, true) }
-        let (batValue, batStatus) = fetchTyped(service: batService, account: account)
-        guard batStatus == errSecSuccess, let batValue else { return (nil, batStatus, batStatus == errSecItemNotFound) }
-        let copied = setValue(batValue, account: account)
-        return (batValue, errSecSuccess, copied)
+        let (lidveroValue, lidveroStatus) = fetchTyped(service: lidveroService, account: account)
+        guard lidveroStatus == errSecSuccess, let lidveroValue else { return (nil, lidveroStatus, lidveroStatus == errSecItemNotFound) }
+        let copied = setValue(lidveroValue, account: account)
+        return (lidveroValue, errSecSuccess, copied)
     }
 
     static func password() -> String? {
@@ -555,7 +555,7 @@ enum EventLog {
         if let fileURLOverride { return fileURLOverride }
         if let resolvedFileURL { return resolvedFileURL }
 #if DEBUG
-        if let dirPath = ProcessInfo.processInfo.environment["LIDVERO_LOG_DIR"] ?? ProcessInfo.processInfo.environment["BAT_LOG_DIR"] {
+        if let dirPath = ProcessInfo.processInfo.environment["LIDVERO_LOG_DIR"] ?? ProcessInfo.processInfo.environment["LIDVERO_LOG_DIR"] {
             let dir = URL(fileURLWithPath: dirPath)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             return dir.appendingPathComponent("events.jsonl")
@@ -567,10 +567,10 @@ enum EventLog {
         try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path) // tighten pre-existing dirs too
         let dest = dir.appendingPathComponent("events.jsonl")
         // One-time copy-if-absent of the pre-rename log, then the legacy
-        // Sentinel log — priority BAT > Sentinel (best-effort, never blocks;
+        // Sentinel log — priority Lidvero > Sentinel (best-effort, never blocks;
         // originals kept so a failed copy can never orphan history).
         if !FileManager.default.fileExists(atPath: dest.path) {
-            for name in ["BAT", "Sentinel"] {
+            for name in ["Lidvero", "Sentinel"] {
                 let legacy = library.appendingPathComponent("Logs/\(name)/events.jsonl")
                 if FileManager.default.fileExists(atPath: legacy.path) {
                     try? FileManager.default.copyItem(at: legacy, to: dest)

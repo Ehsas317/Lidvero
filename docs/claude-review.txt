@@ -1,4 +1,4 @@
-BAT external review — Claude (via ego-browser, 2026-12-12)
+Lidvero external review — Claude (via ego-browser, 2026-12-12)
 
 Navigation
 Claude
@@ -100,7 +100,7 @@ You said: Act as an independent outside reviewer of an implemented Swift macOS a
 
 Act as an independent outside reviewer of an implemented Swift macOS anti-theft app. ChatGPT covered general product/security; focus on systems thinking, edge cases, state-machine correctness, macOS platform risks, production readiness. No repo access — flag assumptions; don't reopen settled decisions.
 
-BAT: single-user MacBook Pro M1 Pro menu-bar app + Galaxy S24. Lid open: disable clamshell-sleep only via undocumented IOPMrootDomain selector 12 (no root; idle sleep intact), checked via AppleClamshellCausesSleep. Lid close (IOKit + 0.5s poll, 0.3s debounce): pmset displaysleepnow lock (needs password-immediately), then direct BT Classic page to known address (openConnection, 5s/no-auth, ≤3 tries, 2.5s apart, ≥30s watchdog). FOUND incl. already-connected → log/release/sleep. NOT_FOUND (true timeouts only) → notify now, 10s chime (unlock cancels), then built-in-speaker max-volume siren (reapplied 0.5s, restored after; ends unlock/3min/battery-floor). UNKNOWN (BT-off/permission/controller/watchdog/wake) → chime/notify/log/sleep, never absent. External display=docked/skip; unplug lid-closed=check. Notify fire-and-forget/queued (Gmail SMTP+Keychain, or ntfy web-push), never blocks siren. LaunchAgent crash-relaunch; JSONL log. Gates A (idle locked S24 answers) / B (awake lid-closed) unproven on macOS 27.2/M1 Pro here; fallback sudoers disablesleep + NOT ARMED.
+Lidvero: single-user MacBook Pro M1 Pro menu-bar app + Galaxy S24. Lid open: disable clamshell-sleep only via undocumented IOPMrootDomain selector 12 (no root; idle sleep intact), checked via AppleClamshellCausesSleep. Lid close (IOKit + 0.5s poll, 0.3s debounce): pmset displaysleepnow lock (needs password-immediately), then direct BT Classic page to known address (openConnection, 5s/no-auth, ≤3 tries, 2.5s apart, ≥30s watchdog). FOUND incl. already-connected → log/release/sleep. NOT_FOUND (true timeouts only) → notify now, 10s chime (unlock cancels), then built-in-speaker max-volume siren (reapplied 0.5s, restored after; ends unlock/3min/battery-floor). UNKNOWN (BT-off/permission/controller/watchdog/wake) → chime/notify/log/sleep, never absent. External display=docked/skip; unplug lid-closed=check. Notify fire-and-forget/queued (Gmail SMTP+Keychain, or ntfy web-push), never blocks siren. LaunchAgent crash-relaunch; JSONL log. Gates A (idle locked S24 answers) / B (awake lid-closed) unproven on macOS 27.2/M1 Pro here; fallback sudoers disablesleep + NOT ARMED.
 
 SETTLED — DO NOT RELITIGATE: §2 one macOS app; no Android/APK/accounts/analytics/location/camera/mic; no continuous scan/permanent BT; BT only check/enrol; real lid ≠ display sleep; UNKNOWN ≠ absent; brief lid-closed wakefulness. §3 page known address (enrol ≥4/5), RSSI informational/disconnect; inquiry/BLE rejected. Defaults: chime-only first, UNKNOWN chime-only, no lid-open check, no FOUND recheck (all toggleable).
 
@@ -166,7 +166,7 @@ Page timeout is in 0.625 ms slots, so 5 s is 8000. Passing 5000 gives about 3.1 
 A blocking openConnection must not share a queue with the watchdog. Async callbacks need a live run loop.
 Only a confirmed page timeout is NOT_FOUND. Busy, already-connecting and any unmapped status are UNKNOWN.
 A cached isConnected may stay true briefly after the phone leaves. Test by walking it away and closing the lid at once.
-Close only connections BAT itself opened.
+Close only connections Lidvero itself opened.
 Rebuilds that change the signing identity may reset Bluetooth permission. Show NOT ARMED unless it’s authorised at arm time.
 
 P1-6. The fallback can be worse than the failure. [Spec]

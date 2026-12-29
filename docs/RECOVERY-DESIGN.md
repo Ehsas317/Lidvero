@@ -1,4 +1,4 @@
-# BAT post-fix recovery architecture — design only (no code)
+# Lidvero post-fix recovery architecture — design only (no code)
 
 Status: **design for implementation after the in-flight Engine/LidSleep/Alarm
 edits land.** This document changes no behaviour. It specifies the post-fix
@@ -77,7 +77,7 @@ DispatchWorkItem?`, `batteryTimer/reapplyTimer`, `lid = LidController()`,
   `[Payload]` JSON in `UserDefaults` key `pendingNotify`,
   `enqueue` appends unconditionally, `flush` sends all in parallel and
   `removeOne` matches by full-value equality.
-- `EventLog` JSONL at `~/Library/Logs/BAT/events.jsonl`, dir `0o700`, file
+- `EventLog` JSONL at `~/Library/Logs/Lidvero/events.jsonl`, dir `0o700`, file
   `0o600`; `EventLog.log(checkID:event:fields:)`; `recentLines(limit:)`
   exists (used by selftest assertions).
 - `CLI.runSelftest()` in `main.swift`: `Engine(dryRun: true)` +
@@ -99,7 +99,7 @@ is a no-op during active episodes (so power changes mid-episode do nothing);
 
 **Invariant:** during CHECKING, WARNING and ALARMING the Mac cannot idle-sleep
 (selector-12 already covers clamshell sleep; it does **not** cover idle
-sleep). Outside an episode no BAT assertion exists, so normal idle sleep
+sleep). Outside an episode no Lidvero assertion exists, so normal idle sleep
 timing is untouched. Display sleep is allowed — `displaysleepnow` at CHECKING
 entry already sleeps the display, and audio/BT need only a wakeful system.
 
@@ -139,7 +139,7 @@ func reacquireIdleAssertionAfterWake(reason: String) -> Bool
 // before a sleep still exists after it.
 ```
 
-Reason string: `"BAT episode \(episodeID) \(state)"` — visible in
+Reason string: `"Lidvero episode \(episodeID) \(state)"` — visible in
 `pmset -g assertions`, carries no phone address or secrets.
 
 ### Lifecycle contract (Engine is the sole acquirer)
@@ -161,7 +161,7 @@ Reason string: `"BAT episode \(episodeID) \(state)"` — visible in
    alarm in tests, not a silent state.
 
 `dryRun` handling: with `assertionsEnabled = false` the refcount logic runs
-but no IOPM call is made, so `bat selftest` exercises acquire/release balance
+but no IOPM call is made, so `lidvero selftest` exercises acquire/release balance
 without touching system power settings.
 
 ### Test
@@ -173,7 +173,7 @@ without touching system power settings.
   (`pmset -b sleep 1`, operator action, restore after). Phone absent, lid
   close, full 3-minute siren: siren audible throughout, `pmset -g log` shows
   **no** `Entering Sleep` between `check_started` and `siren_limit_reached`;
-  `pmset -g assertions` shows BAT's `PreventUserIdleSystemSleep` during the
+  `pmset -g assertions` shows Lidvero's `PreventUserIdleSystemSleep` during the
   episode and not after. Control: lid open, no episode, wait 70 s ⇒ Mac
   idle-sleeps normally. Kill `-9` mid-siren ⇒ assertion gone after death.
 
@@ -221,7 +221,7 @@ struct SavedAudioState: Codable, Equatable {
 ```swift
 enum EpisodeJournalStore {
     static var fileURLOverride: URL? // test-only; must be nil in the app
-    static var fileURL: URL          // ~/Library/Logs/BAT/episode.json (override wins)
+    static var fileURL: URL          // ~/Library/Logs/Lidvero/episode.json (override wins)
     static func write(_ journal: EpisodeJournal) -> Bool   // atomic + fsync, below
     static func read() -> EpisodeJournal?                  // nil if absent/corrupt (corrupt ⇒ quarantine)
     static func clear(episodeID: String) -> Bool           // delete only if on-disk ID matches
@@ -231,7 +231,7 @@ enum EpisodeJournalStore {
 
 ### Location, permissions, atomicity
 
-- Path: `~/Library/Logs/BAT/episode.json` — same directory `EventLog`
+- Path: `~/Library/Logs/Lidvero/episode.json` — same directory `EventLog`
   already creates (`0o700` dir, `0o600` file). Not `UserDefaults` (the notify
   queue's store is not fsynced/atomic and is suite-migrated), not `/tmp`.
   The store creates the directory explicitly rather than relying on
@@ -680,7 +680,7 @@ have no episode to clean up.
   journal file absent after every terminal path.
 - _Hardware:_ Gate B release clause — after cleanup the Mac sleeps within
   10 s, `sleep_observed_after_release` logged, no `sleep_not_observed`;
-  `pmset -g assertions` empty of BAT after terminal.
+  `pmset -g assertions` empty of Lidvero after terminal.
 
 ---
 
@@ -766,7 +766,7 @@ P0; revisit only if duplicate pushes are observed in the soak week.
 Order respects the concurrent editors: low-level, disjoint-file APIs first;
 Engine behaviour changes after the in-flight Engine diff lands; the
 cleanup consolidation **last** (it touches every exit path). Each stage must
-build + pass `bat selftest` before the next starts. Claude's suggested fix
+build + pass `lidvero selftest` before the next starts. Claude's suggested fix
 order (P0-3/P0-4, then assertion, then Gate B) is preserved in effect:
 assertion _wiring_ lands with the journal (Stage 2); the assertion _API_
 lands earlier (Stage 1) because nothing depends on in-flight Engine work.
@@ -870,7 +870,7 @@ parameter name through all stages (value = `episodeID`) to avoid churn in
 
 ### Per-item test summary
 
-| Item         | Selftest (`bat selftest`, dry-run/fakes)                                                                                                | Hardware (manual, this Mac)                                                                                                                   |
+| Item         | Selftest (`lidvero selftest`, dry-run/fakes)                                                                                                | Hardware (manual, this Mac)                                                                                                                   |
 | ------------ | --------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | §1 assertion | refcount balance; dry-run terminal refcount 0                                                                                           | 1-min battery idle sleep + full 3-min siren, no sleep gap in `pmset -g log`; idle sleep intact outside episodes; assertion gone after kill -9 |
 | §2 journal   | round-trip, clear-by-ID, corrupt⇒quarantine, every reconcile row via pre-seeded journal + injected lock provider                        | kill -9 ×3 per state + relaunch; clamshell flag before/after; siren resumes to original deadline ±2 s; audio exactly restored                 |
@@ -886,7 +886,7 @@ Stages 2–5 each restart it; do not start the soak until Stage 6 lands.
 
 1. Does `CGSessionCopyCurrentDictionary()` return a usable dict from the
    LaunchAgent session on macOS 27.2/M1 Pro? (If nil: fallback-armed by
-   default; consider the probe subcommand `bat probe lock` printing state
+   default; consider the probe subcommand `lidvero probe lock` printing state
    transitions for 30 s.) — _Blocks nothing; changes only which §3 branch
    is hot._
 2. Does the selector-12 bit survive process death, and do IOPM assertions

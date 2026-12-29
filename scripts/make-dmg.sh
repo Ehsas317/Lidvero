@@ -6,8 +6,8 @@
 # app+DMG when a codesigning identity resolves, else warn LOUDLY (unsigned).
 # Usage:
 #   ./scripts/make-dmg.sh
-#   SKIP_BUILD=1 ./scripts/make-dmg.sh          # reuse existing Lidvero.app; freshness stamp required (fails closed unless BAT_ALLOW_UNVERIFIED_APP=1)
-#   BAT_DMG_OUT=dist/Lidvero.dmg ./scripts/make-dmg.sh
+#   SKIP_BUILD=1 ./scripts/make-dmg.sh          # reuse existing Lidvero.app; freshness stamp required (fails closed unless LIDVERO_ALLOW_UNVERIFIED_APP=1)
+#   LIDVERO_DMG_OUT=dist/Lidvero.dmg ./scripts/make-dmg.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -20,7 +20,7 @@ fi
 # arm64-only pipeline (audit L2): refuse host-arch surprises.
 [[ "$(uname -m)" == "arm64" ]] || { echo "error: this DMG pipeline is arm64-only (uname -m = $(uname -m))" >&2; exit 1; }
 
-DMG_OUT="${BAT_DMG_OUT:-dist/Lidvero.dmg}"
+DMG_OUT="${LIDVERO_DMG_OUT:-dist/Lidvero.dmg}"
 
 if [[ "${SKIP_BUILD:-0}" != "1" ]]; then
   ./build.sh
@@ -31,13 +31,13 @@ fi
 [[ -d Lidvero.app ]] || { echo "error: Lidvero.app not found (run ./build.sh first)" >&2; exit 1; }
 
 # Resolve signing identity with the same semantics as build.sh: default local
-# identity, explicit BAT_SIGN_IDENTITY hard-fails when missing, otherwise the
+# identity, explicit LIDVERO_SIGN_IDENTITY hard-fails when missing, otherwise the
 # DMG is produced UNSIGNED (the app inside is only ad-hoc signed by build.sh).
-IDENTITY="${BAT_SIGN_IDENTITY:-Lidvero Local Signing}"
+IDENTITY="${LIDVERO_SIGN_IDENTITY:-Lidvero Local Signing}"
 # Pre-rename fallback, same as build.sh (keeps existing grants stable).
-if [[ -z "${BAT_SIGN_IDENTITY:-}" ]] && ! security find-identity -p codesigning 2>/dev/null | grep -q "$IDENTITY" \
-   && security find-identity -p codesigning 2>/dev/null | grep -q "BAT Local Signing"; then
-  IDENTITY="BAT Local Signing"
+if [[ -z "${LIDVERO_SIGN_IDENTITY:-}" ]] && ! security find-identity -p codesigning 2>/dev/null | grep -q "$IDENTITY" \
+   && security find-identity -p codesigning 2>/dev/null | grep -q "Lidvero Local Signing"; then
+  IDENTITY="Lidvero Local Signing"
 fi
 SIGN_EXTRA=""; DMG_EXTRA=""
 case "$IDENTITY" in
@@ -46,8 +46,8 @@ esac
 SIGNED=0
 if security find-identity -p codesigning 2>/dev/null | grep -q "$IDENTITY"; then
   SIGNED=1
-elif [[ -n "${BAT_SIGN_IDENTITY:-}" ]]; then
-  echo "ERROR: BAT_SIGN_IDENTITY='$IDENTITY' not found in keychain; refusing to package" >&2; exit 1
+elif [[ -n "${LIDVERO_SIGN_IDENTITY:-}" ]]; then
+  echo "ERROR: LIDVERO_SIGN_IDENTITY='$IDENTITY' not found in keychain; refusing to package" >&2; exit 1
 fi
 
 mkdir -p "$(dirname "$DMG_OUT")"
@@ -71,9 +71,9 @@ if [[ -f .build/release/Lidvero && -f .build/lidvero-built.sha256 ]]; then
   [[ "$SRC_HASH" == "$BUILT_HASH" ]] || { echo "error: Lidvero.app was not assembled from current .build/release/Lidvero (stale artifact?) — refusing to package; rerun without SKIP_BUILD=1" >&2; exit 1; }
   echo "binary match: OK"
 else
-  echo "error: cannot verify Lidvero.app freshness (.build/release/Lidvero and/or .build/lidvero-built.sha256 stamp missing) — refusing to package an unverified app. Rebuild without SKIP_BUILD=1, or set BAT_ALLOW_UNVERIFIED_APP=1 to override explicitly." >&2
-  [[ "${BAT_ALLOW_UNVERIFIED_APP:-0}" == "1" ]] || exit 1
-  echo "WARNING: packaging UNVERIFIED app (BAT_ALLOW_UNVERIFIED_APP=1)" >&2
+  echo "error: cannot verify Lidvero.app freshness (.build/release/Lidvero and/or .build/lidvero-built.sha256 stamp missing) — refusing to package an unverified app. Rebuild without SKIP_BUILD=1, or set LIDVERO_ALLOW_UNVERIFIED_APP=1 to override explicitly." >&2
+  [[ "${LIDVERO_ALLOW_UNVERIFIED_APP:-0}" == "1" ]] || exit 1
+  echo "WARNING: packaging UNVERIFIED app (LIDVERO_ALLOW_UNVERIFIED_APP=1)" >&2
 fi
 
 # DMG contents are exactly: Lidvero.app + Applications symlink.
@@ -110,7 +110,7 @@ codesign --verify --strict "$STAGE/Lidvero.app"
 echo "codesign: OK"
 
 # Detach any stale mount of this volume first (audit L3).
-for vol in /Volumes/Lidvero* /Volumes/BAT*; do
+for vol in /Volumes/Lidvero* /Volumes/Lidvero*; do
   [[ -d "$vol" ]] || continue
   hdiutil detach "$vol" -quiet 2>/dev/null || true
 done
@@ -125,17 +125,17 @@ if [[ "$SIGNED" == "1" ]]; then
   codesign --verify "$DMG_OUT" && echo "DMG codesign: OK"
 fi
 
-# Notarization (opt-in): BAT_NOTARY_PROFILE names a keychain profile from
+# Notarization (opt-in): LIDVERO_NOTARY_PROFILE names a keychain profile from
 # `xcrun notarytool store-credentials`. Submits the signed DMG, waits, and
 # staples the ticket so Gatekeeper accepts it offline on any Mac. Without
 # it a Developer-ID-signed DMG still stops on first launch (right-click →
 # Open works). Requires a Developer ID signature above (SIGNED=1).
-if [[ -n "${BAT_NOTARY_PROFILE:-}" ]]; then
+if [[ -n "${LIDVERO_NOTARY_PROFILE:-}" ]]; then
   if [[ "$SIGNED" != "1" ]]; then
-    echo "ERROR: BAT_NOTARY_PROFILE set but the DMG is unsigned — refusing to notarize" >&2; exit 1
+    echo "ERROR: LIDVERO_NOTARY_PROFILE set but the DMG is unsigned — refusing to notarize" >&2; exit 1
   fi
-  echo "== notarytool submit (profile $BAT_NOTARY_PROFILE) =="
-  xcrun notarytool submit "$DMG_OUT" --keychain-profile "$BAT_NOTARY_PROFILE" --wait
+  echo "== notarytool submit (profile $LIDVERO_NOTARY_PROFILE) =="
+  xcrun notarytool submit "$DMG_OUT" --keychain-profile "$LIDVERO_NOTARY_PROFILE" --wait
   echo "== stapling ticket =="
   xcrun stapler staple "$DMG_OUT"
   xcrun stapler validate "$DMG_OUT" && echo "notarization: OK"

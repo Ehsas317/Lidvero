@@ -1,4 +1,4 @@
-# BAT integration queue (from subagent audits + external reviews)
+# Lidvero integration queue (from subagent audits + external reviews)
 
 Living list — items land in the integration pass after in-flight fixers
 (engine hardening, UI must-fix) complete. Check off with evidence.
@@ -15,15 +15,15 @@ Living list — items land in the integration pass after in-flight fixers
 ## Persistence (docs-lookup verdict)
 
 - [ ] Single mechanism: SMAppService.agent(plistName:) bundled plist
-      (Contents/Library/LaunchAgents/com.bat.app.plist, BundleProgram
-      Contents/MacOS/Bat, KeepAlive{SuccessfulExit,Crashed}, Throttle 10).
+      (Contents/Library/LaunchAgents/com.lidvero.app.plist, BundleProgram
+      Contents/MacOS/Lidvero, KeepAlive{SuccessfulExit,Crashed}, Throttle 10).
       Delete manual ~/Library/LaunchAgents install + SMAppService.mainApp toggle.
 - [ ] Toggle writes: status-guarded idempotent register/unregister
       (AlreadyRegistered/JobNotFound = success); requiresApproval → alert +
       openSystemSettingsLoginItems(); toggle-off = unregister (terminates) — label honestly.
 - [ ] Single-instance guard in main (exit 0 in second instance).
 - [ ] sysadminctl parse: exact `screenLock delay is immediate`, tri-state unknown.
-- [ ] build.sh: bootout label fix (com.bat.app, not com.sentinel.app), rm legacy plist.
+- [ ] build.sh: bootout label fix (com.lidvero.app, not com.sentinel.app), rm legacy plist.
 
 ## Power (perf audit)
 
@@ -67,7 +67,7 @@ Living list — items land in the integration pass after in-flight fixers
 
 ## UX copy (must-fix summary)
 
-- BAT everywhere user-facing (kill Sentinel strings; stage-2 rename) — one vocabulary:
+- Lidvero everywhere user-facing (kill Sentinel strings; stage-2 rename) — one vocabulary:
   Protection on/off, Siren on/chime only.
 - Plain words: "Phone answered / Phone didn't answer / Couldn't check the phone";
   "Add your phone" not enrollment; "Test phone connection" not Test page;
@@ -81,12 +81,12 @@ Living list — items land in the integration pass after in-flight fixers
 
 ## CI/release gaps
 
-- [ ] Unify executable name BAT (build.sh cp target, LaunchAgent, CFBundleExecutable).
+- [ ] Unify executable name Lidvero (build.sh cp target, LaunchAgent, CFBundleExecutable).
 - [ ] Version stamping in build.sh (PlistBuddy from git tag/SHA); plutil -lint both plists.
-- [ ] Atomic install (stage to temp + swap; bootout com.bat.app; rm legacy plist).
+- [ ] Atomic install (stage to temp + swap; bootout com.lidvero.app; rm legacy plist).
 - [ ] Signing: stable identity when available; notarization only if distributing.
 
 ## Stage-2 rename
 
 - See docs/RENAME-STAGE2.md (copy-don't-delete migration; blanket sed THEN legacy literals;
-  mv ~/sentinel → ~/bat last; re-grep is a hard gate).
+  mv ~/sentinel → ~/lidvero last; re-grep is a hard gate).

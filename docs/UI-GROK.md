@@ -1,9 +1,9 @@
-# BAT UI/UX — Grok (agent 1 of 10)
+# Lidvero UI/UX — Grok (agent 1 of 10)
 
 - **Date:** 2026-12-12
-- **Source:** Grok on grok.com — chat `BAT macOS Menu Bar Popover UI Ideas`,
+- **Source:** Grok on grok.com — chat `Lidvero macOS Menu Bar Popover UI Ideas`,
   https://grok.com/c/b2a29f4e-8820-46e4-bdb2-e07d951a8923
-- **Method:** ego-browser, new task space 12 ("BAT Grok UI UX ideas"), finished with `keep: []`.
+- **Method:** ego-browser, new task space 12 ("Lidvero Grok UI UX ideas"), finished with `keep: []`.
   Prompt asked for: fresh layout concepts, micro-copy for FOUND / NOT_FOUND / UNKNOWN / arm / snooze,
   first-10-seconds lid-close UX, dashboard density-vs-simplicity tradeoffs, Settings/Log quick wins,
   and one bold idea — under AppKit-only (no SwiftUI), simple-aesthetic, honest-ARMED-only,
@@ -11,7 +11,7 @@
 - **Grounding (read-only):** `Sources/Sentinel/UI.swift` current labels were checked before asking —
   pill `ARMED`/`NOT ARMED` (systemGreen/systemGray), rows "Phone found" / "Phone not found" /
   "Couldn't check", buttons Test page / Turn protection on·off / Snooze / Test notify,
-  Settings window, Log window ("BAT — Event Log").
+  Settings window, Log window ("Lidvero — Event Log").
 - **How to read this file:** §1 is the ranked synthesis (my judgement, not Grok's).
   §2 is marked verbatim Grok text — excerpts in the body, full reply in the Appendix.
   Anything not in §2/Appendix is synthesis and is labelled as such.
@@ -23,7 +23,7 @@
 | #   | Idea                                                                                                                                                                                                                                                                      | Grok §  | AppKit effort                                         | Why it matters                                                                                                                                                         | Verdict                                                                                                                                          |
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 1   | **"Last honest check" age line under the pill** — `Phone checked 12 s ago`; if stale (>~60 s) force pill out of green to amber "Can't verify right now" even if last result was FOUND                                                                                     | §6      | S — one `NSTextField` + timer                         | Makes false reassurance structurally impossible. The age of the evidence _is_ the honesty signal a non-technical owner can read in panic. Strongest idea in the reply. | **Adopt**                                                                                                                                        |
-| 2   | **Layout A "Status-hero"**: tiny BAT wordmark → full-width 44 pt pill → one secondary line → one full-width primary button → divider → compact secondary row → footer last-event line                                                                                     | §1A     | S — vertical stack of existing controls               | One dominant element, fastest parse, least custom drawing. Exactly the simple aesthetic demanded.                                                                      | **Adopt**                                                                                                                                        |
+| 2   | **Layout A "Status-hero"**: tiny Lidvero wordmark → full-width 44 pt pill → one secondary line → one full-width primary button → divider → compact secondary row → footer last-event line                                                                                     | §1A     | S — vertical stack of existing controls               | One dominant element, fastest parse, least custom drawing. Exactly the simple aesthetic demanded.                                                                      | **Adopt**                                                                                                                                        |
 | 3   | **Honest micro-copy set**, esp. UNKNOWN = amber "Can't check phone" / "Bluetooth check failed — protection may not work", _never_ green, _never_ "Protected"                                                                                                              | §2      | S — string changes in `refresh()`                     | UNKNOWN is the state most likely to be softened into a lie. Grok's wording refuses to.                                                                                 | **Adopt** (see wording note below)                                                                                                               |
 | 4   | **Ruthless popover diet**: pill + one secondary line + one primary action + single `⋯` menu. Test page and Test notify cut from top level; Settings/Log/Quit into `⋯`                                                                                                     | §1A, §4 | S–M — `NSButton` with `NSMenu` / `NSPopUpButton`      | Popover becomes glanceable. AppKit overflow menus are native and cheap.                                                                                                | **Adopt, adapted** — keep Test page/Test notify one click away in `⋯`, not buried deep in Settings (see §1.2)                                    |
 | 5   | **Lid-close checklist as a transient state of Layout A** — `Phone nearby ✓ / Alarm-notify ready ✓ / Will arm on lid close ✓`; on reopen auto-show "Back — still protected" or "Phone was missing while away" + last event                                                 | §3      | M — needs lid-sleep/wake hooks + hardware timing test | The 10 seconds before walking away are the product's trust moment.                                                                                                     | **Adapt** — fold B-checklist into A (§1.3); verify sleep timing on real hardware before trusting auto-open                                       |
@@ -76,7 +76,7 @@ Cautions (synthesis, not Grok):
 | Test notify                                             |                                       | ✔             | ✔ next to method picker (contextual test) |
 | Settings                                                |                                       | ✔             | —                                         |
 | Log                                                     | footer one-liner only                 | ✔ "Log"       |                                           |
-| Quit                                                    |                                       | ✔ "Quit BAT"  |                                           |
+| Quit                                                    |                                       | ✔ "Quit Lidvero"  |                                           |
 
 Never bury (Grok §4, verbatim in §2.3): protection state, phone presence, last critical event,
 panic Sound alarm. Synthesis adds: **test actions must stay ≤2 clicks** — for a non-technical owner
@@ -132,7 +132,7 @@ which needs no lid-close timing at all.
 > A. Status-hero (recommended for AppKit)
 > Top → bottom:
 >
-> - Tiny BAT wordmark (NSTextField, system font, 13 pt, secondary color)
+> - Tiny Lidvero wordmark (NSTextField, system font, 13 pt, secondary color)
 > - Huge status pill (NSButton-style or bordered NSTextField, full width, 44 pt tall, large bold title)
 > - One-line secondary status (NSTextField, 13 pt)
 > - Primary action button (full-width NSButton, 36 pt)
@@ -172,7 +172,7 @@ The §4 table's tab-separated rows are rendered as a Markdown table; all cell te
 A. Status-hero (recommended for AppKit)
 Top → bottom:
 
-Tiny BAT wordmark (NSTextField, system font, 13 pt, secondary color)
+Tiny Lidvero wordmark (NSTextField, system font, 13 pt, secondary color)
 Huge status pill (NSButton-style or bordered NSTextField, full width, 44 pt tall, large bold title)
 One-line secondary status (NSTextField, 13 pt)
 Primary action button (full-width NSButton, 36 pt)

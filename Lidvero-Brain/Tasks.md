@@ -1,4 +1,4 @@
-# Tasks — BAT (live board, updated 2026-12-12)
+# Tasks — Lidvero (live board, updated 2026-12-12)
 
 Legend: `[ ]` open · `[~]` in progress (agent running) · `[x]` done · `[!]` blocked on owner
 
@@ -13,7 +13,7 @@ Legend: `[ ]` open · `[~]` in progress (agent running) · `[x]` done · `[!]` b
 - [x] Event log `O_APPEND` atomic writes (`66b5026`)
 - [x] Stable-signing support in `build.sh` (`2e32a5d`)
 - [x] Chaos: config 9/9 (`689b647`), notify 40/40 (`e3c71c6`), process bugs fixed
-- [x] Rename Sentinel → BAT (`a525e71`)
+- [x] Rename Sentinel → Lidvero (`a525e71`)
 - [x] Telegram live on S24 (`720b887`) — bot created, token in Keychain, chat set, message received
 - [x] S24 enrolled `A0:1B:9E:4C:6C:7B`
 - [x] Apple-feel motion pass + R3 hardening (`47c4578`)
@@ -34,7 +34,7 @@ Legend: `[ ]` open · `[~]` in progress (agent running) · `[x]` done · `[!]` b
 - [ ] Commit + push the wave; re-run both chaos suites against the new code
 - [ ] Wire `PresenceSignals` into the Engine check path (fusion: corroborating LAN/USB presence upgrades a Bluetooth miss)
 - [ ] UI for the presence probes (enable toggles + known-IP field) — LAN/USB default OFF
-- [ ] Logo: winner → `Resources/AppIcon1024.png` → `iconutil` → `Resources/BAT.icns`
+- [ ] Logo: winner → `Resources/AppIcon1024.png` → `iconutil` → `Resources/Lidvero.icns`
 - [ ] Fresh DMG from current sources + install-from-DMG test
 - [!] Owner: Developer ID Application certificate (Xcode → Settings → Accounts → Manage Certificates); `security find-identity` = 0 identities today
 - [!] Owner: revoke the old `ehsassethi_bot` token in BotFather
@@ -45,7 +45,7 @@ Legend: `[ ]` open · `[~]` in progress (agent running) · `[x]` done · `[!]` b
 - [ ] Gate A strict: screen-off confirmed beside, idle-30, pocket, next-room, 60 trials, 0 invalid "already connected" trials
 - [ ] Gate B: lid-closed 5 min on AC + battery, plug/unplug matrix, loudness at 1 m, sleep ≤10 s after release
 - [ ] Chime-only week: ≥50 closures + 10 deliberate absent, UNKNOWN ≤2%
-- [ ] Gate A/B evidence pasted back into `BAT-Brain/Hardware Gates.md`
+- [ ] Gate A/B evidence pasted back into `Lidvero-Brain/Hardware Gates.md`
 
 ## P2 — backlog
 

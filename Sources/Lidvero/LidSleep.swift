@@ -183,7 +183,7 @@ final class LidController {
         // One-time copy-if-absent of the ownership journal stranded by the
         // rename, so a dead pre-rename instance's pmset bit still reconciles.
         if !FileManager.default.fileExists(atPath: dest.path) {
-            let legacy = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Logs/BAT/sleepdisabled-owned.json")
+            let legacy = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Logs/Lidvero/sleepdisabled-owned.json")
             if FileManager.default.fileExists(atPath: legacy.path) {
                 try? FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 try? FileManager.default.copyItem(at: legacy, to: dest)
@@ -297,11 +297,11 @@ final class LidController {
     /// One-time sudoers rule presence (installed by `installPmsetRule()` /
     /// `lidvero install-hold`). Presence of the visudo-checked file is the
     /// signal; runtime code never prompts (`sudo -n` only). The pre-rename
-    /// /etc/sudoers.d/bat path also counts: its rule is identical, so an
+    /// /etc/sudoers.d/lidvero path also counts: its rule is identical, so an
     /// existing install never re-prompts just because of the rename.
     func pmsetRuleInstalled() -> Bool {
         FileManager.default.fileExists(atPath: "/etc/sudoers.d/lidvero")
-            || FileManager.default.fileExists(atPath: "/etc/sudoers.d/bat")
+            || FileManager.default.fileExists(atPath: "/etc/sudoers.d/lidvero")
     }
 
     /// Install /etc/sudoers.d/lidvero behind ONE admin prompt (AlwaysOn pattern,

@@ -1,9 +1,9 @@
-# BAT — Hardware / Manual QA Script (M1 Pro + Galaxy S24)
+# Lidvero — Hardware / Manual QA Script (M1 Pro + Galaxy S24)
 
 Owner-run script for the day the build is green. It proves, on this exact
-hardware, the two feasibility gates (spec `docs/BAT-design.md` §9) plus every
+hardware, the two feasibility gates (spec `docs/Lidvero-design.md` §9) plus every
 hardware scenario in spec §10 that `selftest` cannot touch. Simulated
-state-machine behaviour is covered by `"$BAT_BIN" selftest`; everything here
+state-machine behaviour is covered by `"$LIDVERO_BIN" selftest`; everything here
 needs ears, hands, a lid, and the S24.
 
 How to run it:
@@ -18,7 +18,7 @@ How to run it:
 
 Wording used below:
 
-- **BAT_BIN** — the installed app binary. All CLI commands use it; define it
+- **LIDVERO_BIN** — the installed app binary. All CLI commands use it; define it
   once in §0.1.
 - **Log** — the JSON-Lines event log at `~/Library/Logs/Sentinel/events.jsonl`
   (also viewable in the menu-bar app under **Log…**). Exact event names are in
@@ -52,7 +52,7 @@ Setup: none. Action: paste once per Terminal window, replacing the address.
 
 ```sh
 cd ~/sentinel
-export BAT_BIN="/Applications/BAT.app/Contents/MacOS/BAT"
+export LIDVERO_BIN="/Applications/Lidvero.app/Contents/MacOS/Lidvero"
 export ADDR="aa-bb-cc-dd-ee-ff"          # <-- replace with the S24's Bluetooth address
 export LOG="$HOME/Library/Logs/Sentinel/events.jsonl"
 ```
@@ -60,10 +60,10 @@ export LOG="$HOME/Library/Logs/Sentinel/events.jsonl"
 - Getting `$ADDR`: on the S24, **Settings → About phone → Status information →
   Bluetooth address**. Write it down; every Gate A command needs it.
 - Pre-install, the same CLI is `.build/release/Sentinel` in this repo
-  (the binary rename to BAT lands with the hardening commit). If
-  `/Applications/BAT.app` is not installed yet, install it the way the README
+  (the binary rename to Lidvero lands with the hardening commit). If
+  `/Applications/Lidvero.app` is not installed yet, install it the way the README
   describes (`./build.sh install`) — the LaunchAgent steps (C8/C9) need the
-  installed app. Everything below uses `$BAT_BIN` either way.
+  installed app. Everything below uses `$LIDVERO_BIN` either way.
 
 Expected evidence: no error from the exports. Pass = `echo "$ADDR"` prints your
 real address (not the placeholder).
@@ -79,7 +79,7 @@ Setup checklist ( tick each in the results log):
    list before each Gate A set if needed.
 2. Bluetooth permission granted to **both** runners:
    **System Settings → Privacy & Security → Bluetooth** — allow Terminal
-   (Gate A/B probes run from it) and BAT (the installed app). If a prompt
+   (Gate A/B probes run from it) and Lidvero (the installed app). If a prompt
    appears during a probe, allow it, then re-run that set.
 3. Screen lock is immediate: **System Settings → Lock Screen → Require
    password → Immediately** (the app's `displaysleepnow` lock only locks with
@@ -96,15 +96,15 @@ Setup checklist ( tick each in the results log):
    steps say when to unplug. S24 Bluetooth **on** (except where a step says
    off), battery >50 %.
 5. App installed and running: the shield icon is in the menu bar. Quit any
-   other keep-awake/caffeinate processes so Gate B measures BAT, not them.
+   other keep-awake/caffeinate processes so Gate B measures Lidvero, not them.
 
 ### 0.3 Simulated tests and status sanity
 
 Action:
 
 ```sh
-"$BAT_BIN" selftest
-"$BAT_BIN" status
+"$LIDVERO_BIN" selftest
+"$LIDVERO_BIN" status
 ```
 
 Expected evidence:
@@ -157,7 +157,7 @@ NO ANSWER set takes ~2 min 40 s (20 × (5 s timeout + 3 s gap)). Save each
 set's output to a named file so the raw trials survive:
 
 ```sh
-"$BAT_BIN" probe "$ADDR" 2>&1 | tee "$HOME/gateA-<setname>.txt"
+"$LIDVERO_BIN" probe "$ADDR" 2>&1 | tee "$HOME/gateA-<setname>.txt"
 ```
 
 Before every set: phone Bluetooth **on** (except A6), phone **not Connected**
@@ -211,7 +211,7 @@ phone during the set.
 - Action:
 
   ```sh
-  (sleep 45; "$BAT_BIN" probe "$ADDR") 2>&1 | tee "$HOME/gateA-nextroom.txt"
+  (sleep 45; "$LIDVERO_BIN" probe "$ADDR") 2>&1 | tee "$HOME/gateA-nextroom.txt"
   ```
 
   Start it, immediately lock the phone and carry it into the next room (door
@@ -235,7 +235,7 @@ phone during the set.
 - Action:
 
   ```sh
-  (sleep 120; "$BAT_BIN" probe "$ADDR") 2>&1 | tee "$HOME/gateA-outofrange.txt"
+  (sleep 120; "$LIDVERO_BIN" probe "$ADDR") 2>&1 | tee "$HOME/gateA-outofrange.txt"
   ```
 
   Start it, lock the phone, carry it beyond 30 m, wait until the set ends
@@ -290,7 +290,7 @@ Gate A troubleshooting (only if A1–A3 fail): confirm the phone is paired and
 shows in the Mac's Bluetooth list, Terminal has Bluetooth permission (§0.2),
 phone Bluetooth is on and the address is the phone's own (re-read it from the
 S24). As a diagnostic only, try the backup method —
-`"$BAT_BIN" probe "$ADDR" name` (remote-name request, same thresholds) — to
+`"$LIDVERO_BIN" probe "$ADDR" name` (remote-name request, same thresholds) — to
 learn whether page-by-address or the radio path is the problem. The name-mode
 result does not replace the Gate A pass criteria.
 
@@ -302,7 +302,7 @@ result does not replace the Gate A pass criteria.
 60 s logging every second with sound — no gaps, audible throughout. Repeat
 while plugging and unplugging power.**
 
-The probe command is `"$BAT_BIN" probe "$ADDR" lid`. It sets the selector-12
+The probe command is `"$LIDVERO_BIN" probe "$ADDR" lid`. It sets the selector-12
 hold, asks you to unplug power/displays and close the lid, logs
 `awake <n>s  lidClosed=true` once per second for 60 s, and plays the Sosumi
 sound approximately every 5 s (at seconds 1, 6, 11, …, 56 — 12 beeps). It
@@ -320,7 +320,7 @@ shows as a timestamp gap before `awake 1s`).
 Save output per run:
 
 ```sh
-"$BAT_BIN" probe "$ADDR" lid 2>&1 | tee "$HOME/gateB-<setname>.txt"
+"$LIDVERO_BIN" probe "$ADDR" lid 2>&1 | tee "$HOME/gateB-<setname>.txt"
 ```
 
 ### B1 — Battery only
@@ -378,17 +378,17 @@ normal lid sleep.
 
 Gate A and B must both pass before this section. Unless a step says otherwise:
 alarm mode **Chime only**, "Siren also on UNKNOWN" off, warning 10 s, phone
-enrolled (C1), app running from `/Applications/BAT.app`.
+enrolled (C1), app running from `/Applications/Lidvero.app`.
 
 ### C1 — Enroll the phone
 
 - Setup: S24 beside the Mac, Bluetooth on, screen unlocked initially, Mac
   Bluetooth on. Get `$ADDR` per §0.1 if needed.
 - Action: either the menu-bar path (shield icon → **Settings… → Enroll
-  phone**) or the CLI: `"$BAT_BIN" enroll "$ADDR"`.
+  phone**) or the CLI: `"$LIDVERO_BIN" enroll "$ADDR"`.
 - Expected evidence: 5 test pages, then `accepted (≥4/5)` (CLI prints
   `RESULT: accepted (4/5) — saved to settings` or `5/5`; the Settings window
-  shows the accepted count). `"$BAT_BIN" status` now prints the address
+  shows the accepted count). `"$LIDVERO_BIN" status` now prints the address
   instead of `(not enrolled)`.
 - Pass = ≥4/5 accepted and address saved. Fail = ≤3/5 — recheck pairing,
   range, permissions (§0.2), then re-run; do not proceed with a rejected
@@ -404,7 +404,7 @@ enrolled (C1), app running from `/Applications/BAT.app`.
   lid close. **No** chime, **no** `warning_started`, screen was locked by the
   app, and the Mac slept itself with the lid closed (reopening shows a normal
   wake to the lock screen). Menu bar afterwards: last check FOUND, armed
-  again with lid open (`"$BAT_BIN" status` → `armed: YES`).
+  again with lid open (`"$LIDVERO_BIN" status` → `armed: YES`).
 - Pass = FOUND → silent sleep sequence above. Fail = chime/warning, UNKNOWN,
   or the Mac left awake lid-closed.
 
@@ -412,7 +412,7 @@ enrolled (C1), app running from `/Applications/BAT.app`.
 
 - Setup: connect an external display (USB-C/DisplayLink dock or direct
   cable) so the Mac drives it; confirm in **System Settings → Displays** and
-  via `"$BAT_BIN" status` → `external: connected (checks skipped)`. Phone
+  via `"$LIDVERO_BIN" status` → `external: connected (checks skipped)`. Phone
   deliberately **absent** for this test (Bluetooth off, in another room —
   any state that would alarm if checked).
 - Action: close the lid. Wait 30 s with the lid closed. The external desktop
@@ -516,7 +516,7 @@ Variant 2 — muted, no headphones:
 
 After C7, **end the siren block**: Settings → Alarm mode back to **Chime
 only (test week)**, Max siren duration back to **180 s**, Save. Confirm with
-`"$BAT_BIN" status` → `mode: Chime only (test week)`.
+`"$LIDVERO_BIN" status` → `mode: Chime only (test week)`.
 
 ### C8 — Kill mid-check: LaunchAgent restart recovery
 
@@ -526,14 +526,14 @@ only (test week)**, Max siren duration back to **180 s**, Save. Confirm with
   dev-build binary run by hand has no supervisor). Note the current PID:
 
   ```sh
-  launchctl print "gui/$(id -u)/com.bat.app" | grep -E 'state|pid'
+  launchctl print "gui/$(id -u)/com.lidvero.app" | grep -E 'state|pid'
   ```
 
 - Action: in a Terminal window start a delayed kill, then **immediately**
   close the lid (the kill must land while CHECKING, ~5 s in):
 
   ```sh
-  (sleep 5; pkill -9 -f 'BAT.app/Contents/MacOS') &
+  (sleep 5; pkill -9 -f 'Lidvero.app/Contents/MacOS') &
   ```
 
   Close the lid right after running that. Do not open it again until the
@@ -549,14 +549,14 @@ only (test week)**, Max siren duration back to **180 s**, Save. Confirm with
   (`check_started` → NOT_FOUND), warning chime, `alarm_suppressed_chime_only`,
   `recovering_sleep` — i.e. the recovered instance re-checks once and puts
   the Mac to sleep lid-closed instead of stranding it awake. No lingering
-  hold after you reopen: `"$BAT_BIN" status` with lid open and app running
+  hold after you reopen: `"$LIDVERO_BIN" status` with lid open and app running
   shows `armed: YES`.
 - Pass = new PID within ~30 s, recovery sequence in `$LOG`, Mac asleep
   lid-closed afterwards, armed again on reopen. Fail = no relaunch in 30 s
   (LaunchAgent not installed — reinstall via `./build.sh install` and redo),
   no fresh check, or Mac still awake lid-closed after 90 s. Recovery if it
   fails: open the lid, relaunch manually
-  (`open -a /Applications/BAT.app`), and if the hold looks stranded reboot.
+  (`open -a /Applications/Lidvero.app`), and if the hold looks stranded reboot.
 
 ### C9 — Relaunch with lid already closed
 
@@ -568,7 +568,7 @@ only (test week)**, Max siren duration back to **180 s**, Save. Confirm with
   relaunching instance starts with the lid already closed:
 
   ```sh
-  pkill -9 -f 'BAT.app/Contents/MacOS'
+  pkill -9 -f 'Lidvero.app/Contents/MacOS'
   # now close the lid immediately (human-fast, <10 s)
   ```
 
@@ -637,7 +637,7 @@ otherwise. Add one results-log row per P0 step (§6.1).
   `alarm_cancelled_unlock`/`siren_limit_reached` → `recovering_sleep`/
   `idle`); chime/siren cadence is continuous across the transition (no
   > 2 s silence gap attributable to it); `pmset -g log` shows **no sleep
-  > entry** at any transition; after reopening, `"$BAT_BIN" status` shows
+  > entry** at any transition; after reopening, `"$LIDVERO_BIN" status` shows
   > the Protection hold applied / `armed: YES` (hold re-applied + read back
   > after the power change).
 - Pass = 10/10 reps complete at **each** timing point, no gap/sleep at
@@ -679,13 +679,13 @@ Extends C8 (CHECKING only) and C9 (closed relaunch) to all three episode
 states. Siren block (30 s temp, as C6) for the ALARMING rep; chime-only
 suffices for CHECKING/WARNING reps.
 
-- Setup: app running from `/Applications/BAT.app` (LaunchAgent path, as
+- Setup: app running from `/Applications/Lidvero.app` (LaunchAgent path, as
   C8). Phone absent-equivalent (full ~20 s check window). Before **each**
   rep, record the readback + PID:
 
   ```sh
-  "$BAT_BIN" status   # "Protection hold: applied" = AppleClamshellCausesSleep is false
-  launchctl print "gui/$(id -u)/com.bat.app" | grep -E 'state|pid'
+  "$LIDVERO_BIN" status   # "Protection hold: applied" = AppleClamshellCausesSleep is false
+  launchctl print "gui/$(id -u)/com.lidvero.app" | grep -E 'state|pid'
   ```
 
 - Action: one rep per state. Close the lid, then land `pkill -9` (C8
@@ -726,7 +726,7 @@ suffices for CHECKING/WARNING reps.
   ```sh
   tail -20 "$LOG"                       # recovering_sleep timestamp
   pmset -g log | tail -30               # system sleep entry timestamp
-  "$BAT_BIN" status                     # Protection hold should be clear
+  "$LIDVERO_BIN" status                     # Protection hold should be clear
   ```
 
 - Expected evidence: `recovering_sleep` (with its `reason`) in `$LOG`,
@@ -981,7 +981,7 @@ you go. One row per step; raw Gate A/B trial lines live in the
 | A5 FOUND >0                                          | Phone still in true range (≤~30 m open space)                                                                                    | More distance/delay, retest; genuine long range = record as risk (§8)                                                                        |
 | Gate B: timestamps stop / Mac sleeps lid-closed      | Selector-12 hold ineffective on this macOS, or a display/power still attached                                                    | Unplug everything, redo B1; if `Could not set the flag` → Gate B fail, `pmset disablesleep` fallback decision (spec §4), do not enable siren |
 | Gate B logs fine, beeps not heard                    | Lid-closed acoustics / output device                                                                                             | Listen at the MacBook itself; the app siren forces speakers (C7) but the probe's `afplay` uses the default output                            |
-| No relaunch after kill (C8/C9)                       | Clean Quit used instead of `kill -9`, or LaunchAgent not installed                                                               | Kill with `pkill -9 -f 'BAT.app/Contents/MacOS'`; reinstall via `./build.sh install`; verify `launchctl print gui/$(id -u)/com.bat.app`      |
+| No relaunch after kill (C8/C9)                       | Clean Quit used instead of `kill -9`, or LaunchAgent not installed                                                               | Kill with `pkill -9 -f 'Lidvero.app/Contents/MacOS'`; reinstall via `./build.sh install`; verify `launchctl print gui/$(id -u)/com.lidvero.app`      |
 | `status` says `armed: NO` with lid open, app running | Hold dropped (power change, selector failure)                                                                                    | Reopen/lid-cycle, check `started` log; persistent NO = Gate B-class failure                                                                  |
 | Notification `failed: … (queued)`                    | ntfy topic/subscription stale; SMTP app password wrong or unsaved; offline                                                       | N1/N2 checks; N3 queue behaviour is expected offline                                                                                         |
 | False alarms in chime week                           | Phone BT off / flat / left behind; next-room range (A4)                                                                          | W1 cause column; fix habit or accept explicitly; unexplained → restart week (W2)                                                             |
@@ -1026,12 +1026,12 @@ Useful commands (copy-paste):
 ```sh
 tail -f "$LOG"                                              # live tail (open before closing the lid)
 grep -E 'check_started|check_result' "$LOG" | tail -20      # recent checks
-"$BAT_BIN" status                                           # phone / lid / armed / external / mode
-launchctl print "gui/$(id -u)/com.bat.app" | grep -E 'state|pid'   # LaunchAgent + current PID
+"$LIDVERO_BIN" status                                           # phone / lid / armed / external / mode
+launchctl print "gui/$(id -u)/com.lidvero.app" | grep -E 'state|pid'   # LaunchAgent + current PID
 ```
 
 Installed-app stdout/stderr (LaunchAgent) live at
-`~/Library/Logs/Bat/stdout.log` and `~/Library/Logs/Bat/stderr.log` if the
+`~/Library/Logs/Lidvero/stdout.log` and `~/Library/Logs/Lidvero/stderr.log` if the
 menu-bar app ever misbehaves silently.
 
 ---

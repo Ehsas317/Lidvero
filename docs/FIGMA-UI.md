@@ -1,6 +1,6 @@
-# BAT — Menu Bar UI (Figma)
+# Lidvero — Menu Bar UI (Figma)
 
-Figma file: **BAT — Menu Bar UI**
+Figma file: **Lidvero — Menu Bar UI**
 File key: `REDACTED-FIGMA-FILE-KEY`
 URL: https://www.figma.com/design/REDACTED-FIGMA-FILE-KEY
 
@@ -25,11 +25,11 @@ requirement, the AppKit window needs a scroll view (the current code window is a
 Local components (main-component row at canvas y≈780, below the screens):
 `Button` (`3:29`), `Button/Accent` (`3:31`), `Button/Small` (`4:31`), `Field` (`3:33`),
 `PopupField` (`3:35`), `Toggle/On` (`3:39`), `Toggle/Off` (`3:41`).
-Variable collection: `BAT / macOS` (`VariableCollectionId:3:2`).
+Variable collection: `Lidvero / macOS` (`VariableCollectionId:3:2`).
 
 ## Tokens used
 
-### Colors (collection `BAT / macOS`, bound to fills/text/strokes — no raw hex in frames)
+### Colors (collection `Lidvero / macOS`, bound to fills/text/strokes — no raw hex in frames)
 
 | Token                                        | Hex       | Use                                                          |
 | -------------------------------------------- | --------- | ------------------------------------------------------------ |
@@ -100,7 +100,7 @@ Status colors are used only for state (pill, toggles, warning/error text) — ne
 | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Root `1 · Dashboard Popover`                       | Popover content view, 360×440                                                                                                                                               | Current code: 340×440 (`UI.swift:197`). Widen to 360 per design.                                                                                                              |
 | `Header/TitleGroup/ShieldStatusIcon`               | `shieldIcon: NSImageView`                                                                                                                                                   | `shield.fill` when armed / `shield` when not (`UI.swift:324–329`), tinted by `statusTintColor(for:)`; Figma shows armed+check variant.                                        |
-| `TitleGroup/AppName` "BAT"                         | `NSTextField(labelWithString: "BAT")` 15 semibold                                                                                                                           | `UI.swift:208–210`                                                                                                                                                            |
+| `TitleGroup/AppName` "Lidvero"                         | `NSTextField(labelWithString: "Lidvero")` 15 semibold                                                                                                                           | `UI.swift:208–210`                                                                                                                                                            |
 | `Header/StatusPill`                                | `pill: NSTextField` (bezeled, centered, 11 bold)                                                                                                                            | Text/background set in `refresh()`: ALARMING/`systemRed`, WARNING/`systemOrange`, ARMED/`systemGreen`, NOT ARMED/`systemGray` (`UI.swift:314–323`). Figma pill = ARMED/green. |
 | `StatusLine`                                       | `statusLabel` 12 medium                                                                                                                                                     | Priority string + tint at `UI.swift:299–313`. Figma example: "Protected — siren on" (`secondaryLabelColor`).                                                                  |
 | Separator under StatusLine                         | `sep(_:)` `NSBox` separator                                                                                                                                                 | `UI.swift:199–203`                                                                                                                                                            |
@@ -121,7 +121,7 @@ Status colors are used only for state (pill, toggles, warning/error text) — ne
 
 ### 2 · Settings Window → `SettingsWindowController.buildView()` (`UI.swift:439–516`)
 
-Window `560×700`, title "BAT Settings" (`UI.swift:409`; current size 470×910).
+Window `560×700`, title "Lidvero Settings" (`UI.swift:409`; current size 470×910).
 
 | Figma frame                                             | AppKit element                                                                                                                                                        | Notes / current code ref                                                                                                                                                                                                                                                          |
 | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -162,7 +162,7 @@ as a Protection toggle row, growing the window or adding a scroll view.
 
 | Figma frame                   | AppKit element                                                                                                                                       | Notes                                                                                         |
 | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| Root `3 · Log Window` 620×460 | `NSWindow` "BAT — Event Log", `.titled/.closable/.resizable`                                                                                         | Current code size 680×440 (`UI.swift:696–698`). Keep 680×440 or adopt 620×460 — same content. |
+| Root `3 · Log Window` 620×460 | `NSWindow` "Lidvero — Event Log", `.titled/.closable/.resizable`                                                                                         | Current code size 680×440 (`UI.swift:696–698`). Keep 680×440 or adopt 620×460 — same content. |
 | `TitleBar` + Refresh button   | Title bar is native (dots = Figma chrome only). **Refresh button is NEW/proposed** — code refreshes only in `showWindow`/`init` (`UI.swift:710,713`) | Add `NSButton` → `refresh()` or drop from Figma.                                              |
 | `EventList` (white card)      | `NSScrollView` (both scrollers) hosting non-editable selectable `textView`                                                                           | `UI.swift:701–708`                                                                            |
 | `LogLine` ×7                  | `textView.string` = `EventLog.recentLines(limit: 400).reversed()` joined by `\n`; font `monospacedSystemFont(11.5)`                                  | `UI.swift:705,714–716`. Newest first, empty state `"(no events yet)"`.                        |

@@ -107,9 +107,9 @@ final class UIController: NSObject {
             Interaction.announce(recording ? "Lidvero recording started. Buffering sound on this Mac." : "Lidvero recording stopped.")
         }
         refresh()
-        if !UserDefaults.standard.bool(forKey: "lidvero.firstLaunchSeen"), !UserDefaults.standard.bool(forKey: "bat.firstLaunchSeen") {
+        if !UserDefaults.standard.bool(forKey: "lidvero.firstLaunchSeen"), !UserDefaults.standard.bool(forKey: "lidvero.firstLaunchSeen") {
             UserDefaults.standard.set(true, forKey: "lidvero.firstLaunchSeen")
-            UserDefaults.standard.set(true, forKey: "bat.firstLaunchSeen")
+            UserDefaults.standard.set(true, forKey: "lidvero.firstLaunchSeen")
             DispatchQueue.main.async { [weak self] in self?.togglePopover() } // first launch: show, don't hide (audit onboarding #8)
         }
     }

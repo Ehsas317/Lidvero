@@ -1,12 +1,12 @@
-# BAT UI accessibility audit (WCAG 2.2 / macOS HIG)
+# Lidvero UI accessibility audit (WCAG 2.2 / macOS HIG)
 
-Scope: the current AppKit UI in `Sources/BAT/UI.swift` (1,184 lines, read in
-full), against `EngineState` (`Sources/BAT/Engine.swift:6-12`) and the raw
-values in `Sources/BAT/Settings.swift:6-17`. Every claim below cites a line
+Scope: the current AppKit UI in `Sources/Lidvero/UI.swift` (1,184 lines, read in
+full), against `EngineState` (`Sources/Lidvero/Engine.swift:6-12`) and the raw
+values in `Sources/Lidvero/Settings.swift:6-17`. Every claim below cites a line
 in the current file. Where AppKit behaviour is inferred rather than stated
 in code, the row says so.
 
-Companion helper layer (new, not yet wired in): `Sources/BAT/UIAccessibility.swift`
+Companion helper layer (new, not yet wired in): `Sources/Lidvero/UIAccessibility.swift`
 (`A11y`). The top-10 fixes in §6 are written as exact integrator instructions
 using those helpers; nothing in this audit edits existing files.
 
@@ -45,7 +45,7 @@ dashboard buttons (8) + settings controls (37) + log text view (1).
 
 | Measure                             | Count                           | Detail                                                                                                                                                                                                                                              |
 | ----------------------------------- | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Effective accessible name           | **52 / 53**                     | The one exception is the log `NSTextView` (`UI.swift:1170-1172`): no label is ever set; the window title "BAT — Event Log" (`UI.swift:1164`) names the window, the text is content, not a name.                                                     |
+| Effective accessible name           | **52 / 53**                     | The one exception is the log `NSTextView` (`UI.swift:1170-1172`): no label is ever set; the window title "Lidvero — Event Log" (`UI.swift:1164`) names the window, the text is content, not a name.                                                     |
 | Explicit `setAccessibilityLabel`    | **26 / 53**                     | Status item (dynamic, `UI.swift:193`) + 25 of 37 settings controls (counted row by row in §3c). All 8 dashboard buttons and all 6 menu items rely on title-only defaults.                                                                           |
 | Keyboard-reachable from code        | **46 / 53**                     | Unreachable by keyboard from this code: the status-item button and all 6 context-menu items (§5). Subject to the Full Keyboard Access caveat above.                                                                                                 |
 | Hit target ≥ 28pt (code-verifiable) | **3 / 53**                      | Settings Cancel (`UI.swift:757`, h28), Save (`UI.swift:760`, h28), log text area (window-sized, `UI.swift:1167-1174`). 43 fail on height in code; 7 are system-sized and unset in code (status item `UI.swift:128`, menu items `UI.swift:208-224`). |
@@ -55,7 +55,7 @@ What already works and must not be broken by the fixes:
 
 - Status-item button has a dynamic spoken state, never colour alone:
   tint `UI.swift:182` plus label from `UI.swift:183-193`
-  ("BAT, alarming" … "BAT, armed and watching").
+  ("Lidvero, alarming" … "Lidvero, armed and watching").
 - Dashboard value labels get composed labels "Key: value"
   (`UI.swift:279`, initial `UI.swift:334`).
 - Arm/disarm/snooze/warning/alarming transitions are announced,
@@ -71,14 +71,14 @@ What already works and must not be broken by the fixes:
 
 | Control (line)                                                                  | Name                                                                                | Keyboard                                                                                                                                                                                                                      | Hit ≥28                                                                                  | Announced                                                                                     |
 | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| Status-item button (`UI.swift:128-137`), title "BAT" (`:132`), tooltip (`:133`) | Explicit, dynamic: `setAccessibilityLabel(a11y)` `UI.swift:193`, strings `:183-192` | **No** — not in any key loop; opened by mouse (`sendAction(on: [.leftMouseDown, .rightMouseDown])` `:136`, branch `:200`). Keyboard access needs macOS Full Keyboard Access (Ctrl-F8 to the menu bar), nothing in code helps. | System height, unset in code (`UI.swift:128`); menu-bar height is <28pt by system design | Indirect: label changes are announced only when they coincide with the `:153-172` transitions |
+| Status-item button (`UI.swift:128-137`), title "Lidvero" (`:132`), tooltip (`:133`) | Explicit, dynamic: `setAccessibilityLabel(a11y)` `UI.swift:193`, strings `:183-192` | **No** — not in any key loop; opened by mouse (`sendAction(on: [.leftMouseDown, .rightMouseDown])` `:136`, branch `:200`). Keyboard access needs macOS Full Keyboard Access (Ctrl-F8 to the menu bar), nothing in code helps. | System height, unset in code (`UI.swift:128`); menu-bar height is <28pt by system design | Indirect: label changes are announced only when they coincide with the `:153-172` transitions |
 | Menu: status line, disabled (`UI.swift:212`)                                    | Title is the name (AppKit menu default)                                             | n/a (disabled)                                                                                                                                                                                                                | System, unset                                                                            | — (informational text "Armed — watching" / "Not armed" `:211`)                                |
 | Menu: "Enroll phone…" (`UI.swift:214`, only when not enrolled `:213`)           | Title only                                                                          | **No path**: menu itself is right-click-only (`UI.swift:200-203`), all items have `keyEquivalent: ""` (`:214-222`)                                                                                                            | System, unset                                                                            | — (opens Settings `UI.swift:239-243`)                                                         |
 | Menu: "Turn protection on/off" (`UI.swift:216`)                                 | Title only                                                                          | No (above)                                                                                                                                                                                                                    | System, unset                                                                            | Indirect: `toggleArm` (`UI.swift:226`) → engine change → `:163-173`                           |
 | Menu: "Test page" (`UI.swift:217`)                                              | Title only                                                                          | No (above)                                                                                                                                                                                                                    | System, unset                                                                            | Direct: result announced `UI.swift:235`                                                       |
 | Menu: "Settings…" (`UI.swift:219`)                                              | Title only                                                                          | No (above)                                                                                                                                                                                                                    | System, unset                                                                            | —                                                                                             |
 | Menu: "Log…" (`UI.swift:220`)                                                   | Title only                                                                          | No (above)                                                                                                                                                                                                                    | System, unset                                                                            | —                                                                                             |
-| Menu: "Quit BAT" (`UI.swift:222`)                                               | Title only                                                                          | No (above)                                                                                                                                                                                                                    | System, unset                                                                            | —                                                                                             |
+| Menu: "Quit Lidvero" (`UI.swift:222`)                                               | Title only                                                                          | No (above)                                                                                                                                                                                                                    | System, unset                                                                            | —                                                                                             |
 
 ### 3b. Dashboard popover (`DashboardViewController`, `UI.swift:254-533`)
 
@@ -104,8 +104,8 @@ controls here):
 
 | Element (line)                                                               | Accessibility state in current code                                                                                                                                                                    |
 | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Shield icon `NSImageView` (`UI.swift:304-308`)                               | Image description is the constant "BAT" for both symbols (`UI.swift:41-42`); fill/tint change (`:479-491`) never reaches VoiceOver. No label/role set on the view.                                     |
-| Title "BAT" label (`UI.swift:309-312`)                                       | Static text only; duplicates the shield image's "BAT" in traversal.                                                                                                                                    |
+| Shield icon `NSImageView` (`UI.swift:304-308`)                               | Image description is the constant "Lidvero" for both symbols (`UI.swift:41-42`); fill/tint change (`:479-491`) never reaches VoiceOver. No label/role set on the view.                                     |
+| Title "Lidvero" label (`UI.swift:309-312`)                                       | Static text only; duplicates the shield image's "Lidvero" in traversal.                                                                                                                                    |
 | Status pill `NSTextField` (`UI.swift:313-321`, text `:466`, fill `:456-464`) | **No explicit label or role anywhere** (grep: no `setAccessibilityLabel` on `pill`). Text is present (good), fill colour also encodes state (secondary, acceptable). Height 20, font 11 bold (`:316`). |
 | Status line (`UI.swift:322-325`, text `:452`)                                | No explicit label; `setText` (`:281-285`) only sets `stringValue`. Longest state strings are 34pt-high wrapping frames (`:324`) — VoiceOver reads the full string, sighted users may see truncation.   |
 | Row key labels (`UI.swift:329-331`, secondary colour)                        | Separate static-text elements from their values; VoiceOver walks key then value as two stops. Values themselves are composed ("State: Watching", `:279`).                                              |
@@ -282,7 +282,7 @@ field's documented action (`:642`), just keep Save reachable by Tab.
 ## 6. Top-10 fixes (exact integrator instructions)
 
 All snippets use the new `A11y` helpers in
-`Sources/BAT/UIAccessibility.swift`. Apply in `UI.swift` unless a file is
+`Sources/Lidvero/UIAccessibility.swift`. Apply in `UI.swift` unless a file is
 named. None of these change behaviour beyond accessibility.
 
 **Fix 1 — Settings save must always speak (file `UI.swift`,
@@ -328,7 +328,7 @@ A11y.order([pill!, statusLabel!, labels["state"]!, labels["lid"]!,
 Warning: `A11y.order` _replaces_ the container's accessibility children,
 so anything omitted drops out of VoiceOver traversal. The list above
 deliberately omits the row key labels (`UI.swift:329-331`, already spoken
-inside the composed value labels), the "BAT" title (`:309-312`, duplicates
+inside the composed value labels), the "Lidvero" title (`:309-312`, duplicates
 the shield) and the separator boxes (`:299-303`) — all intentional
 removals, nothing else may be dropped.
 
@@ -377,7 +377,7 @@ After `view.addSubview(pill)` (`UI.swift:321`):
 after `setText(pill, pillText)` (`UI.swift:466`):
 
 ```swift
-A11y.label(pill, "BAT status: \(pillText). \(statusText)")
+A11y.label(pill, "Lidvero status: \(pillText). \(statusText)")
 ```
 
 and inside the shield-change branch (`UI.swift:480-482`) add the same
@@ -393,14 +393,14 @@ Add a previous-state branch before `lastAnnouncedState = engine.state`
 
 ```swift
 if lastAnnouncedState == .alarming, engine.state == .recovering || engine.state == .idle {
-    A11y.announce("BAT siren stopped — alarm cancelled.")
+    A11y.announce("Lidvero siren stopped — alarm cancelled.")
 }
 ```
 
 And split the `.alarming` case (`UI.swift:154`): if
 `engine.settings.alarmMode == .siren` announce
-`"BAT siren started — unlock the Mac to stop."`, else keep the existing
-`"BAT alarming — unlock the Mac to stop."` (siren starts at
+`"Lidvero siren started — unlock the Mac to stop."`, else keep the existing
+`"Lidvero alarming — unlock the Mac to stop."` (siren starts at
 `Engine.swift:1519` inside `panicNow`; the stop surfaces in UI as the
 `.alarming → .recovering/.idle` transition from `Engine.swift:1237/1245`,
 after `alarm.stopSiren()` in `cleanup` `Engine.swift:1175`).
@@ -418,8 +418,8 @@ before the stop). In `UIController.init` after
 ```swift
 engine.onRecordingChange = { recording in
     A11y.announce(recording
-        ? "BAT recording started — buffering ambient audio on this Mac."
-        : "BAT recording stopped.")
+        ? "Lidvero recording started — buffering ambient audio on this Mac."
+        : "Lidvero recording stopped.")
 }
 ```
 
@@ -488,17 +488,17 @@ failed-save (the existing helper already posts high,
 
 | Event                                           | Trigger (current code)                                                                                                | Exact string                                                                                                                                 | Status                                                                                                                                                               |
 | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Armed                                           | `UI.swift:169-170` (edge in `refresh`)                                                                                | `BAT armed — watching your phone`                                                                                                            | Existing                                                                                                                                                             |
-| Disarmed                                        | `UI.swift:171-172`                                                                                                    | `BAT protection off`                                                                                                                         | Existing — note `Engine.disarmNow` also sets a 60-min snooze (`Engine.swift:1557`), so on some paths the snooze strings below fire instead; keep both wordings as-is |
-| Snooze started                                  | `UI.swift:165-166`                                                                                                    | `BAT snoozed until <time> — protection off`                                                                                                  | Existing                                                                                                                                                             |
-| Snooze ended (armed)                            | `UI.swift:167-168`                                                                                                    | `BAT snooze ended — protection on`                                                                                                           | Existing                                                                                                                                                             |
-| Snooze cleared (disarmed)                       | `UI.swift:167-168`                                                                                                    | `BAT snooze cleared — protection off`                                                                                                        | Existing                                                                                                                                                             |
-| Warning                                         | `UI.swift:153`                                                                                                        | `BAT warning — phone did not answer. Unlock to cancel.`                                                                                      | Existing                                                                                                                                                             |
-| Alarming, chime mode                            | `UI.swift:154`                                                                                                        | `BAT alarming — unlock the Mac to stop.`                                                                                                     | Existing                                                                                                                                                             |
-| Siren started                                   | state → `.alarming` with siren mode; siren starts `Engine.swift:1519`                                                 | `BAT siren started — unlock the Mac to stop.`                                                                                                | **New (Fix 5)** — replaces the alarming string only in siren mode, never both                                                                                        |
-| Siren stopped                                   | `.alarming` → `.recovering`/`.idle` in `refresh` (`UI.swift:150-158`, today the `default: break` at `:155` is silent) | `BAT siren stopped — alarm cancelled.`                                                                                                       | **New (Fix 5)**                                                                                                                                                      |
-| Recording started                               | `recorder.start` `Engine.swift:773` (via `armNow` `:1550` / `startRecorderIfEnabled` `:765-773`)                      | `BAT recording started — buffering ambient audio on this Mac.`                                                                               | **New (Fix 6)**                                                                                                                                                      |
-| Recording stopped                               | `recorder.stop` `Engine.swift:767, 1485, 1558` (only when it was recording)                                           | `BAT recording stopped.`                                                                                                                     | **New (Fix 6)**                                                                                                                                                      |
+| Armed                                           | `UI.swift:169-170` (edge in `refresh`)                                                                                | `Lidvero armed — watching your phone`                                                                                                            | Existing                                                                                                                                                             |
+| Disarmed                                        | `UI.swift:171-172`                                                                                                    | `Lidvero protection off`                                                                                                                         | Existing — note `Engine.disarmNow` also sets a 60-min snooze (`Engine.swift:1557`), so on some paths the snooze strings below fire instead; keep both wordings as-is |
+| Snooze started                                  | `UI.swift:165-166`                                                                                                    | `Lidvero snoozed until <time> — protection off`                                                                                                  | Existing                                                                                                                                                             |
+| Snooze ended (armed)                            | `UI.swift:167-168`                                                                                                    | `Lidvero snooze ended — protection on`                                                                                                           | Existing                                                                                                                                                             |
+| Snooze cleared (disarmed)                       | `UI.swift:167-168`                                                                                                    | `Lidvero snooze cleared — protection off`                                                                                                        | Existing                                                                                                                                                             |
+| Warning                                         | `UI.swift:153`                                                                                                        | `Lidvero warning — phone did not answer. Unlock to cancel.`                                                                                      | Existing                                                                                                                                                             |
+| Alarming, chime mode                            | `UI.swift:154`                                                                                                        | `Lidvero alarming — unlock the Mac to stop.`                                                                                                     | Existing                                                                                                                                                             |
+| Siren started                                   | state → `.alarming` with siren mode; siren starts `Engine.swift:1519`                                                 | `Lidvero siren started — unlock the Mac to stop.`                                                                                                | **New (Fix 5)** — replaces the alarming string only in siren mode, never both                                                                                        |
+| Siren stopped                                   | `.alarming` → `.recovering`/`.idle` in `refresh` (`UI.swift:150-158`, today the `default: break` at `:155` is silent) | `Lidvero siren stopped — alarm cancelled.`                                                                                                       | **New (Fix 5)**                                                                                                                                                      |
+| Recording started                               | `recorder.start` `Engine.swift:773` (via `armNow` `:1550` / `startRecorderIfEnabled` `:765-773`)                      | `Lidvero recording started — buffering ambient audio on this Mac.`                                                                               | **New (Fix 6)**                                                                                                                                                      |
+| Recording stopped                               | `recorder.stop` `Engine.swift:767, 1485, 1558` (only when it was recording)                                           | `Lidvero recording stopped.`                                                                                                                     | **New (Fix 6)**                                                                                                                                                      |
 | Settings saved (clean)                          | `UI.swift:1131-1132`                                                                                                  | `Settings saved.`                                                                                                                            | **New (Fix 1)** — today the window just closes                                                                                                                       |
 | Settings saved with problems                    | `UI.swift:1135-1137`                                                                                                  | `Settings saved. <problem>…` (existing composed text, e.g. `Could not save … in Keychain. Unlock your keychain and try again.` `:1115-1123`) | Existing                                                                                                                                                             |
 | Failed save — numeric/port                      | `parseInt` `UI.swift:971`                                                                                             | `Enter a whole number for <name> (<lo>–<hi>).` — the exact `errorLabel` text already composed there                                          | **New (Fix 1)** — today silent                                                                                                                                       |

@@ -14,7 +14,7 @@ One macOS app; no Android app; Bluetooth only for check/enroll; real lid state; 
 - Sleep hold: undocumented selector 12 primary; `pmset disablesleep` fallback NOT implemented (proposal only).
 - UI: AppKit not SwiftUI (CLT lacks SwiftUI macro plugin).
 - Persistence: LaunchAgent KeepAlive{SuccessfulExit:false, Crashed:true} + SMAppService.mainApp toggle (idempotent) + single-instance flock. SMAppService.agent migration deferred.
-- Rename: Sentinel→BAT stage 1 done (bundle/LaunchAgent/docs); stage 2 pending (dir, Sources/BAT, target/binary, strings) — see `docs/RENAME-STAGE2.md`.
+- Rename: Sentinel→Lidvero stage 1 done (bundle/LaunchAgent/docs); stage 2 pending (dir, Sources/Lidvero, target/binary, strings) — see `docs/RENAME-STAGE2.md`.
 
 ## Verified facts
 - Bluetooth addresses with colons, hyphens, or bare hex all parse via `IOBluetoothDevice(addressString:)` (tested 2026-12-12).

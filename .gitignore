@@ -3,9 +3,9 @@
 .swiftpm/
 .DS_Store
 *.xcuserstate
-BAT.app/
+Lidvero.app/
 Lidvero.app/
 dist/
 *.p12
 *.key
-bat-signing*
+lidvero-signing*

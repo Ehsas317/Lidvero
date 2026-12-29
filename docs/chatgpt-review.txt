@@ -1,12 +1,12 @@
-BAT external review — ChatGPT (via ego-browser, 2026-12-12)
+Lidvero external review — ChatGPT (via ego-browser, 2026-12-12)
 Source conversation: https://chatgpt.com/c/6b1d5c8a-cd90-83ee-93a8-b8c7d0e89ce9
 
-Review BAT Design
+Review Lidvero Design
 Claim offer
 You said:
 Review my macOS anti-theft app design critically and suggest concrete enhancements. Be specific and prioritize by impact/effort.
 
-App: "BAT" — native Swift menu-bar app (AppKit, no Xcode, SwiftPM/Command Line Tools build) on MacBook Pro M1 Pro, macOS 27.2. Goal: help the Mac be safer in theft. No Android app allowed (phone is a Samsung Galaxy S24, paired over Bluetooth).
+App: "Lidvero" — native Swift menu-bar app (AppKit, no Xcode, SwiftPM/Command Line Tools build) on MacBook Pro M1 Pro, macOS 27.2. Goal: help the Mac be safer in theft. No Android app allowed (phone is a Samsung Galaxy S24, paired over Bluetooth).
 
 Design:
 1. Detection: when the Mac lid closes, the app pages the phone's known Bluetooth Classic address directly (IOBluetooth openConnection, 5s timeout, up to 3 tries, spaced 2-3s). FOUND = phone nearby. No discovery/inquiry, no continuous scanning, no persistent connection. Already-connected counts as FOUND. RSSI is info-only.
@@ -27,13 +27,13 @@ E) Any theft scenarios this misses that are cheap to cover?
 Keep it tight, bullet points, no fluff.
 Show more
 ChatGPT said:
-BAT — critical design review
+Lidvero — critical design review
 
 Overall verdict: strong threat model, but not production-ready yet.
 
 The best architectural decision is separating detection, notification and physical deterrence. In particular, UNKNOWN is not treated as NOT_FOUND, notifications don't block the siren, and FileVault/Find My remain the recovery layer.
 
-The biggest weakness is that BAT currently treats a Bluetooth reachability failure as a proxy for theft. That's a useful signal, but not reliable enough to be the sole trigger for a maximum-volume alarm.
+The biggest weakness is that Lidvero currently treats a Bluetooth reachability failure as a proxy for theft. That's a useful signal, but not reliable enough to be the sole trigger for a maximum-volume alarm.
 
 My recommendation: keep the architecture, but make the detection logic more conservative, replace the undocumented sleep dependency with a supported strategy where possible, and make the alarm policy independently configurable.
 
@@ -184,7 +184,7 @@ LaunchAgent restart while the machine is waking.
 
 Sleep hold acquired but not released.
 
-Multiple BAT instances.
+Multiple Lidvero instances.
 
 Battery exhaustion during a prolonged alarm.
 
@@ -218,7 +218,7 @@ Don't report an alert as delivered until the service confirms acceptance.
 
 B. Selector 12 vs pmset disablesleep vs alternatives
 
-Production blocker Do not ship BAT with selector 12 as its only sleep-inhibition mechanism.
+Production blocker Do not ship Lidvero with selector 12 as its only sleep-inhibition mechanism.
 
 Approach
 
@@ -318,11 +318,11 @@ Implement a separately tested privileged-helper backend only if necessary.
 
 If neither backend can reliably defer clamshell sleep, disable the theft-detection feature and clearly report that protection is unavailable.
 
-I would not automatically enable pmset disablesleep as a fallback. It changes system-wide sleep policy, which can create a bigger problem than the one BAT is trying to solve.
+I would not automatically enable pmset disablesleep as a fallback. It changes system-wide sleep policy, which can create a bigger problem than the one Lidvero is trying to solve.
 
 For a personal-use build, a narrowly scoped privileged helper is preferable to repeatedly invoking sudo from the menu-bar process. However, it needs explicit installation, authentication, lifecycle management and cleanup.
 
-Important design correction: BAT must distinguish:
+Important design correction: Lidvero must distinguish:
 
 Sleep hold acquired.
 
@@ -448,7 +448,7 @@ LaunchAgent: Verify crash recovery, login startup, logout and user-disabled star
 Keychain: Store SMTP credentials in Keychain, never JSON, plist or environment variables.
 Sudoers: If using a privileged helper, restrict executable path and permitted arguments. Never grant unrestricted shell access.
 Uninstaller: Remove LaunchAgents, helpers, sudoers entries and temporary files cleanly.
-Recovery: Provide an emergency disable procedure that works without BAT's UI.
+Recovery: Provide an emergency disable procedure that works without Lidvero's UI.
 
 Apple's current recommended approach for managing bundled background services on macOS 13+ is SMAppService. I'd consider migrating from manually installed LaunchAgent plists. 
 Apple Developer Documentation
@@ -480,7 +480,7 @@ One caveat: if you enable App Sandbox, account for the Bluetooth entitlement and
 Apple Developer Documentation
 +1
 
-E. Cheap theft scenarios BAT currently misses
+E. Cheap theft scenarios Lidvero currently misses
 
 These are worth addressing before adding complicated detection technology.
 
@@ -556,7 +556,7 @@ Lock immediately, minimize detection latency
 
 
 
-Thief steals Mac while BAT isn't running
+Thief steals Mac while Lidvero isn't running
 
 	
 
@@ -598,7 +598,7 @@ This covers the important grabbed-with-lid-open scenario without needing an Andr
 
 Track power-source changes using macOS power-source notifications.
 
-If BAT is armed and the Mac is suddenly disconnected from power, record the event and optionally lock the screen or trigger an alert.
+If Lidvero is armed and the Mac is suddenly disconnected from power, record the event and optionally lock the screen or trigger an alert.
 
 This is particularly useful for a docked or stationary setup, although it shouldn't be interpreted as theft by itself.
 
@@ -854,13 +854,13 @@ One-week chime-only trial.
 
 But I'd make three fundamental changes:
 
-BAT must never confuse a failed Bluetooth connection with proof of theft.
+Lidvero must never confuse a failed Bluetooth connection with proof of theft.
 
-BAT must never claim to be armed unless its sleep-inhibition mechanism has been independently verified.
+Lidvero must never claim to be armed unless its sleep-inhibition mechanism has been independently verified.
 
-BAT must provide an explicit degraded/unprotected status rather than silently operating with missing capabilities.
+Lidvero must provide an explicit degraded/unprotected status rather than silently operating with missing capabilities.
 
-One final strategic observation: BAT's most valuable feature isn't the siren. It's the ability to detect a suspicious lid-close event, lock immediately, and initiate a response before the thief can casually walk away.
+One final strategic observation: Lidvero's most valuable feature isn't the siren. It's the ability to detect a suspicious lid-close event, lock immediately, and initiate a response before the thief can casually walk away.
 
 I'd optimize for that sequence rather than making the alarm increasingly elaborate.
 

@@ -422,7 +422,7 @@ final class Engine {
         })
         // Power-source changes can drop the selector-12 hold: re-apply promptly,
         // not just on the 60 s timer (kept as a safety net).
-        if let source = IOPSNotificationCreateRunLoopSource(batPowerChanged, Unmanaged.passUnretained(self).toOpaque()) {
+        if let source = IOPSNotificationCreateRunLoopSource(lidveroPowerChanged, Unmanaged.passUnretained(self).toOpaque()) {
             powerRunLoopSource = source.takeRetainedValue()
             CFRunLoopAddSource(CFRunLoopGetMain(), powerRunLoopSource!, .commonModes)
         }
@@ -1382,11 +1382,11 @@ final class Engine {
     }
 
     /// Mirrors EventLog.fileURL's isolation: $LIDVERO_LOG_DIR/recordings under
-    /// DEBUG when set (pre-rename BAT_LOG_DIR honored as alias), else
+    /// DEBUG when set (pre-rename LIDVERO_LOG_DIR honored as alias), else
     /// ~/Library/Logs/Lidvero/recordings.
     private func recordingsDirectoryURL() -> URL {
 #if DEBUG
-        if let dirPath = ProcessInfo.processInfo.environment["LIDVERO_LOG_DIR"] ?? ProcessInfo.processInfo.environment["BAT_LOG_DIR"] {
+        if let dirPath = ProcessInfo.processInfo.environment["LIDVERO_LOG_DIR"] ?? ProcessInfo.processInfo.environment["LIDVERO_LOG_DIR"] {
             return URL(fileURLWithPath: dirPath).appendingPathComponent("recordings", isDirectory: true)
         }
 #endif
@@ -1394,7 +1394,7 @@ final class Engine {
         let dest = library.appendingPathComponent("Logs/Lidvero/recordings", isDirectory: true)
         // One-time copy-if-absent of incident recordings stranded by the rename.
         if !FileManager.default.fileExists(atPath: dest.path) {
-            let legacy = library.appendingPathComponent("Logs/BAT/recordings", isDirectory: true)
+            let legacy = library.appendingPathComponent("Logs/Lidvero/recordings", isDirectory: true)
             if FileManager.default.fileExists(atPath: legacy.path) {
                 try? FileManager.default.copyItem(at: legacy, to: dest)
             }
@@ -2276,7 +2276,7 @@ final class Engine {
 }
 
 /// @convention(c) power-source callback (captures nothing).
-private func batPowerChanged(_ context: UnsafeMutableRawPointer?) {
+private func lidveroPowerChanged(_ context: UnsafeMutableRawPointer?) {
     guard let context else { return }
     let engine = Unmanaged<Engine>.fromOpaque(context).takeUnretainedValue()
     Task { @MainActor in engine.powerSourceChanged() }

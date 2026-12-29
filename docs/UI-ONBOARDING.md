@@ -1,4 +1,4 @@
-# BAT First-Run Onboarding — UX Spec
+# Lidvero First-Run Onboarding — UX Spec
 
 Status: **spec only, no code yet.** Implementation later, in AppKit only
 (no SwiftUI wizard framework — the CLT SwiftPM toolchain has no SwiftUI macro
@@ -49,7 +49,7 @@ Settings, then come back" tasks, which must be non-blocking.
   560 × 620 content size, manual frame layout like the rest of the app.
   Close button (red dot) = **pause**, never quit, never discard
   already-persisted settings (see §3).
-- Title bar text, per step: `BAT Setup — Step N of 5: <short title>`.
+- Title bar text, per step: `Lidvero Setup — Step N of 5: <short title>`.
 - Top line, small secondary label: `Step N of 5`.
 - Heading: bold 13pt label (Settings `label(_:bold:)` style).
 - Body: wrapping 12pt labels; inline result/error label under the
@@ -102,7 +102,7 @@ them): `"page answered"`, `"already connected"`, `"Mac Bluetooth is off"`,
 Existing persistence facts (no new model invented):
 
 - `SentinelSettings` property setters write `UserDefaults`
-  (suite `com.bat.app`) **immediately**. `Engine.enroll` already relies on
+  (suite `com.lidvero.app`) **immediately**. `Engine.enroll` already relies on
   this: on ≥4/5 it sets `phoneAddress` at once, before any Save.
 - Settings window fields (retries, notify fields…) persist only on
   **Save**; Cancel discards. Secrets persist only on Save, and
@@ -159,7 +159,7 @@ them into one table.
 
 ---
 
-## 4. Step 1 — Welcome: what BAT does and doesn't do
+## 4. Step 1 — Welcome: what Lidvero does and doesn't do
 
 Short title: `Welcome`. Time: ~15 s. No fields. Nothing persists
 except `onboardingStep = 1`.
@@ -167,29 +167,29 @@ except `onboardingStep = 1`.
 ### On-screen copy (exact)
 
 ```
-BAT Setup — Step 1 of 5: Welcome
+Lidvero Setup — Step 1 of 5: Welcome
 
 Your Mac's ears, watching for your phone.
 
-BAT protects this Mac when you close the lid. It quietly checks that
-your phone is nearby over Bluetooth. If the phone doesn't answer, BAT
+Lidvero protects this Mac when you close the lid. It quietly checks that
+your phone is nearby over Bluetooth. If the phone doesn't answer, Lidvero
 notifies you (if you set that up in Step 3) and chimes a warning —
 unlocking the Mac cancels it. If your phone answers, the Mac just
 goes to sleep.
 
-What BAT does not do:
+What Lidvero does not do:
 • It can't see beyond about 10 metres, and sometimes not through walls.
 • If someone takes the Mac with the lid open, or while you're still
-  nearby, BAT won't notice.
+  nearby, Lidvero won't notice.
 • Phone Bluetooth off or a flat phone battery looks like "phone gone"
   and will cause a false alarm.
-• Forcing the power off stops BAT. Nothing runs before you log in,
-  so keep FileVault and Find My Mac on — BAT doesn't replace them.
-• BAT relies on a lid setting Apple doesn't publish. A macOS update
-  could break it; if so, BAT shows "Not armed" instead of failing quietly.
+• Forcing the power off stops Lidvero. Nothing runs before you log in,
+  so keep FileVault and Find My Mac on — Lidvero doesn't replace them.
+• Lidvero relies on a lid setting Apple doesn't publish. A macOS update
+  could break it; if so, Lidvero shows "Not armed" instead of failing quietly.
 
 No accounts, no location tracking, no camera or microphone.
-BAT only talks to your phone when the lid closes — it never scans
+Lidvero only talks to your phone when the lid closes — it never scans
 continuously.
 ```
 
@@ -207,7 +207,7 @@ FOUND → sleep.)
 
 ### VoiceOver
 
-- On entry: `Step 1 of 5. Welcome. BAT checks your phone is nearby when you close the lid. It has limits — this screen lists them.`
+- On entry: `Step 1 of 5. Welcome. Lidvero checks your phone is nearby when you close the lid. It has limits — this screen lists them.`
 - Continue: `Step 2 of 5. Add your phone.`
 
 ### Close mid-flow
@@ -238,8 +238,8 @@ Then, on the phone, find its Bluetooth address:
 Settings → About phone → Status information → Bluetooth address.
 It looks like AA:BB:CC:DD:EE:FF.
 
-Keep the phone beside the Mac, with Bluetooth on. BAT will page it
-5 times — this can take up to 30 seconds. If macOS asks to let BAT
+Keep the phone beside the Mac, with Bluetooth on. Lidvero will page it
+5 times — this can take up to 30 seconds. If macOS asks to let Lidvero
 use Bluetooth, click Allow.
 
 [ Bluetooth address field ............ AA:BB:CC:DD:EE:FF ]   [ Test phone ]
@@ -297,12 +297,12 @@ VO: same text. Continue becomes enabled; focus moves to Continue.
 e.g. 2/5):
 
 ```
-Only 2 of 5 pages answered — BAT needs at least 4. Keep the phone
+Only 2 of 5 pages answered — Lidvero needs at least 4. Keep the phone
 beside the Mac with Bluetooth on, check the address matches the phone
 exactly, then try again.
 ```
 
-VO: `Only 2 of 5 pages answered. BAT needs at least 4. Keep the phone beside the Mac with Bluetooth on, check the address, then try again.`
+VO: `Only 2 of 5 pages answered. Lidvero needs at least 4. Keep the phone beside the Mac with Bluetooth on, check the address, then try again.`
 Nothing is saved (engine behaviour). Test button re-enabled.
 
 **Failure — couldn't check / UNKNOWN** (any UNKNOWN trial and phone
@@ -311,15 +311,15 @@ whenever an UNKNOWN trial is present and found == 0; if 1–3 answered
 _and_ some trials were UNKNOWN, say so before the count):
 
 ```
-BAT couldn't check your phone. That doesn't mean your phone is
+Lidvero couldn't check your phone. That doesn't mean your phone is
 missing — the Mac couldn't run the check. Turn Bluetooth on in the
-Mac's menu bar, and allow BAT in System Settings → Privacy &
+Mac's menu bar, and allow Lidvero in System Settings → Privacy &
 Security → Bluetooth, then try again.
 ```
 
 With 1–3 answers prepend: `Your phone answered 2 of 5 pages, but
-BAT couldn't run the other checks. …` (same remainder).
-VO: `BAT couldn't check your phone. That doesn't mean your phone is missing. Turn Mac Bluetooth on and allow BAT in Privacy and Security settings, then try again.`
+Lidvero couldn't run the other checks. …` (same remainder).
+VO: `Lidvero couldn't check your phone. That doesn't mean your phone is missing. Turn Mac Bluetooth on and allow Lidvero in Privacy and Security settings, then try again.`
 A secondary button appears next to Test: **Open Bluetooth settings…**
 (opens System Settings → Privacy & Security → Bluetooth; implementation
 opens the pane if a reliable URL exists, otherwise System Settings and
@@ -328,7 +328,7 @@ Special case: if trial detail is `Mac Bluetooth is off`, first
 sentence becomes:
 
 ```
-Your Mac's Bluetooth is off, so BAT couldn't check. Turn Bluetooth
+Your Mac's Bluetooth is off, so Lidvero couldn't check. Turn Bluetooth
 on in the Mac's menu bar, then try again. This isn't a
 "phone not found" result.
 ```
@@ -351,7 +351,7 @@ distinct message.
 
 ---
 
-## 6. Step 3 — Choose how BAT messages your phone
+## 6. Step 3 — Choose how Lidvero messages your phone
 
 Short title: `Notifications`. A `NSPopUpButton` with the existing
 `NotifyMethod` raw values — `None`, `ntfy web push`,
@@ -365,11 +365,11 @@ show/hide of per-method fields and the guidance label (Settings
 ```
 Step 3 of 5
 
-How should BAT message your phone?
+How should Lidvero message your phone?
 
-None is fine to start — BAT still chimes and logs everything, it just
+None is fine to start — Lidvero still chimes and logs everything, it just
 won't message your phone. You can change this anytime in Settings.
-If a message can't be sent, BAT queues it and retries later; the
+If a message can't be sent, Lidvero queues it and retries later; the
 alarm is never blocked by messaging.
 
 Notification method        [ None ▾ ]
@@ -398,7 +398,7 @@ event log still work.
 ```
 
 Test button disabled (caption above). VO on selecting None:
-`No phone notification. BAT will still chime and log.`
+`No phone notification. Lidvero will still chime and log.`
 
 ### 6b. ntfy web push
 
@@ -420,7 +420,7 @@ extends Settings' existing "tap Subscribe… acts as a password" line.)
 | Result                 | On-screen line (result label)                                                          | VoiceOver                                              |
 | ---------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------ |
 | Empty topic            | `Enter a topic first.` (no send attempted)                                             | same                                                   |
-| Sent (`ntfy HTTP 2xx`) | `Test sent — check the phone browser tab for “BAT test”.`                              | `Test notification sent.`                              |
+| Sent (`ntfy HTTP 2xx`) | `Test sent — check the phone browser tab for “Lidvero test”.`                              | `Test notification sent.`                              |
 | HTTP error             | `ntfy didn't accept it (HTTP 404). Check the topic matches the one you subscribed to.` | `Test failed. ntfy didn't accept it. Check the topic.` |
 | Network error          | `Couldn't reach ntfy. Check the Mac's internet connection, then try again.`            | `Test failed. Couldn't reach ntfy.`                    |
 
@@ -434,7 +434,7 @@ exists — existing Settings placeholder logic), chat ID field
 ```
 1. In Telegram, message @BotFather and send /newbot. Copy the bot
    token it gives you — it's a secret, anyone with it can message
-   as your bot. BAT stores it in your Keychain and never shows it again.
+   as your bot. Lidvero stores it in your Keychain and never shows it again.
 2. Message your new bot /start once.
 3. In a browser, open https://api.telegram.org/bot<TOKEN>/getUpdates
    and find message.chat.id — that's your chat ID (negative for groups).
@@ -447,13 +447,13 @@ Paste both below, then Send test notification.
 | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
 | Token missing/malformed (not `<digits>:<secret>`) | `That token doesn't look right. Copy the full token from @BotFather — it looks like 123456789:AA…`                                                                                                             | `Test failed. That token doesn't look right.` |
 | Chat ID empty/invalid                             | `Chat ID is missing. Send your bot /start once, then read chat ID from the getUpdates page above.`                                                                                                             | `Test failed. Chat ID is missing.`            |
-| Sent (`Telegram sent`)                            | `Test sent — check Telegram for “BAT test”.`                                                                                                                                                                   | `Test notification sent.`                     |
+| Sent (`Telegram sent`)                            | `Test sent — check Telegram for “Lidvero test”.`                                                                                                                                                                   | `Test notification sent.`                     |
 | API error                                         | `Telegram said no. Check the token and chat ID, then try again.` (+ small secondary detail line with the raw message, e.g. `error_code 401 …`, for support — dashboard already surfaces raw messages this way) | `Test failed. Telegram said no.`              |
 
 ### 6d. Email (Gmail SMTP)
 
 Host/port are **not shown** — fixed `smtp.gmail.com:465`, the only
-destination BAT will ever use (existing hard guard in
+destination Lidvero will ever use (existing hard guard in
 `Notify.sendSMTP`); the onboarding UI must not offer fields that the
 sender would refuse.
 
@@ -471,7 +471,7 @@ password. Mailing yourself may not reliably notify.
 | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
 | Bad address (spaces / `<>` / empty) | `Check both email addresses — no spaces or angle brackets.`                                                      | `Test failed. Check both email addresses.`    |
 | No app password                     | `Enter your Gmail app password (blank means “keep the saved one” — there isn't one yet).`                        | `Test failed. Enter your Gmail app password.` |
-| Sent (`SMTP sent`)                  | `Test sent — check the recipient inbox for “BAT test”.`                                                          | `Test notification sent.`                     |
+| Sent (`SMTP sent`)                  | `Test sent — check the recipient inbox for “Lidvero test”.`                                                          | `Test notification sent.`                     |
 | Send/dialogue error                 | `Email didn't send. Check the app password and both addresses, then try again.` (+ raw detail line, as Telegram) | `Test failed. Email didn't send.`             |
 
 ### Close mid-flow
@@ -487,10 +487,10 @@ password. Mailing yourself may not reliably notify.
 
 ## 7. Step 4 — Screen-lock check
 
-Short title: `Screen lock`. BAT runs `/usr/sbin/sysadminctl -screenLock
+Short title: `Screen lock`. Lidvero runs `/usr/sbin/sysadminctl -screenLock
 status` (existing `checkScreenLockImmediateSetting()` logic:
-lowercased contains `"immediate"`) on entry and on Recheck. BAT only
-_reads_ this setting — it cannot change it. If not immediate, BAT arms
+lowercased contains `"immediate"`) on entry and on Recheck. Lidvero only
+_reads_ this setting — it cannot change it. If not immediate, Lidvero arms
 anyway today (logs `screenlock_not_immediate`, dashboard shows the
 orange line) — onboarding copy must match that behaviour, not imply
 blocking.
@@ -502,12 +502,12 @@ Step 4 of 5
 
 One Mac setting to check
 
-When BAT closes the lid it locks the screen. That only works if
+When Lidvero closes the lid it locks the screen. That only works if
 your Mac locks immediately:
 
 System Settings → Lock Screen → "Require password: Immediately"
 
-BAT checks this for you — it can't change the setting itself.
+Lidvero checks this for you — it can't change the setting itself.
 ```
 
 **State: immediate (success)**
@@ -522,25 +522,25 @@ VO: `Screen lock is set to Immediately. Good.`
 **State: not immediate (warn-but-continue)**
 
 ```
-⚠ Not set to Immediately yet. BAT will still turn on, but it works
+⚠ Not set to Immediately yet. Lidvero will still turn on, but it works
 best with "Require password: Immediately" — unlocking is how you
 cancel a warning or alarm. Fix it now in System Settings → Lock
 Screen, or later anytime. The dashboard will remind you until it's set.
 ```
 
-VO: `Warning. Screen lock is not immediate. BAT will still turn on. You can fix this in System Settings Lock Screen, or continue and fix it later.`
+VO: `Warning. Screen lock is not immediate. Lidvero will still turn on. You can fix this in System Settings Lock Screen, or continue and fix it later.`
 
 **State: couldn't read** (empty/unparseable `sysadminctl` output —
 see §10.5; today this collapses into "not immediate", onboarding must
 distinguish it):
 
 ```
-BAT couldn't read your Lock Screen setting. Continue anyway, and
+Lidvero couldn't read your Lock Screen setting. Continue anyway, and
 check System Settings → Lock Screen → "Require password:
 Immediately" yourself.
 ```
 
-VO: `BAT couldn't read your Lock Screen setting. You can continue and check it yourself.`
+VO: `Lidvero couldn't read your Lock Screen setting. You can continue and check it yourself.`
 
 ### Buttons
 
@@ -553,7 +553,7 @@ VO: `BAT couldn't read your Lock Screen setting. You can continue and check it y
 
 ### Close mid-flow
 
-Nothing new persists (the setting is macOS's; BAT's read is in-memory
+Nothing new persists (the setting is macOS's; Lidvero's read is in-memory
 and recomputed at launch, on enroll, and here). `onboardingStep = 4`
 saved. Reopen re-runs the check fresh — never trust a stale read.
 
@@ -575,9 +575,9 @@ Step 5 of 5
 
 Start in chime-only mode
 
-For your first week BAT will chime instead of sirening. Close the lid
+For your first week Lidvero will chime instead of sirening. Close the lid
 without your phone nearby and you'll hear a short warning chime —
-unlock the Mac to cancel it. BAT logs what it would have done, so
+unlock the Mac to cancel it. Lidvero logs what it would have done, so
 you can check the Log for false alarms before trusting the siren.
 
 After a quiet week, enable the siren in Settings → Alarm mode →
@@ -585,7 +585,7 @@ After a quiet week, enable the siren in Settings → Alarm mode →
 "Chime only (test week)".
 
 Keep your phone's Bluetooth on and charged when you leave the Mac,
-and leave BAT running (it's in your menu bar).
+and leave Lidvero running (it's in your menu bar).
 ```
 
 **Revisit variant** (setup re-run while `alarmMode == .siren`;
@@ -620,15 +620,15 @@ VO variant: `Step 5 of 5. Your siren is already enabled. Setup won't change it.`
 3. Close the onboarding window; open the dashboard popover so the owner
    sees the resulting state (§8.1).
 4. Announce (VO): enrolled →
-   `BAT setup finished. Chime-only mode is on — the siren stays off until you enable it in Settings.`
+   `Lidvero setup finished. Chime-only mode is on — the siren stays off until you enable it in Settings.`
    enrolled-but-skip-phone variant →
-   `BAT setup finished. BAT isn't protecting yet — add your phone anytime from Settings or Set up BAT.`
+   `Lidvero setup finished. Lidvero isn't protecting yet — add your phone anytime from Settings or Set up Lidvero.`
 
 ### Close mid-flow
 
 Close before Finish ⇒ `onboardingCompleted` still false,
 `onboardingStep = 5` saved; relaunches reopen Step 5. Persisted phone
-and notify settings from Steps 2–3 remain in effect (BAT is already
+and notify settings from Steps 2–3 remain in effect (Lidvero is already
 configured; only the "finished" flag is outstanding).
 
 ### 8.1 Dashboard state after Finish (existing rows, expected values)
@@ -640,7 +640,7 @@ configured; only the "finished" flag is outstanding).
 | Phone row                    | `Enrolled`                                                                                                | `not enrolled` (red)                                      |
 | Notification row             | `Off` if None, else `engine.notifyStatus`                                                                 | same                                                      |
 | Mode row                     | `Chime only (test week)`                                                                                  | same                                                      |
-| Menu-bar accessibility label | `BAT, armed and watching`                                                                                 | `BAT, not enrolled`                                       |
+| Menu-bar accessibility label | `Lidvero, armed and watching`                                                                                 | `Lidvero, not enrolled`                                       |
 
 (All strings above are the dashboard's current strings; onboarding adds
 none except the empty-state changes in §8.2.)
@@ -655,18 +655,18 @@ then Settings → Enroll. Run the probe gates before enabling the siren
 developer language (README Gates A/B); a non-technical owner must not
 meet it on first run. Changes:
 
-- Status line → `Not protected yet — tap “Set up BAT” to add your phone` (red, same priority slot).
+- Status line → `Not protected yet — tap “Set up Lidvero” to add your phone` (red, same priority slot).
 - Hint label (visible iff not enrolled) →
   ```
-  Set up BAT in three steps: add your phone, choose a notification,
+  Set up Lidvero in three steps: add your phone, choose a notification,
   and try chime-only mode. About 3 minutes.
   ```
 - New button in the hint area, visible iff not enrolled:
-  **Set up BAT** (primary). Opens onboarding at the resume step
+  **Set up Lidvero** (primary). Opens onboarding at the resume step
   (`onboardingStep` if incomplete, else Step 2 when enough is done —
   simplest compliant rule: resume step, Step 2 minimum when phone missing).
   Hidden once enrolled; Settings remains the route for changes.
-- Menu-bar button accessibility unchanged: `BAT, not enrolled`.
+- Menu-bar button accessibility unchanged: `Lidvero, not enrolled`.
 - Right-click menu title when not enrolled →
   `Not enrolled — finish setup` and its action opens onboarding
   (replacing today's "Enroll phone…" → Settings route; §3.6).
@@ -685,7 +685,7 @@ meet it on first run. Changes:
 | Step 3, after Test or Continue | `notifyMethod` + fields, secrets in Keychain, step=3          | —                                    | Step 3, fields prefilled, secrets blank=keep                                            |
 | Step 4                         | step=4                                                        | nothing (read-only check)            | Step 4, fresh `sysadminctl` read                                                        |
 | Step 5, before Finish          | step=5, all settings above                                    | `onboardingCompleted` still false    | Step 5                                                                                  |
-| Finish / Skip setup            | `onboardingCompleted=true` (+ chime-only on first-run Finish) | —                                    | Never auto-shows again; Settings "Run first-run setup again…" or dashboard "Set up BAT" |
+| Finish / Skip setup            | `onboardingCompleted=true` (+ chime-only on first-run Finish) | —                                    | Never auto-shows again; Settings "Run first-run setup again…" or dashboard "Set up Lidvero" |
 
 Quit-app mid-test is the hard boundary: UserDefaults writes already made
 survive; a test/enroll still in flight saves nothing.

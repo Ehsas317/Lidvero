@@ -1,6 +1,6 @@
 # Architecture
 
-Single SwiftPM executable, 8 source files (pre-rename `Sources/Sentinel/` → stage-2 `Sources/BAT/`):
+Single SwiftPM executable, 8 source files (pre-rename `Sources/Sentinel/` → stage-2 `Sources/Lidvero/`):
 
 | File | Owns |
 |---|---|
@@ -9,7 +9,7 @@ Single SwiftPM executable, 8 source files (pre-rename `Sources/Sentinel/` → st
 | `Engine.swift` | @MainActor state machine, generation-guarded checks, watchdog, warning/alarm, snooze/panic/idle-guard/power triggers |
 | `Alarm.swift` | two-tone WAV siren, CoreAudio built-in forcing + verify/restore |
 | `Notify.swift` | ntfy web push + Gmail SMTP (implicit TLS 465, Keychain app password), persisted queue |
-| `Settings.swift` | UserDefaults suite `com.bat.app` (+ legacy migration), Keychain, JSONL EventLog, Shell |
+| `Settings.swift` | UserDefaults suite `com.lidvero.app` (+ legacy migration), Keychain, JSONL EventLog, Shell |
 | `UI.swift` | AppKit NSStatusItem popover dashboard, Settings window, Log window |
 | `main.swift` | CLI (probe/enroll/selftest/status) + GUI bootstrap, single-instance flock |
 

@@ -10,15 +10,15 @@ Local clone `/Users/apple/Insomnia` IS the macOS keep-awake app. License **MIT**
 - **Crash safety**: bit is system-wide, survives process death/reboot → launchd backstop undoes it after deadline; at relaunch, owned bit cleared, foreign bit left alone + warned.
 - Lid: IOKit interest notification + 2s debounce. Battery<10%/thermal-critical → end session (release). Real-Mac validated macOS 27 lid-closed AC; battery lid-closed unproven there too.
 
-## Verdict for BAT
+## Verdict for Lidvero
 
 Adopt Insomnia pattern as candidate replacement for selector-12 (kills AC micro-sleep bypass + idle-sleep P0-1; blocks ALL sleep while held):
 
-1. Installer writes `/etc/sudoers.d/bat` with only `pmset -a disablesleep 1|0`.
+1. Installer writes `/etc/sudoers.d/lidvero` with only `pmset -a disablesleep 1|0`.
 2. Hold = set-at-arm (lid open) + settle-verify `SleepDisabled 1` + release on every exit + `sleepnow`.
 3. Tiny journal flag; launch reconcile owned→clear, foreign→NOT ARMED warning.
 4. Gate B redefined against `SleepDisabled` read-back.
-   Cost: one-time sudo install; crash strands bit until next launch (bounded episodes + launch reset mitigate); no mid-session watchdog in Insomnia (BAT should re-verify during episode).
-   Reject: lowpowermode sudoers pair, private display-darkening frameworks (BAT's `displaysleepnow` suffices), full Insomnia recovery machinery.
+   Cost: one-time sudo install; crash strands bit until next launch (bounded episodes + launch reset mitigate); no mid-session watchdog in Insomnia (Lidvero should re-verify during episode).
+   Reject: lowpowermode sudoers pair, private display-darkening frameworks (Lidvero's `displaysleepnow` suffices), full Insomnia recovery machinery.
 
-Status: **implemented 2026-12-12 as fallback-only hybrid** (owner blanket approval): selector-12 primary (clamshell-only, idle sleep intact while lid-open armed); pmset path only when selector-12 read-back fails. Code in `LidSleep.swift` (`pmsetHold`, journal `~/Library/Logs/BAT/sleepdisabled-owned.json`, `reconcileOwnedPmsetHold()` at init), template `Resources/bat.sudoers`, installer step in `build.sh install`. Build+selftest green after. Gate B still decides which path a given Mac actually uses.
+Status: **implemented 2026-12-12 as fallback-only hybrid** (owner blanket approval): selector-12 primary (clamshell-only, idle sleep intact while lid-open armed); pmset path only when selector-12 read-back fails. Code in `LidSleep.swift` (`pmsetHold`, journal `~/Library/Logs/Lidvero/sleepdisabled-owned.json`, `reconcileOwnedPmsetHold()` at init), template `Resources/lidvero.sudoers`, installer step in `build.sh install`. Build+selftest green after. Gate B still decides which path a given Mac actually uses.

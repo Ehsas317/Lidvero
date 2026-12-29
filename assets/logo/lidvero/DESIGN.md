@@ -24,7 +24,7 @@ Bluetooth rune — that was the point — but the "lid" metaphor is abstract, ca
 22° slab + wedge + (in colour) the gold hinge pillar. The lead should judge that trade-off
 on the contact sheet; it is the deliberate outcome of the Round-2 critique, not an accident.
 
-Rejected heritage: BAT's shield-point-down + phone cut-out is retired (Round 2: shield
+Rejected heritage: Lidvero's shield-point-down + phone cut-out is retired (Round 2: shield
 silhouette overwhelms any lid signal and screams generic antivirus).
 
 ## 2. Construction (18 × 18 master grid, origin top-left, y down)
@@ -142,7 +142,7 @@ add gradients/glow/metric decoration to make the large icon "interesting" · put
   (Manrope not installed here). Lead may reasonably ask for a warning/alarming strengthening
   pass — geometry hooks are isolated in `build.py` (`TAB`, `XBASE`).
 - Bonus icns attempt **failed honestly**: `iconutil` rejects the generated iconset
-  ("Invalid Iconset") despite correct dimensions (BAT's own set converts fine; likely a
+  ("Invalid Iconset") despite correct dimensions (Lidvero's own set converts fine; likely a
   PNG chunk/profile detail from rsvg/sips). `renders/iconset/` (10 PNGs, correct sizes) and
   the 1024 master are delivered for the lead to build `Lidvero.icns` by their usual route.
 

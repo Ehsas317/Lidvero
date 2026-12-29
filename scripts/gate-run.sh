@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# gate-run.sh -- automated Gate A evidence harness for BAT (owner-run, M1 Pro + Galaxy S24)
+# gate-run.sh -- automated Gate A evidence harness for Lidvero (owner-run, M1 Pro + Galaxy S24)
 #
 # Full Gate A/B protocol: docs/MANUAL-QA.md (section 1 = Gate A, section 2 = Gate B).
 # Read that first; this script only automates the probe run + evidence file + summary.
@@ -12,7 +12,7 @@
 #   outofrange phone Bluetooth ON, >=30 m away       PASS: 0/20 FOUND (exactly)
 #   btoff      phone beside Mac, phone Bluetooth OFF PASS: 0/20 FOUND (exactly)
 # GATE B (lid-close sleep hold) -- NOT run by this script; summary only (MANUAL-QA section 2):
-#   "$BAT_BIN" probe <addr> lid, on battery, no external display, lid closed 60 s logging
+#   "$LIDVERO_BIN" probe <addr> lid, on battery, no external display, lid closed 60 s logging
 #   every second with sound. PASS: all 60 lines, max timestamp gap <=2 s, beeps audible
 #   throughout; repeat plugging/unplugging power mid-run. If Gate A or Gate B fails,
 #   stop, record why, and do not enable the siren.
@@ -27,7 +27,7 @@
 #   <bt-address>  S24 Bluetooth address (Settings > About phone > Status > Bluetooth address)
 #   <condition>   beside | idle30 | pocket | nextroom | outofrange | btoff
 #   [trials]      expected trial count, recorded in the evidence file (default 20).
-#                 The BAT probe itself always pages 20 times (~3 s apart); the summary
+#                 The Lidvero probe itself always pages 20 times (~3 s apart); the summary
 #                 always counts the lines actually in the evidence file, so a non-20
 #                 value changes nothing in the run -- it is recorded for the logbook.
 #   [delaySec]    seconds to wait before the first page, e.g. to carry the phone into
@@ -35,7 +35,7 @@
 #                 all others 0. Pass 0 to start immediately.
 #
 # Binary detection, in order:
-#   1. $BAT_BIN environment variable (if set)
+#   1. $LIDVERO_BIN environment variable (if set)
 #   2. ./.build/release/Lidvero
 #   3. /Applications/Lidvero.app/Contents/MacOS/Lidvero
 #
@@ -57,7 +57,7 @@ usage() {
     printf '  <condition> one of: beside idle30 pocket nextroom outofrange btoff\n' >&2
     printf '  [trials]    expected trials recorded in evidence file (default 20; probe pages 20)\n' >&2
     printf '  [delaySec]  wait before first page (default: nextroom 45, outofrange 120, else 0)\n' >&2
-    printf '  BAT_BIN env var overrides binary detection; see docs/MANUAL-QA.md section 1.\n' >&2
+    printf '  LIDVERO_BIN env var overrides binary detection; see docs/MANUAL-QA.md section 1.\n' >&2
 }
 
 if [ "$#" -lt 2 ] || [ "$#" -gt 4 ]; then
@@ -100,10 +100,10 @@ if ! [[ $delay_sec =~ ^[0-9]+([.][0-9]+)?$ ]]; then
     exit 2
 fi
 
-# Binary detection: $BAT_BIN, else ./.build/release/Lidvero, else the installed app.
+# Binary detection: $LIDVERO_BIN, else ./.build/release/Lidvero, else the installed app.
 bat_bin=""
-if [ -n "${BAT_BIN:-}" ]; then
-    bat_bin=$BAT_BIN
+if [ -n "${LIDVERO_BIN:-}" ]; then
+    bat_bin=$LIDVERO_BIN
 elif [ -x "./.build/release/Lidvero" ]; then
     bat_bin="./.build/release/Lidvero"
 elif [ -x "/Applications/Lidvero.app/Contents/MacOS/Lidvero" ]; then
@@ -126,7 +126,7 @@ log_file="$HOME/gateA-${condition}-${stamp}.txt"
 } | tee "$log_file"
 
 if [ -z "$bat_bin" ]; then
-    printf 'ERROR: Lidvero binary not found. Searched: $BAT_BIN (unset), ./.build/release/Lidvero, /Applications/Lidvero.app/Contents/MacOS/Lidvero. Set BAT_BIN or build/install Lidvero, then re-run.\n' \
+    printf 'ERROR: Lidvero binary not found. Searched: $LIDVERO_BIN (unset), ./.build/release/Lidvero, /Applications/Lidvero.app/Contents/MacOS/Lidvero. Set LIDVERO_BIN or build/install Lidvero, then re-run.\n' \
         | tee -a "$log_file"
 else
     if [ "$delay_sec" != "0" ]; then

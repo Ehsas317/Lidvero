@@ -1,11 +1,11 @@
-# BAT — Red-Team Audit (adversarial, read-only)
+# Lidvero — Red-Team Audit (adversarial, read-only)
 
 Date: 2026-12-12. Tree audited: working tree on disk at `/Users/apple/sentinel`
 (HEAD `62b84e5`; `git status` = uncommitted feature pack modifying all
 `Sources/Sentinel/*.swift`, `build.sh`, plists, docs). Line numbers are that
-tree. Scope read: `docs/BAT-design.md` (spec), `docs/THREAT-MODEL.md`,
+tree. Scope read: `docs/Lidvero-design.md` (spec), `docs/THREAT-MODEL.md`,
 `docs/RECOVERY-DESIGN.md`, `docs/INTEGRATION-NOTES.md`, all 8 Swift files,
-`Package.swift`, `build.sh`, `Resources/*.plist`, `README.md`, `BAT-Brain/*.md`.
+`Package.swift`, `build.sh`, `Resources/*.plist`, `README.md`, `Lidvero-Brain/*.md`.
 No files edited, nothing installed/run mutating. Tags: **CONFIRMED** =
 traced in code on disk; **SPECULATIVE** = needs hardware/runtime proof.
 RECOVERY-DESIGN (Stages 1–6) is design-only on disk — every item it lists as
@@ -48,7 +48,7 @@ discards result; `LidSleep.swift:190` Bool = "pmset launched" only).
 (3) NOT_FOUND → WARNING; lid-open never cancels (`Engine.swift:284-285`) and
 no unlock event will ever arrive (never locked) → full siren the owner cannot
 cancel by the designed path. Scenario B (thief): same unlock state lets thief
-open lid onto live desktop and Quit BAT.
+open lid onto live desktop and Quit Lidvero.
 Evidence: no `isScreenLocked()` anywhere; `checkScreenLockImmediateSetting`
 only logs and arms anyway (`Engine.swift:129-136`, fragile
 `contains("immediate")` at `:131`); RECOVERY §3 pending.
@@ -58,7 +58,7 @@ lid-open cancels that episode; poll-synthesised unlock backup.
 **P0-3 No episode journal: kill -9 / crash mid-episode loses the episode and the audio. CONFIRMED.**
 Scenario: (1) `kill -9` during ALARMING (or crash). (2) LaunchAgent
 `KeepAlive{SuccessfulExit:false,Crashed:true}` + 10 s throttle
-(`Resources/com.bat.app.plist:11-19`) relaunches it. (3) `Engine.start`
+(`Resources/com.lidvero.app.plist:11-19`) relaunches it. (3) `Engine.start`
 finds lid closed, runs a _fresh_ check (`Engine.swift:107-116`) — caps reset
 (another 180 s), saved volume/output never restored (no journal; `start()`
 has no audio-restore), and the 10 s+ dead window is unprotected: a lid-close
@@ -93,7 +93,7 @@ Scenario: (1) Fresh install defaults: `idleGuardMinutes` defaults **5**
 (`Settings.swift:62`) and `checkOnPowerDisconnect` defaults **true** (`:64`).
 (2) Owner reads lid-open 5 min, phone in another room — or unplugs AC at desk.
 (3) `checkIdleGuard`/`powerSourceChanged` run a check + lock screen + WARNING→siren
-(`Engine.swift:142-145,203-212,318`). Repeated → alert fatigue → owner disables BAT (A6).
+(`Engine.swift:142-145,203-212,318`). Repeated → alert fatigue → owner disables Lidvero (A6).
 Evidence: neither trigger exists in spec §5/§11 (lid-triggered only); feature-pack additions.
 Fix: default both off (or idle guard 0) until soak data justifies; document as §11 decisions.
 
@@ -113,7 +113,7 @@ Fix: flip default on in siren mode; accept motion-blindness otherwise.
 **P1-3 In-range grab / leave-behind silently FOUNDs. CONFIRMED (documented).**
 Owner 5–10 m away, thief walks: page answers through walls, FOUND→sleep
 (`Engine.swift:365-367`), RSSI recorded never gated (`Detector.swift:51,60`),
-no 60 s re-check (spec §11.2 skipped, `BAT-design.md:154`). Log actively misleads.
+no 60 s re-check (spec §11.2 skipped, `Lidvero-design.md:154`). Log actively misleads.
 Fix: weak-RSSI FOUND → notify-only (never siren); optional delayed re-check. Owner decision.
 
 **P1-4 Terminal sleep failure strands Mac awake lid-closed in IDLE. CONFIRMED.**
@@ -144,19 +144,19 @@ has _no_ watchdog at all: a wedged page holds WARNING indefinitely.
 Fix: watchdog = Σ per-address (retries×timeout+gaps+name timeout) + margin;
 add confirm watchdog that proceeds on timeout-as-not-found.
 
-**P1-7 Other-user /tmp flock pre-plant kills BAT at launch (fail-open lock). CONFIRMED.**
-`main.swift:269-274`: lock file `/tmp/com.bat.app.lock` mode 0644. Other local
+**P1-7 Other-user /tmp flock pre-plant kills Lidvero at launch (fail-open lock). CONFIRMED.**
+`main.swift:269-274`: lock file `/tmp/com.lidvero.app.lock` mode 0644. Other local
 user: (1) creates it 0666-equivalent writable or holds `flock` → owner's
-`LOCK_EX|LOCK_NB` fails → `exit(0)`, BAT never runs, no log. (2) Or creates it
+`LOCK_EX|LOCK_NB` fails → `exit(0)`, Lidvero never runs, no log. (2) Or creates it
 0644 owned-by-other → owner's `O_RDWR` open fails → fd<0 → guard skipped →
 runs unlocked (multi-instance possible). Sticky-/tmp symlink pre-plant also
 redirects the lock onto an arbitrary owner file.
-Fix: lock inside `~/Library/Logs/BAT/` (0700 dir) or `$TMPDIR`; fail _closed_
+Fix: lock inside `~/Library/Logs/Lidvero/` (0700 dir) or `$TMPDIR`; fail _closed_
 (log+exit nonzero) if lock acquisition itself errors.
 
-**P1-8 `bat selftest` permanently clobbers live settings. CONFIRMED.**
+**P1-8 `lidvero selftest` permanently clobbers live settings. CONFIRMED.**
 Selftest writes `warningSeconds=1, alarmSeconds=1, retries=1, phoneAddress=AA:BB…`
-through the real `com.bat.app` suite (`main.swift:135-142`; setters persist
+through the real `com.lidvero.app` suite (`main.swift:135-142`; setters persist
 immediately `Settings.swift:42-46`). Anyone running the documented test
 silently arms a 1-second siren with a fake phone address.
 Fix: injectable in-memory defaults for `dryRun`/selftest (INTEGRATION-NOTES already lists it).
@@ -175,17 +175,17 @@ Settings toggle registers/unregisters `SMAppService.mainApp` only
 (`UI.swift:515,603-618`), but `build.sh install` also installs a
 `KeepAlive` LaunchAgent (`build.sh:26-30`, plist `:11-19`) that relaunches
 regardless. Toggle OFF → mainApp unregistered, LaunchAgent still resurrects
-BAT after crash/login; owner believes protection is off. Toggle ON from a
+Lidvero after crash/login; owner believes protection is off. Toggle ON from a
 non-/Applications binary fails into a generic catch (`UI.swift:616-618`).
 INTEGRATION-NOTES:17-24 already demands single mechanism. Clean Quit is a
 _successful_ exit → stays dead by design (`SuccessfulExit:false`) — thief
-with session quits BAT permanently (`UI.swift:153`); `launchctl bootout`
+with session quits Lidvero permanently (`UI.swift:153`); `launchctl bootout`
 removes it entirely. SIGTERM (bootout) has no GUI handler (only probe-lid
 mode traps signals `main.swift:68-73`) → selector-12 hold + max-volume audio
 leak past death until next launch resets the hold (`Engine.swift:69`) — but
 never the audio.
 Fix: pick SMAppService.agent bundled plist (INTEGRATION-NOTES plan); add
-SIGTERM/SIGHUP handler → `shutdown()`; best-effort "BAT stopping" notify.
+SIGTERM/SIGHUP handler → `shutdown()`; best-effort "Lidvero stopping" notify.
 
 **P1-11 `kIOReturnError` after ≥90% of timeout classified NOT_FOUND. CONFIRMED code / SPECULATIVE misclassification.**
 `Detector.swift:78-80`: any generic error returned late = "absent" → siren.
@@ -231,7 +231,7 @@ session) short-circuits the page. Enrollment/test correctly exclude it
 Fix: document + warn at enrollment if phone connects to Mac audio; consider
 page-anyway when `allowAlreadyConnected` path taken in confirm.
 
-**P2-4 Cloned BD_ADDR silences BAT permanently. CONFIRMED (documented spec §8).**
+**P2-4 Cloned BD_ADDR silences Lidvero permanently. CONFIRMED (documented spec §8).**
 `openConnection(authenticationRequired:false)` (`Detector.swift:55`); address
 is enumerable/printed in phone settings. RSSI/name fallback equally spoofable.
 No in-constraint fix (needs phone software). Accept, keep documented.
@@ -266,7 +266,7 @@ when legacy fallback fires; version-stamp migration per-key.
 
 **P2-8 Selector-12 is unauthenticated system-wide. CONFIRMED mechanism.**
 The hold is one unprivileged `IOConnectCallScalarMethod(…,12,…)
-(`LidSleep.swift:66-69`) — *any* local process/user can release it; BAT's only
+(`LidSleep.swift:66-69`) — *any* local process/user can release it; Lidvero's only
 defence is 60 s reapply (`Engine.swift:96-98,198-200`). A co-resident process
 releasing it just before lid-close wins the race. Other-user _timing_ exploit
 SPECULATIVE; same-user trivial. No fix in-constraint (document; 60 s→event-driven
@@ -291,17 +291,17 @@ Fix: (a) reuse checkID; (b) single cleanup (RECOVERY §5); (c) wire closure;
 ### P3 — hygiene / doc drift
 
 - README:113 still says log at `~/Library/Logs/Sentinel/events.jsonl`; code uses
-  `Logs/BAT` (`Settings.swift:140`). THREAT-MODEL line cites have drifted vs the
+  `Logs/Lidvero` (`Settings.swift:140`). THREAT-MODEL line cites have drifted vs the
   feature pack (e.g. its `Engine.swift:193-206` is now `:253-272`). INTEGRATION-NOTES
   checkboxes all open although snooze/panic/confirm/multi-address/name-fallback/idle-guard
   _are_ on disk — docs lag in both directions; Brain "restore verified"
   overstates `restoreAudioState` (sets, never read-back verifies, `Alarm.swift:206-223`).
-- `build.sh` install is non-atomic: bootout → `rm -rf /Applications/BAT.app` →
+- `build.sh` install is non-atomic: bootout → `rm -rf /Applications/Lidvero.app` →
   `cp -R` (`:19-21`); mid-failure leaves no app but a live LaunchAgent pointing
   at air. `sed "s|/Users/USER|$HOME|g"` (`:26`) breaks on `$HOME` containing `|&`.
-  Launchd stdout/stderr logs (`com.bat.app.plist:24-27`) unrotated — disk-fill
+  Launchd stdout/stderr logs (`com.lidvero.app.plist:24-27`) unrotated — disk-fill
   only via chatty failure loops (same-user). Log-dir symlink attacks require
-  same-user write to `~/Library/Logs/BAT` (0700 created `Settings.swift:141`,
+  same-user write to `~/Library/Logs/Lidvero` (0700 created `Settings.swift:141`,
   but `try?` ignores pre-planted symlink) — same-user only, low value.
 - SMTP/nftfy spoof-_content_ fatigue (anyone emails owner a fake
   "Sentinel:…" mail; anyone POSTs to a known ntfy topic) has no cryptographic
@@ -327,14 +327,14 @@ Parent-context summary (MIT Insomnia, narrow sudoers, journal-before-set,
   ownership). Any wildcard (`pmset -a *`, args globs) hands every same-user
   process passwordless root-adjacent pmset (sleep schedules, displaysleep,
   wake cilantro — attacker-controlled persistence). Same-user malware already
-  owns BAT's settings; sudoers _extends_ it to root pmset. That is a real
+  owns Lidvero's settings; sudoers _extends_ it to root pmset. That is a real
   boundary crossing selector-12 does not make.
 - 5 s settle read-back via `pmset -g` parsing inherits P2-6-style fragility.
 - Verdict: keep selector-12 primary; only revisit pmset if Gate B fails on
   this Mac, and then only with pinned sudoers + root-owned helper or
   fail-closed reset-on-launch/boot default-off (`pmset` disablesleep does not
   survive reboot on stock macOS — verify on target, SPECULATIVE here).
-  `BAT-design.md:75` / README:65-67 correctly mark it unimplemented proposal;
+  `Lidvero-design.md:75` / README:65-67 correctly mark it unimplemented proposal;
   probe CLI advice (`main.swift:76`) must not be read as support.
 
 ## 4. Spec compliance (§2/§5/§11) — violations on disk
@@ -350,7 +350,7 @@ Parent-context summary (MIT Insomnia, narrow sudoers, journal-before-set,
 | §4     | Watchdog force-release+sleep; deadline from settings | Implemented (`:322-334`) but under-budgeted (P1-6).                                                                                                                             |
 | §4     | Arm again only when lid opens                        | Mostly; `armNow()` applies hold regardless of lid (`:618-624`) — UI-only path.                                                                                                  |
 | §6     | Siren re-apply 0.5 s, restore after                  | **Violated on degraded path** (P0-5); compliant on verified path.                                                                                                               |
-| §11    | checkOnLidOpen default recommendation                | Toggle exists, default **off** contrary to spec recommendation (`BAT-design.md:153` vs `Settings.swift:50`) — owner decision allowed, flag it.                                  |
+| §11    | checkOnLidOpen default recommendation                | Toggle exists, default **off** contrary to spec recommendation (`Lidvero-design.md:153` vs `Settings.swift:50`) — owner decision allowed, flag it.                                  |
 | §11    | UNKNOWN chime-only default; re-check skipped         | Compliant defaults.                                                                                                                                                             |
 | §9/§10 | Gates before trusting; 1-week chime soak             | **Not evidenced on disk** — selftest SKIPs hardware cases (`main.swift:235-239`); Brain admits Gate A/B pending. README:8 "This app implements it" overclaims until gates pass. |
 

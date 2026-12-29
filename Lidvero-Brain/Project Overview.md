@@ -1,9 +1,9 @@
 # Project Overview
 
-BAT (formerly Sentinel) is a native Swift AppKit menu-bar app for MacBook Pro M1 Pro (macOS 27.2, CLT-only build, no Xcode/SwiftUI macros).
+Lidvero (formerly Sentinel) is a native Swift AppKit menu-bar app for MacBook Pro M1 Pro (macOS 27.2, CLT-only build, no Xcode/SwiftUI macros).
 
 ## Promise
-When the lid closes, BAT locks the screen, pages the owner's paired Samsung Galaxy S24 by its fixed Bluetooth Classic address, and escalates only on confirmed absence:
+When the lid closes, Lidvero locks the screen, pages the owner's paired Samsung Galaxy S24 by its fixed Bluetooth Classic address, and escalates only on confirmed absence:
 - FOUND → log, release sleep-hold, sleep Mac.
 - NOT_FOUND → notify phone, 10s warning chime (unlock cancels), confirm page, then siren.
 - UNKNOWN (BT off/permission/controller/watchdog/wake) → chime + notify + log + sleep. **UNKNOWN is never absent.**

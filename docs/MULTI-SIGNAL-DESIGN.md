@@ -1,6 +1,6 @@
 # MULTI-SIGNAL-DESIGN — "is the phone nearby?" corroborating signals
 
-Status: **implemented and wired** — `Sources/BAT/PresenceSignals.swift` (probes +
+Status: **implemented and wired** — `Sources/Lidvero/PresenceSignals.swift` (probes +
 fusion) + 3 settings keys in `Settings.swift` + the Engine check path
 (`Engine.performCheck`: probes run off the main thread inside the existing check,
 only when enabled, then `fuse(...)` decides the final verdict). Bluetooth Classic
@@ -14,7 +14,7 @@ probe was caught polluting an unrelated test. The LAN probe returned false for t
 S24's Wi-Fi IP `172.16.194.188` because **Android does not answer ICMP echo** —
 so the LAN probe is not usable with this phone as configured today (the owner's
 S24 also has no stable, known IP; DHCP changes it). Both probes remain OFF by
-default in the owner's real settings (`com.bat.app`: `lanProbeEnabled=0`,
+default in the owner's real settings (`com.lidvero.app`: `lanProbeEnabled=0`,
 `usbProbeEnabled=0`).
 
 Goal: more independent ways to know the phone is nearby. No accounts, no location,
@@ -114,7 +114,7 @@ Full 16-row truth table (`F`=bluetoothFound, `U`=bluetoothUnknown, `L`=lanPresen
 - **Rejected — Network framework `NWConnection`:** it exposes TCP/UDP(/QUIC) only;
   there is no ICMP API to call.
 - **Rejected — raw socket (`SOCK_RAW`/`IPPROTO_ICMP`):** requires root
-  (`EPERM` for an unprivileged user on macOS; verified locally). BAT runs unprivileged.
+  (`EPERM` for an unprivileged user on macOS; verified locally). Lidvero runs unprivileged.
 - **Rejected — `/sbin/ping` subprocess:** unnecessary once the ping socket works;
   would add process spawn/teardown per probe, output plumbing, and IP-in-argv
   exposure for no benefit. (If a future macOS locks ping sockets down, the
@@ -152,7 +152,7 @@ Full 16-row truth table (`F`=bluetoothFound, `U`=bluetoothUnknown, `L`=lanPresen
 
 ### Learning — timestamp, memory + UserDefaults
 
-`notePhoneSeen()` stamps `Date()` into memory and into BAT's existing defaults
+`notePhoneSeen()` stamps `Date()` into memory and into Lidvero's existing defaults
 suite under `phoneLastSeenAt` (reference-date double, the same pattern as
 `snoozedUntil`). `secondsSinceLastSeen` lazily loads that value once, caches it
 in memory, and returns `max(0, now − then)`; never-seen or zero/corrupt stored
@@ -232,7 +232,7 @@ without a matching positive reply/registry entry.
 
 ## 8. Verification
 
-- `swift build --scratch-path .build-presence` in `/Users/apple/bat` (concurrent
+- `swift build --scratch-path .build-presence` in `/Users/apple/lidvero` (concurrent
   parent edits to other files may transiently break the whole build; the three
   owned files compile clean — see the implementer's report for the exact result).
 - Behavioural harness (temporary, outside the repo) linking the real

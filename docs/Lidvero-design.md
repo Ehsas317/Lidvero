@@ -1,4 +1,4 @@
-# BAT v2: Mac-only, lid-triggered anti-theft alarm
+# Lidvero v2: Mac-only, lid-triggered anti-theft alarm
 
 Target: MacBook Pro M1 Pro, Samsung Galaxy S24, native Swift menu bar app.
 
@@ -68,13 +68,13 @@ Fusion rule: Bluetooth FOUND wins; a positive probe upgrades a Bluetooth NOT_FOU
 
 **Lid:** observe `IOPMrootDomain` for `kIOPMMessageClamshellStateChange` and read `AppleClamshellState`.
 
-**Primary approach:** while the lid is open, disable sleep with `pmset -a disablesleep 1` (kernel user-space sleep kill-switch) behind a one-time, narrowly scoped sudoers rule (`bat install-hold`: exactly two commands for the installing user, visudo-checked, installed 0440 root:wheel; runtime uses `sudo -n` and never prompts). Journal-first (`sleepdisabled-owned.json` with owner PID), verified by reading the `SleepDisabled` registry property back, re-asserted every 30 s and on wake/power/display changes, cleared at launch only when the journaled owner PID is dead.
+**Primary approach:** while the lid is open, disable sleep with `pmset -a disablesleep 1` (kernel user-space sleep kill-switch) behind a one-time, narrowly scoped sudoers rule (`lidvero install-hold`: exactly two commands for the installing user, visudo-checked, installed 0440 root:wheel; runtime uses `sudo -n` and never prompts). Journal-first (`sleepdisabled-owned.json` with owner PID), verified by reading the `SleepDisabled` registry property back, re-asserted every 30 s and on wake/power/display changes, cleared at launch only when the journaled owner PID is dead.
 
-- This blocks _all_ sleep while held (including idle sleep) — the owner quits/snoozes BAT, or lets BAT sleep the Mac at episode end, to sleep.
+- This blocks _all_ sleep while held (including idle sleep) — the owner quits/snoozes Lidvero, or lets Lidvero sleep the Mac at episode end, to sleep.
 - It is the only mechanism verified on macOS 26/27 displayless hardware (Insomnia/AlwaysOn pattern). A macOS update could still break it.
 - Re-apply after power-source changes and full wake. Show ARMED only on a verified pmset read-back.
 
-Because lid close no longer sleeps the Mac, BAT must:
+Because lid close no longer sleeps the Mac, Lidvero must:
 
 - Lock the screen at once (`pmset displaysleepnow`, with "Require password: immediately" set).
 - Release the flag and run `pmset sleepnow` when the check ends.
@@ -106,7 +106,7 @@ Give every check an ID and ignore late results from older ones. Debounce lid eve
 
 **Siren:** loop with `AVAudioPlayer`, force the built-in speakers, set maximum volume and unmute, re-apply every 0.5 s, restore afterwards. Test how loud it is with the lid closed.
 
-- **Custom siren:** the owner may pick their own audio file (mp3/m4a/wav/aiff/aac, ≥1 s) in Settings; it is copied to `~/Library/Application Support/BAT/Sounds/` and played looped at forced built-in max volume, like the built-in two-tone. An invalid or missing file falls back to the built-in tone with a log event; "Use built-in" resets to the built-in tone. Loudness depends on the file itself — a quiet master recording stays quiet even at max volume, so normalize before importing.
+- **Custom siren:** the owner may pick their own audio file (mp3/m4a/wav/aiff/aac, ≥1 s) in Settings; it is copied to `~/Library/Application Support/Lidvero/Sounds/` and played looped at forced built-in max volume, like the built-in two-tone. An invalid or missing file falls back to the built-in tone with a log event; "Use built-in" resets to the built-in tone. Loudness depends on the file itself — a quiet master recording stays quiet even at max volume, so normalize before importing.
 
 **Notification:** send as soon as the result is NOT_FOUND, while Wi-Fi is probably still reachable.
 
@@ -114,9 +114,9 @@ Give every check an ID and ignore late results from older ones. Debounce lid eve
 - Email: Gmail SMTP locked to `smtp.gmail.com:465` (implicit TLS), sent to the Gmail app on the S24, with an app password kept in Keychain; the app refuses any other host/port. Use a separate sender account, since mail to yourself may not notify.
 - Alternative: ntfy web push subscribed in the phone's browser.
 - **Multi-channel (the owner may enable several at once):** the three channels are independent and may be active simultaneously (settings key `notifyMethods`, a comma-separated list; the legacy single `notifyMethod` key still works and is kept in sync for downgrade safety). Every incident fans out to all enabled channels **in parallel** — one slow or dead channel never delays, blocks or fails another. Delivery is "ANY-succeeds": the alert counts as delivered when at least one channel accepted it, and the status line names exactly which channels worked. **Only the channels that failed are queued for retry**, so a healthy channel is never re-sent for a dead one; a queued item keeps a per-channel retry count with backoff (60/120/240/480 s, dropped after 5 attempts). If every channel fails, the alert is queued once and retried on wake. A _test_ notification is never queued for retry — only real incidents retry.
-- Telegram bot (`NotifyMethod` "Telegram bot"): Bot API HTTPS POST to `api.telegram.org/bot<token>/sendMessage` with the `chat_id` user setting; bot token kept in Keychain (account `telegram-bot-token`). The token is a user-created credential in Keychain, not a BAT account (§2: no accounts). Same queue/retry/dedupe-backlog semantics as the other channels; fire-and-forget from Engine, never blocking the siren.
-  - **Incident recording (opt-in, default OFF):** settings `recordingEnabled` (default OFF) and `recordingMinutes` ∈ {1, 2, 3, 5, 10} (default 3). While enabled and mic permission is granted (macOS orange mic indicator while active; denied = recording off, UI says so), BAT keeps a rolling 16 kHz mono ring buffer of the chosen minutes on this Mac only. ONLY on an incident episode — phone NOT_FOUND or UNKNOWN, or panic — BAT snapshots the last N minutes and sends it via Telegram `sendAudio` to the configured `telegramChatID` with a caption. The local file is deleted after a successful send; on failure it is kept in `~/Library/Logs/BAT/recordings` for retry. FOUND (known owner present) records and sends nothing. Snooze/disarm stops recording.
-  - **Remote control (bounded inbound polling):** BAT long-polls Telegram `getUpdates` ONLY while armed and the Telegram method is selected, and accepts commands ONLY from the configured `telegramChatID`. `/status` (no code) replies with state, battery, lid, last result and recording state. `/siren`, `/silence`, `/disarm` and `/arm` execute codeless from that chat (the chat is the credential; polling also runs while disarmed so `/arm` stays reachable). A 6-digit per-episode code is still sent with incident alerts (valid 10 minutes, retained 10 minutes after the episode ends, SHA-256-hashed in the journal), is validated when supplied (single-use; wrong codes refused and counted toward lockout), and updates older than ~10 minutes are ignored. This is the bounded amendment to the earlier send-only Telegram rule: inbound polling exists but is single-chat, whitelisted and freshness-checked.
+- Telegram bot (`NotifyMethod` "Telegram bot"): Bot API HTTPS POST to `api.telegram.org/bot<token>/sendMessage` with the `chat_id` user setting; bot token kept in Keychain (account `telegram-bot-token`). The token is a user-created credential in Keychain, not a Lidvero account (§2: no accounts). Same queue/retry/dedupe-backlog semantics as the other channels; fire-and-forget from Engine, never blocking the siren.
+  - **Incident recording (opt-in, default OFF):** settings `recordingEnabled` (default OFF) and `recordingMinutes` ∈ {1, 2, 3, 5, 10} (default 3). While enabled and mic permission is granted (macOS orange mic indicator while active; denied = recording off, UI says so), Lidvero keeps a rolling 16 kHz mono ring buffer of the chosen minutes on this Mac only. ONLY on an incident episode — phone NOT_FOUND or UNKNOWN, or panic — Lidvero snapshots the last N minutes and sends it via Telegram `sendAudio` to the configured `telegramChatID` with a caption. The local file is deleted after a successful send; on failure it is kept in `~/Library/Logs/Lidvero/recordings` for retry. FOUND (known owner present) records and sends nothing. Snooze/disarm stops recording.
+  - **Remote control (bounded inbound polling):** Lidvero long-polls Telegram `getUpdates` ONLY while armed and the Telegram method is selected, and accepts commands ONLY from the configured `telegramChatID`. `/status` (no code) replies with state, battery, lid, last result and recording state. `/siren`, `/silence`, `/disarm` and `/arm` execute codeless from that chat (the chat is the credential; polling also runs while disarmed so `/arm` stays reachable). A 6-digit per-episode code is still sent with incident alerts (valid 10 minutes, retained 10 minutes after the episode ends, SHA-256-hashed in the journal), is validated when supplied (single-use; wrong codes refused and counted toward lockout), and updates older than ~10 minutes are ignored. This is the bounded amendment to the earlier send-only Telegram rule: inbound polling exists but is single-chat, whitelisted and freshness-checked.
 - If offline, queue, retry on next wake, and show delivery status.
 
 ## 7. App
@@ -134,7 +134,7 @@ Give every check an ID and ignore late results from older ones. Debounce lid eve
 - Phone Bluetooth off or battery flat causes a false alarm.
 - Forcing a power-off stops the siren. Nothing runs before login.
 - A cloned Bluetooth address could fool the check (unlikely for an ordinary thief).
-- Keep FileVault and Find My Mac on. BAT does not replace them.
+- Keep FileVault and Find My Mac on. Lidvero does not replace them.
 
 ## 9. Build order
 
@@ -167,7 +167,7 @@ Run state-machine tests with a fake detector (simulated), separately from these 
 | Notification service unavailable                                | Siren unaffected, send queued        |
 | Muted, or headphones plugged in                                 | Siren on built-in speakers           |
 | Scan interrupted by forced sleep                                | UNKNOWN                              |
-| App killed mid-check; Mac or BAT restarted                      | Recovers to a correct armed state    |
+| App killed mid-check; Mac or Lidvero restarted                      | Recovers to a correct armed state    |
 | Lid closed while you are 5 m away                               | FOUND (documents the limit)          |
 
 ## 11. Decisions for the owner (not included until approved)

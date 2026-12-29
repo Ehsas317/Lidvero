@@ -60,7 +60,7 @@ enum CLI {
         // fd intentionally never closed: flock held for process lifetime.
         // Also probe the pre-rename lock so a still-running old GUI instance
         // (mid-upgrade overlap) is never missed. Probe-only: no creation.
-        let legacyPath = NSHomeDirectory() + "/Library/Application Support/BAT/instance.lock"
+        let legacyPath = NSHomeDirectory() + "/Library/Application Support/Lidvero/instance.lock"
         let legacyFD = Darwin.open(legacyPath, Darwin.O_RDWR | Darwin.O_NOFOLLOW | Darwin.O_CLOEXEC, 0o600)
         if legacyFD >= 0, flock(legacyFD, LOCK_EX | LOCK_NB) != 0, errno == EWOULDBLOCK {
             fputs("Lidvero already running — quit it before running this command\n", stderr)
@@ -189,7 +189,7 @@ enum CLI {
         let lid = LidController(reconcileOwnedHold: false)
         if lid.installPmsetRule() {
             print("OK — /etc/sudoers.d/lidvero installed and verified (sudo -n pmset works). Lidvero will never ask for a password again.")
-            print("Remove it any time with: sudo rm /etc/sudoers.d/lidvero && sudo pmset -a disablesleep 0 (a pre-rename /etc/sudoers.d/bat rule, if present, is identical and may be left or removed the same way)")
+            print("Remove it any time with: sudo rm /etc/sudoers.d/lidvero && sudo pmset -a disablesleep 0 (a pre-rename /etc/sudoers.d/lidvero rule, if present, is identical and may be left or removed the same way)")
             exit(0)
         }
         print("FAILED — rule not installed or unverified (cancelled at the prompt?). Check with: lidvero status — the sudoers file may exist even when verification failed.")
@@ -3081,7 +3081,7 @@ enum CLI {
         // alongside the GUI app safely (audit M10 scopes the lock to
         // kernel-mutating commands: probe lid, install-hold).
         // Safe + hermetic: a dedicated domain that ALWAYS wins (over the DEBUG
-        // BAT_DEFAULTS_SUITE env var and the release default), wiped before
+        // LIDVERO_DEFAULTS_SUITE env var and the release default), wiped before
         // the first LidveroSettings access and again on exit, so the suite — and
         // the notify queue inside it — starts empty and stays empty.
         let domain = "com.lidvero.app.selftest"
@@ -3153,10 +3153,10 @@ if instanceLockFD < 0 {
 }
 // Also hold the pre-rename lock for this process's lifetime, so a still-running
 // old GUI instance and this one can never coexist mid-upgrade (and old CLIs
-// probing only the BAT path still see us). Fail-open like the primary lock;
+// probing only the Lidvero path still see us). Fail-open like the primary lock;
 // a live holder under the old path means refuse to start.
 var legacyInstanceLockFD: Int32 = -1
-let legacyLockDir = NSHomeDirectory() + "/Library/Application Support/BAT"
+let legacyLockDir = NSHomeDirectory() + "/Library/Application Support/Lidvero"
 try? FileManager.default.createDirectory(atPath: legacyLockDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
 let legacyLockPath = legacyLockDir + "/instance.lock"
 legacyInstanceLockFD = Darwin.open(legacyLockPath, Darwin.O_CREAT | Darwin.O_RDWR | Darwin.O_NOFOLLOW | Darwin.O_CLOEXEC, 0o600)

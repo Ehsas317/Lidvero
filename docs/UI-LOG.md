@@ -1,4 +1,4 @@
-# BAT — Log Window + State Card (`UILog.swift`)
+# Lidvero — Log Window + State Card (`UILog.swift`)
 
 The readable diagnostic surface for the JSONL event log. Per the redesign
 brief (§1, §6 #1), the dashboard popover drops raw RSSI counts, check counts
@@ -63,7 +63,7 @@ Engine surface used (all already public, `Engine.swift:19-33`): `state`,
 | 09:41:33  Phone found — signal -62 dBm (okay)                    |  NSTableView, newest first
 |           check_result · attempts=2, detail=…, result=FOUND …   |  detail = secondary caption line
 | ---------------------------------------------------------------- |
-| ~/Library/Logs/BAT/events.jsonl  19 events    [Refresh][Reveal…][Copy]
+| ~/Library/Logs/Lidvero/events.jsonl  19 events    [Refresh][Reveal…][Copy]
 +------------------------------------------------------------------+
 ```
 
@@ -101,7 +101,7 @@ Engine surface used (all already public, `Engine.swift:19-33`): `state`,
 Source of truth: every `EventLog.log(event:)` call site (`Engine.swift`,
 `Notify.swift`, `Alarm.swift`, `AudioRecorder.swift`, `Settings.swift` —
 118 distinct names at time of writing). UNKNOWN results are never worded
-"not found"/"missing"/"gone" (BAT-design §2). Unknown names render as the
+"not found"/"missing"/"gone" (Lidvero-design §2). Unknown names render as the
 raw name in System. RSSI bands (heuristic, no shipped thresholds exist yet —
 dashboard must adopt the same numbers, brief §8 Q4): `≥ -55 strong`,
 `≥ -70 okay`, else `weak`; raw dBm stays in the detail column.

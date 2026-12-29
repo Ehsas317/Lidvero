@@ -1,7 +1,7 @@
-# BAT — Prioritized UI/UX Redesign Brief
+# Lidvero — Prioritized UI/UX Redesign Brief
 
 Owner question, answerable in 1 second: **(a)** protected? **(b)** phone nearby
-right now? **(c)** anything wrong? Everything else is secondary. BAT-design.md
+right now? **(c)** anything wrong? Everything else is secondary. Lidvero-design.md
 §2/§5/§7 are normative product behaviour; this brief changes presentation only.
 HIG anchors used throughout: Menu Bar Extras, standard push buttons (one
 default button, `Esc` = safe choice), System Settings grouped form,
@@ -17,11 +17,11 @@ several audited faults; do not re-litigate them.
 | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | UI-DESIGN-SPEC §1.3: enrolment is never a pill state; status text coloured; pill text black/bezeled is a wash | **Obsolete/superseded.** `displayState` makes not-enrolled/never-checked/unknown/snoozed pill states (`UI.swift:458-464`), status text is always `.labelColor` by deliberate comment (`UI.swift:423-425`), pill text `.labelColor` (`UI.swift:478`). Still open from spec: `isBezeled = true` + `cornerRadius = 10` (`UI.swift:314-320`) vs spec §5.1 square/un-bezeled — decide once, in §6 #10. |
 | UI-DESIGN-SPEC §3.4/§5.5: Settings ≤912pt, non-resizable, hidden notify groups leave phantom gaps             | **Obsolete.** Settings is a 470×1378 scroll document, resizable to 520min (`UI.swift:593-605`); guidance height now dynamically adjusted (`UI.swift:920-933`). The scroll redesign in §4 replaces the spec budget.                                                                                                                                                                                |
-| UI-DESIGN-SPEC §4.2: menu-bar title is literal constant `BAT`, alarming-vs-warning need not be glanceable     | **Still coded** (`UI.swift:132 button.title = "BAT"`, static tooltip `:133`), but now the brief's deliberate exception — see §6 #6 and Open Q1. Spec must be amended if adopted, not silently violated.                                                                                                                                                                                           |
+| UI-DESIGN-SPEC §4.2: menu-bar title is literal constant `Lidvero`, alarming-vs-warning need not be glanceable     | **Still coded** (`UI.swift:132 button.title = "Lidvero"`, static tooltip `:133`), but now the brief's deliberate exception — see §6 #6 and Open Q1. Spec must be amended if adopted, not silently violated.                                                                                                                                                                                           |
 | UI-USABILITY-RISKS personas 2–4 (Critical: “ARMED after UNKNOWN”, invisible snooze)                           | **Mostly fixed in code:** honest `neverChecked`/`unknown`/`snoozed` states (`UI.swift:61-63,434-442`), cause-split warning copy (`UI.swift:431-433`), snooze-until formatting exists (`UI.swift:70-76 snoozedUntilText`, used `:436`). Remaining gaps are listed in §6.                                                                                                                           |
 | FIGMA-UI: `NSSwitch` arm control, Battery row, segmented notify, 360×440/560×700                              | **Not adopted; do not transcribe.** Arm is a title-flipping button (`UI.swift:493`), there is no phone-battery data source, notify is three checkboxes (`UI.swift:701-706`). New since Figma: recording (`UI.swift:684-696`), LAN/USB probes (`UI.swift:742-750`) — Figma has no frames for them.                                                                                                 |
 | STITCH-UI: tinted pill, telemetry card, icon tiles, “Sentinel Bar” facts                                      | **Reject as spec** (its own hallucination warning, STITCH-UI.md:65-70). Borrow only the hierarchy lesson: one grouped phone line, not six loose rows (§1).                                                                                                                                                                                                                                        |
-| UI-COMPETITORS #12: pill should say “ARMED (hold unverified)” until Gate B passes                             | **Still true and still unimplemented:** pill reads `ARMED` (`UI.swift:464`) while README/BAT-design §4 say selector-12 is unproven on this Mac. Folded into §6 #1 copy, not a separate state.                                                                                                                                                                                                     |
+| UI-COMPETITORS #12: pill should say “ARMED (hold unverified)” until Gate B passes                             | **Still true and still unimplemented:** pill reads `ARMED` (`UI.swift:464`) while README/Lidvero-design §4 say selector-12 is unproven on this Mac. Folded into §6 #1 copy, not a separate state.                                                                                                                                                                                                     |
 
 Engine truth for §2: `EngineState` = idle/checking/warning/alarming/
 recovering (`Engine.swift:6-12`); phone evidence is a separate dimension
@@ -57,7 +57,7 @@ snooze-until). No dBm, no %, no counts — see §7.
 > warning > snoozed > not-enrolled > never-checked > unknown > screen-lock >
 > not-armed > armed. Phone evidence is orthogonal and must be shown separately.
 
-**Critical rule (BAT-design §2, Engine.swift:658-668): UNKNOWN is never
+**Critical rule (Lidvero-design §2, Engine.swift:658-668): UNKNOWN is never
 “phone gone / not found / missing” in any surface** — pill, status,
 announcement, menu. Forbidden phrases for UNKNOWN: `not found`, `missing`,
 `gone`, `absent`. Current violation: announcement `UI.swift:153` says “phone
@@ -72,10 +72,10 @@ splits them (`UI.swift:431-433`). Fix the announcement to match.
 | idle            | not enrolled            | `SET UP` orange / `Set up phone — enroll in Settings` (`UI.swift:438`)                                 | Open Settings → Phone → Enroll.                                                            |
 | idle, snoozed   | any (stale)             | `SNOOZED` grey / `Snoozed until 23:42 — protection off` (`UI.swift:436`)                               | **Cancel snooze** to re-arm now, or wait.                                                  |
 | idle, not armed | any                     | `NOT ARMED` grey / `Protection off` / phone line greyed with its age                                   | **Turn protection on** (primary button).                                                   |
-| checking        | in flight               | `ARMED` / `Checking phone…` (`UI.swift:404`)                                                           | Nothing; reopening lid cancels (BAT-design §5).                                            |
+| checking        | in flight               | `ARMED` / `Checking phone…` (`UI.swift:404`)                                                           | Nothing; reopening lid cancels (Lidvero-design §5).                                            |
 | warning         | NOT_FOUND               | `WARNING` orange / `Phone didn't answer — unlock to cancel if this is you`                             | Unlock Mac to cancel, or check bag/phone. Siren in ~10 s.                                  |
 | warning         | UNKNOWN + siren policy  | `WARNING` / `Couldn't check phone — not “missing”. Unlock to cancel.` (`UI.swift:432`)                 | Unlock to cancel; fix Bluetooth after.                                                     |
-| alarming        | NOT_FOUND/UNKNOWN/panic | `ALARMING` red / `Alarming — unlock the Mac to stop` (`UI.swift:429`)                                  | Unlock Mac. The popover offers no “stop” button — unlock is the mechanism (BAT-design §5). |
+| alarming        | NOT_FOUND/UNKNOWN/panic | `ALARMING` red / `Alarming — unlock the Mac to stop` (`UI.swift:429`)                                  | Unlock Mac. The popover offers no “stop” button — unlock is the mechanism (Lidvero-design §5). |
 | recovering      | episode over            | `ARMED`/`OFF` per arm state / `Restoring sound…` (`UI.swift:407`)                                      | Nothing. Do not animate as alarm.                                                          |
 
 Menu-bar surface (`UIController.refresh`, `UI.swift:150-195`): tint + fill
@@ -88,7 +88,7 @@ Sighted glance needs words — §6 #6.
 
 ```
 +------------------------------------------------------------------+
-| [shield.fill] BAT                                [   ARMED   ]   |
+| [shield.fill] Lidvero                                [   ARMED   ]   |
 | Protected — siren on                                             |
 | Phone nearby — last check 09:41, answered                        |
 | Phone alerts: Sent · Telegram                                    |
@@ -103,7 +103,7 @@ Sighted glance needs words — §6 #6.
 
 ```
 +------------------------------------------------------------------+
-| [shield.fill] BAT                              [  ALARMING  ]   |
+| [shield.fill] Lidvero                              [  ALARMING  ]   |
 | Alarming — unlock the Mac to stop                                |
 | Phone didn't answer — 09:41                                      |
 | Phone alerts: Sent · Telegram                                    |
@@ -118,7 +118,7 @@ Sighted glance needs words — §6 #6.
 
 ```
 +------------------------------------------------------------------+
-| [shield.fill] BAT                              [  WARNING   ]   |
+| [shield.fill] Lidvero                              [  WARNING   ]   |
 | Phone didn't answer — unlock to cancel if this is you            |
 | Check your bag and double-check Bluetooth on the phone.          |
 | Phone alerts: Sent · Telegram                                    |
@@ -187,10 +187,10 @@ toggles, six numeric fields, recording+mic+privacy), Phone notification
 | Group            | Contents (move, don't rename settings)                                                                                                                                                                                | Why here                                                                                                                         |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | **Phone**        | address field + Enroll (`UI.swift:641-647`), enrolled status                                                                                                                                                          | First-run task; `Enroll` applies immediately, all else on Save — keep that asymmetry documented (`:647`).                        |
-| **Protection**   | `modePopup` (`:652`), launch-at-login (`:667`), lid-open (`:665`), power-unplug (`:671`), UNKNOWN-siren (`:663`), confirm-before-siren (`:669`), screen-lock read-only row (new; today dashboard-only `UI.swift:444`) | Everyday arm behaviour + the one fault whose fix lives outside BAT.                                                              |
+| **Protection**   | `modePopup` (`:652`), launch-at-login (`:667`), lid-open (`:665`), power-unplug (`:671`), UNKNOWN-siren (`:663`), confirm-before-siren (`:669`), screen-lock read-only row (new; today dashboard-only `UI.swift:444`) | Everyday arm behaviour + the one fault whose fix lives outside Lidvero.                                                              |
 | **Alerts**       | three method checkboxes + per-method fields (`:701-734`), guidance (`:878-896`), **Test notify button lives here**, last-verified time                                                                                | Delivery is configured and verified in one place.                                                                                |
 | **Recording**    | toggle, keep-last popup, mic status/request, privacy text (`:684-696`)                                                                                                                                                | **Own group, privacy first.** Burying opt-in mic→Telegram exfiltration inside “Protection” is the worst placement in the window. |
-| **Extra checks** | LAN/USB toggles + IPs + masking warning (`:739-750`)                                                                                                                                                                  | Optional, risky, default OFF (BAT-design §3) — below Recording, above Advanced.                                                  |
+| **Extra checks** | LAN/USB toggles + IPs + masking warning (`:739-750`)                                                                                                                                                                  | Optional, risky, default OFF (Lidvero-design §3) — below Recording, above Advanced.                                                  |
 | **Advanced**     | retries/timeout/warning/alarm/battery/idle-guard numerics (`:678-683`), custom siren picker (`:659-662`), SMTP host/port (`:722-723`)                                                                                 | Rarely touched; bounded fields (`parseInt` ranges `UI.swift:980-986`) suit popovers/steppers better than free text.              |
 
 Toggle vs field: binary settings → `NSSwitch` rows (HIG System Settings;
@@ -242,11 +242,11 @@ Return=Save (Save already has `keyEquivalent "\r"`, `:759`; add `Esc`).
 | #   | Change (where)                                                                                                                                                                                                                                                                                 | Why                                                                                                     | Effort | Risk if wrong                                                                                                                                |
 | --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1   | **One protection sentence + phone line; cut 9 rows to 4 lines** (§1) on `statusLabel`/`pill` (`UI.swift:322,340-344`), demote screen-lock to caption (`:444`). Copy: “Protected” must not claim Gate B — use `Armed — siren on` not `Protected` until selector-12 is proven (Competitors #12). | The 2-second read. Today it takes pill+sentence+9-row scan.                                             | M      | Hiding diagnostics owners use — mitigated: RSSI/counts/alarms remain in Log.                                                                 |
-| 2   | **UNKNOWN honesty everywhere:** split announcement at `UI.swift:153` to mirror `:431-433`; pill `CAN'T CHECK`; phone line “(Bluetooth?)”. Lint forbidden phrases for UNKNOWN.                                                                                                                  | BAT-design §2's core guarantee; today the ears hear “phone did not answer” for a BT-off Mac.            | S      | Over-warning on BT flakes — copy says “couldn't check”, not alarm language.                                                                  |
+| 2   | **UNKNOWN honesty everywhere:** split announcement at `UI.swift:153` to mirror `:431-433`; pill `CAN'T CHECK`; phone line “(Bluetooth?)”. Lint forbidden phrases for UNKNOWN.                                                                                                                  | Lidvero-design §2's core guarantee; today the ears hear “phone did not answer” for a BT-off Mac.            | S      | Over-warning on BT flakes — copy says “couldn't check”, not alarm language.                                                                  |
 | 3   | **Snooze visible + undo:** pill/status/menu show `snoozedUntilText` (`UI.swift:70-76,436`); Snooze→“Cancel snooze” (`:516`); disarm label “Turn off for 60 min”; menu parity (`:211,216` vs `:493`).                                                                                           | A 60-min unprotected window is currently invisible (usability-risk Persona 4, Critical).                | S      | Owners surprised protection resumes — that surprise is the point; announce expiry (`UI.swift:167-168` exists for VoiceOver, extend to pill). |
 | 4   | **Confirm + separate panic and Quit; remove Quit from popover** (`UI.swift:367,370,515,532`). `NSAlert`, safe default.                                                                                                                                                                         | One tired tap = full-volume siren or silent death of protection (clean Quit is not relaunched, README). | S      | Confirm slows a _real_ manual panic — acceptable: real alarms are automatic.                                                                 |
 | 5   | **Sticky Settings footer + regroup IA** (§4): footer out of document (`UI.swift:756-760`), Recording/Advanced split (`:684-696,678-683`).                                                                                                                                                      | Save/Escape must always be reachable; privacy settings must not hide inside Protection.                 | M      | Layout rework regressions — fields move verbatim, settings keys unchanged.                                                                   |
-| 6   | **Words in the menu bar:** dynamic title/tooltip in `UIController.refresh` (`UI.swift:132-133` static today): e.g. `BAT` armed, `BAT off`, `BAT !` warning, `BAT ALARM`. Amend DESIGN-SPEC §4.2 explicitly.                                                                                    | Café glance + colour-blind read are the same fix; fill/tint alone fails both.                           | S      | Menu-bar width churn — keep ≤4 extra chars; a11y labels (`:184-192`) unchanged.                                                              |
+| 6   | **Words in the menu bar:** dynamic title/tooltip in `UIController.refresh` (`UI.swift:132-133` static today): e.g. `Lidvero` armed, `Lidvero off`, `Lidvero !` warning, `Lidvero ALARM`. Amend DESIGN-SPEC §4.2 explicitly.                                                                                    | Café glance + colour-blind read are the same fix; fill/tint alone fails both.                           | S      | Menu-bar width churn — keep ≤4 extra chars; a11y labels (`:184-192`) unchanged.                                                              |
 | 7   | **Alerts-failing outranks “Protected”:** status branch from `notifyStatus` (`UI.swift:418`); stop discarding `ok` in `testNotify` (`UI.swift:527 _ = ok`) — red + timestamped result; humanise queue strings.                                                                                  | Today a failed Telegram test renders in the quietest text under a green pill.                           | S      | Alert fatigue if transient — only persistent/test failures surface.                                                                          |
 | 8   | **A11y labels for pill/status; cause-accurate announcements** for arm/snooze/UNKNOWN-finish (`postAnnouncement` calls `:150-176` cover only warning/alarming + edges; `setText` `:281-285` sets no label).                                                                                     | VoiceOver owners currently get silence for most transitions.                                            | S      | Announcement chatter — keep edge-triggered as today.                                                                                         |
 | 9   | **Pill to spec:** `isBezeled=false`, drop `cornerRadius` layer (`UI.swift:314-320`) _or_ amend spec to ratify rounded pill — pick one, delete the other claim.                                                                                                                                 | Two normative docs currently contradict the shipped control.                                            | S      | Cosmetic only.                                                                                                                               |
@@ -269,15 +269,15 @@ Return=Save (Save already has `keyEquivalent "\r"`, `:759`; add `Esc`).
 - **No nagging onboarding.** Setup hint appears only when setup is incomplete
   (`UI.swift:492`); no first-run modal tour, no daily “check your settings”.
 - **No icon-tile button rows, telemetry cards, or fake phone battery**
-  (Stitch inventions; BAT has no phone-battery source). Text buttons are the
+  (Stitch inventions; Lidvero has no phone-battery source). Text buttons are the
   HIG standard for popovers.
 - **No new menu-bar encodings beyond words:** no badge counts/exclamations
   glued to the shield (spec §1.2) beyond the §6 #6 short word.
 
 ## 8. Open questions (≤5, with recommended defaults)
 
-1. **Menu-bar words vs spec's constant `BAT`?** _Default: adopt §6 #6_ —
-   `BAT` / `BAT off` / `BAT !` / `BAT ALARM`, amend spec §4.2 in the same
+1. **Menu-bar words vs spec's constant `Lidvero`?** _Default: adopt §6 #6_ —
+   `Lidvero` / `Lidvero off` / `Lidvero !` / `Lidvero ALARM`, amend spec §4.2 in the same
    commit. If rejected, the popover changes (#1) still stand alone.
 2. **Does “disarm” remain a 60-min snooze** (Engine.swift:1554)? _Default:
    yes for now_, labelled honestly as “Turn off for 60 min” (§5 #3). A true

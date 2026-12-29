@@ -1,13 +1,13 @@
-# BAT — UI polish + interaction spec
+# Lidvero — UI polish + interaction spec
 
-Normative presentation spec for BAT's AppKit UI, consistent with
+Normative presentation spec for Lidvero's AppKit UI, consistent with
 `docs/UI-UX-REDESIGN-BRIEF.md` (redesign), `docs/UI-A11Y-AUDIT.md`
 (accessibility audit) and `docs/UI-COPY.md` (voice V1–V5). The reusable
-primitives that implement this spec live in `Sources/BAT/UIInteraction.swift`
-(`Interaction`); they compose with `UITheme` (`Sources/BAT/UITheme.swift`),
-`Motion` (`Sources/BAT/UIMotion.swift`), `A11y`
-(`Sources/BAT/UIAccessibility.swift`) and `UICopy`
-(`Sources/BAT/UICopy.swift`) and are **not yet wired into `UI.swift`** —
+primitives that implement this spec live in `Sources/Lidvero/UIInteraction.swift`
+(`Interaction`); they compose with `UITheme` (`Sources/Lidvero/UITheme.swift`),
+`Motion` (`Sources/Lidvero/UIMotion.swift`), `A11y`
+(`Sources/Lidvero/UIAccessibility.swift`) and `UICopy`
+(`Sources/Lidvero/UICopy.swift`) and are **not yet wired into `UI.swift`** —
 adopting them changes presentation only, never engine behaviour.
 
 Every claim below cites a file/symbol/line so a contributor can verify it
@@ -15,7 +15,7 @@ against the tree instead of trusting this document.
 
 ---
 
-## 1. The primitives (`Interaction`, `Sources/BAT/UIInteraction.swift`)
+## 1. The primitives (`Interaction`, `Sources/Lidvero/UIInteraction.swift`)
 
 | Helper                                                  | Contract                                                                                                                                                                                                                                            | Composes with                                                                                                    |
 | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
@@ -76,8 +76,8 @@ Owner question, answerable in 1 second (brief §1): **(a)** protected?
 
 ### Status menu (context menu + status item, `UIController`, `UI.swift:111-250`)
 
-- ☐ Menu-bar title carries a short word, not colour alone (`BAT` /
-  `BAT off` / `BAT !` / `BAT ALARM`); today static `UI.swift:132` with
+- ☐ Menu-bar title carries a short word, not colour alone (`Lidvero` /
+  `Lidvero off` / `Lidvero !` / `Lidvero ALARM`); today static `UI.swift:132` with
   static tooltip `UI.swift:133` (brief §6 #6 — amend DESIGN-SPEC §4.2).
 - ☐ Status-item spoken label names the state (today `UI.swift:183-193`,
   applied `UI.swift:193`; canonical `UICopy.StatusMenu.a11y*`,
@@ -118,7 +118,7 @@ Owner question, answerable in 1 second (brief §1): **(a)** protected?
 
 ### Log window (`LogWindowController`, `UI.swift:1159-1184`)
 
-- ☐ Window title names it ("BAT — Event Log", `UI.swift:1164`;
+- ☐ Window title names it ("Lidvero — Event Log", `UI.swift:1164`;
   `UICopy.LogWindow.title`, `UICopy.swift:474`).
 - ☐ Empty case uses `Interaction.emptyStateView` (symbol + title +
   one sentence) instead of bare text (today `"(no events yet)"` at
@@ -173,18 +173,18 @@ rather than queued — the pill/status text still shows the state.
 
 | Event                         | When (trigger)                                                          | Exact string (canonical target)                                                                                                                                    | Today                                                                                |
 | ----------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
-| Armed                         | arm edge in `refresh` (`UI.swift:169-170`)                              | `BAT is armed and watching for your phone.` (`UICopy.swift:133`)                                                                                                   | `BAT armed — watching your phone` (`UI.swift:170`)                                   |
-| Disarmed                      | disarm edge (`UI.swift:171-172`)                                        | `BAT protection is off.` (`UICopy.swift:134`)                                                                                                                      | same meaning (`UI.swift:172`)                                                        |
-| Snooze started                | snooze edge (`UI.swift:165-166`)                                        | `BAT snoozed until <time>. Protection is off.` (`UICopy.swift:130`)                                                                                                | `UI.swift:166`                                                                       |
-| Snooze ended (armed)          | snooze-end edge (`UI.swift:167-168`)                                    | `BAT snooze ended. Protection is on.` (`UICopy.swift:131`)                                                                                                         | `UI.swift:168`                                                                       |
-| Snooze cleared (disarmed)     | snooze-end edge (`UI.swift:167-168`)                                    | `BAT snooze cleared. Protection is off.` (`UICopy.swift:132`)                                                                                                      | `UI.swift:168`                                                                       |
-| Warning — phone didn't answer | `state → .warning` with NOT_FOUND (`UI.swift:153`)                      | `BAT warning. The phone didn't answer. Unlock the Mac to cancel.` (`UICopy.swift:128`)                                                                             | `UI.swift:153` (correct for this cause only)                                         |
-| Warning — couldn't check      | `state → .warning` with UNKNOWN                                         | `BAT warning. BAT couldn't check the phone. Unlock the Mac to cancel.` _(new string; no `UICopy` constant yet — brief §2 requires the split `UI.swift:153` lacks)_ | conflated at `UI.swift:153`                                                          |
-| Alarming (chime mode)         | `state → .alarming`, mode ≠ siren (`UI.swift:154`)                      | `BAT is alarming. Unlock the Mac to stop the siren.` (`UICopy.swift:129`)                                                                                          | `UI.swift:154`                                                                       |
-| Siren started                 | `state → .alarming`, mode = siren (siren starts in engine, brief §5)    | `BAT siren started. Unlock the Mac to stop the siren.` _(audit Fix 5 wording, V5 punctuation)_                                                                     | silent distinction today                                                             |
-| Siren stopped                 | `.alarming → .recovering/.idle` edge                                    | `BAT siren stopped. The alarm is cancelled.` _(audit Fix 5)_                                                                                                       | silent today (`default: break`, `UI.swift:155`)                                      |
-| Recording started             | recorder start (engine callback, audit Fix 6)                           | `BAT recording started. Buffering sound on this Mac.` _(audit Fix 6)_                                                                                              | never announced anywhere in UI                                                       |
-| Recording stopped             | recorder stop while recording (audit Fix 6)                             | `BAT recording stopped.` _(audit Fix 6)_                                                                                                                           | never announced                                                                      |
+| Armed                         | arm edge in `refresh` (`UI.swift:169-170`)                              | `Lidvero is armed and watching for your phone.` (`UICopy.swift:133`)                                                                                                   | `Lidvero armed — watching your phone` (`UI.swift:170`)                                   |
+| Disarmed                      | disarm edge (`UI.swift:171-172`)                                        | `Lidvero protection is off.` (`UICopy.swift:134`)                                                                                                                      | same meaning (`UI.swift:172`)                                                        |
+| Snooze started                | snooze edge (`UI.swift:165-166`)                                        | `Lidvero snoozed until <time>. Protection is off.` (`UICopy.swift:130`)                                                                                                | `UI.swift:166`                                                                       |
+| Snooze ended (armed)          | snooze-end edge (`UI.swift:167-168`)                                    | `Lidvero snooze ended. Protection is on.` (`UICopy.swift:131`)                                                                                                         | `UI.swift:168`                                                                       |
+| Snooze cleared (disarmed)     | snooze-end edge (`UI.swift:167-168`)                                    | `Lidvero snooze cleared. Protection is off.` (`UICopy.swift:132`)                                                                                                      | `UI.swift:168`                                                                       |
+| Warning — phone didn't answer | `state → .warning` with NOT_FOUND (`UI.swift:153`)                      | `Lidvero warning. The phone didn't answer. Unlock the Mac to cancel.` (`UICopy.swift:128`)                                                                             | `UI.swift:153` (correct for this cause only)                                         |
+| Warning — couldn't check      | `state → .warning` with UNKNOWN                                         | `Lidvero warning. Lidvero couldn't check the phone. Unlock the Mac to cancel.` _(new string; no `UICopy` constant yet — brief §2 requires the split `UI.swift:153` lacks)_ | conflated at `UI.swift:153`                                                          |
+| Alarming (chime mode)         | `state → .alarming`, mode ≠ siren (`UI.swift:154`)                      | `Lidvero is alarming. Unlock the Mac to stop the siren.` (`UICopy.swift:129`)                                                                                          | `UI.swift:154`                                                                       |
+| Siren started                 | `state → .alarming`, mode = siren (siren starts in engine, brief §5)    | `Lidvero siren started. Unlock the Mac to stop the siren.` _(audit Fix 5 wording, V5 punctuation)_                                                                     | silent distinction today                                                             |
+| Siren stopped                 | `.alarming → .recovering/.idle` edge                                    | `Lidvero siren stopped. The alarm is cancelled.` _(audit Fix 5)_                                                                                                       | silent today (`default: break`, `UI.swift:155`)                                      |
+| Recording started             | recorder start (engine callback, audit Fix 6)                           | `Lidvero recording started. Buffering sound on this Mac.` _(audit Fix 6)_                                                                                              | never announced anywhere in UI                                                       |
+| Recording stopped             | recorder stop while recording (audit Fix 6)                             | `Lidvero recording stopped.` _(audit Fix 6)_                                                                                                                           | never announced                                                                      |
 | Settings saved (clean)        | save success, window closes (`UI.swift:1131-1132`)                      | `Settings saved.` (`UICopy.Errors.settingsSavedPrefix` trimmed, `UICopy.swift:269`)                                                                                | silent today (audit Fix 1)                                                           |
 | Settings saved with problems  | save with non-fatal messages (`UI.swift:1135-1137`)                     | `Settings saved. <problem>…` — composed text verbatim (`UICopy.Errors.*`, `UICopy.swift:264-269`)                                                                  | `UI.swift:1137`                                                                      |
 | Save failed — validation      | any `errorLabel` write in `save()` (`UI.swift:990,1000,1006,1027,1043`) | the exact `errorLabel` string (`UICopy.Errors.*`, `UICopy.swift:256-263`)                                                                                          | announced today at those sites                                                       |
@@ -258,7 +258,7 @@ modal).
 - **No nagging onboarding.** Setup hint only while setup is incomplete
   (`UI.swift:492`); no first-run tour, no hover tooltips as the only
   explanation, no daily reminders.
-- **No icon-tile rows, telemetry cards, or fake phone battery** (BAT has
+- **No icon-tile rows, telemetry cards, or fake phone battery** (Lidvero has
   no phone-battery source). Text buttons are the HIG standard here.
 - **No announcement chatter:** no polling announcements, no coalescer
   bypass (`.high` does not skip the 300ms rule, §4), no announcing
@@ -284,7 +284,7 @@ modal).
 | 9   | Dashboard 4-line hierarchy (brief §1/§6 #1): cut 9 rows to protection sentence + pill + phone line + alerts line; diagnostics to Log                                                       | The 2-second read (protected? phone nearby? wrong?) replaces a 9-row scan                                    | M                                    | Medium-high — owners who read RSSI/counts lose them from the popover (Log keeps them)                |
 | 10  | Settings regroup + sticky footer (brief §4/§6 #5): footer out of the scroll document (`UI.swift:756-760`), Recording own group (`UI.swift:684-696`)                                        | Save/Escape always reachable; opt-in microphone exfiltration no longer hides inside Protection               | L                                    | Medium — layout rework; settings keys unchanged if fields move verbatim                              |
 | 11  | Menu-bar words (brief §6 #6): dynamic title/tooltip in `refresh` (`UI.swift:132-133` static today)                                                                                         | Café glance and colour-blind read are the same fix                                                           | S                                    | Low-medium — menu-bar width churn; needs the DESIGN-SPEC §4.2 amendment                              |
-| 12  | UNKNOWN-honest announcements + copy adoption (brief §6 #2): split `UI.swift:153`, replace literals with `UICopy` constants per `docs/UI-COPY.md` §2–3                                      | The ears hear "couldn't check", never "phone missing" (BAT-design §2 core guarantee)                         | S                                    | Low — wording only; lint forbidden UNKNOWN phrases                                                   |
+| 12  | UNKNOWN-honest announcements + copy adoption (brief §6 #2): split `UI.swift:153`, replace literals with `UICopy` constants per `docs/UI-COPY.md` §2–3                                      | The ears hear "couldn't check", never "phone missing" (Lidvero-design §2 core guarantee)                         | S                                    | Low — wording only; lint forbidden UNKNOWN phrases                                                   |
 
 ## 8. Adoption notes for integrators (exact `UI.swift` touch points)
 
